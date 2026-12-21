@@ -1,0 +1,756 @@
+use crate::{
+    chart::chart,
+    icons,
+    process_view::View,
+    sample::{Row, Sample},
+};
+use gpui::{
+    Application, Context, FocusHandle, Image, ImageFormat, KeyDownEvent, ScrollStrategy,
+    UniformListScrollHandle, Window, WindowOptions, div, img, prelude::*, px, rgb, uniform_list,
+};
+use std::{sync::Arc, time::Duration};
+
+struct Monitor {
+    memory_setup: crate::memory_setup::Setup,
+    hex: bool,
+    refreshing: bool,
+    read_at: String,
+    health: std::collections::BTreeMap<String, crate::smart::Health>,
+    memory_hover: Option<usize>,
+    memory_all_slots: bool,
+    memory_crc_open: Option<(usize, usize)>,
+    memory_scroll: gpui::ScrollHandle,
+    cpu_ui: cpu_page::CpuPage,
+    menu: bool,
+    held: bool,
+    positions: std::collections::HashMap<(u32, u64), usize>,
+    view: View,
+    focus: FocusHandle,
+    search: bool,
+    scroll: UniformListScrollHandle,
+    icons: Arc<icons::Icons>,
+    empty: String,
+    sample: Arc<Sample>,
+    history: Vec<[Option<f64>; 6]>,
+    disks: std::collections::BTreeMap<String, (String, Vec<crate::disk::Point>)>,
+    selected_disk: Option<String>,
+    disk_details: bool,
+    revealed_disk: Option<(String, String)>,
+    disk_scroll: gpui::ScrollHandle,
+    device: usize,
+    panel: bool,
+    tips: bool,
+    cpu_details: bool,
+    memory_details: bool,
+    interval: u64,
+    config: serde_json::Value,
+    selected: Option<(u32, u64)>,
+    trace: Vec<[Option<f64>; 2]>,
+    sort: usize,
+    descending: bool,
+    paused: bool,
+    logo: Arc<Image>,
+    shell: serde_json::Value,
+    common: serde_json::Value,
+    perf: serde_json::Value,
+    parent: String,
+    performance: bool,
+    columns: serde_json::Value,
+}
+
+fn percent(value: Option<f64>) -> String {
+    value.map_or_else(|| "—".into(), |n| format!("{n:.1}%"))
+}
+
+impl Monitor {
+    fn refresh_health(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing {
+            return;
+        }
+        self.refreshing = true;
+        let disks = self
+            .sample
+            .hw
+            .disks
+            .iter()
+            .map(|(id, d)| {
+                (
+                    id.clone(),
+                    d.sequence.clone(),
+                    d.bus == "NVMe",
+                    d.model.clone(),
+                )
+            })
+            .collect();
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let (health, time) = cx
+                .background_executor()
+                .spawn(async move {
+                    let health = crate::smart::collect(disks);
+                    let time = std::process::Command::new("/usr/bin/date")
+                        .arg("+%T")
+                        .output()
+                        .ok()
+                        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+                        .unwrap_or_default();
+                    (health, time)
+                })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.health = health;
+                this.read_at = time;
+                this.refreshing = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn new(cx: &mut Context<Self>) -> Self {
+        let shell: serde_json::Value =
+            serde_json::from_str(include_str!("../../../locales/zh-CN/shell.json")).unwrap();
+        let common: serde_json::Value =
+            serde_json::from_str(include_str!("../../../locales/zh-CN/common.json")).unwrap();
+        let sample = Arc::new(Sample::default());
+        let mut previous = sample.clone();
+        cx.spawn(async move |view, cx| {
+            loop {
+                let Ok(delay) = view.update(cx, |this, cx| {
+                    if this.sample.hw.disks.is_empty() {
+                        return 1;
+                    }
+                    if !this.paused {
+                        this.refresh_health(cx);
+                    }
+                    60
+                }) else {
+                    break;
+                };
+                cx.background_executor()
+                    .timer(Duration::from_secs(delay))
+                    .await;
+            }
+        })
+        .detach();
+        cx.spawn(async move |view, cx| {
+            let icons = cx
+                .background_executor()
+                .spawn(async { icons::installed() })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.icons = Arc::new(icons);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.spawn(async move |view, cx| {
+            loop {
+                let old = previous.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { Sample::read(&old) })
+                    .await;
+                if let Ok(current) = result {
+                    previous = Arc::new(current);
+                    if view
+                        .update(cx, |this, cx| {
+                            if !this.paused {
+                                this.sample = previous.clone();
+                                let s = &this.sample;
+                                let sum = |i: usize| Some(s.rates[i]? + s.rates[i + 1]?);
+                                this.cpu_ui.record(&s.hw);
+                                this.history.push([
+                                    s.cpu,
+                                    Some(s.memory_kib as f64 * 100. / s.capacity as f64),
+                                    sum(0),
+                                    sum(2),
+                                    s.hw.busy,
+                                    s.kernel,
+                                ]);
+                                this.disks.retain(|id, _| s.hw.disks.contains_key(id));
+                                for (key, disk) in &s.hw.disks {
+                                    let (seq, v) = this.disks.entry(key.clone()).or_default();
+                                    if *seq != disk.sequence {
+                                        v.clear();
+                                        seq.clone_from(&disk.sequence);
+                                    }
+                                    v.push(disk.point);
+                                    if v.len() > 60 {
+                                        v.remove(0);
+                                    }
+                                }
+                                if this.history.len() > 60 {
+                                    this.history.remove(0);
+                                }
+                                let current = s
+                                    .rows
+                                    .iter()
+                                    .find(|r| Some((r.pid, r.start)) == this.selected);
+                                if let Some(r) = current {
+                                    this.trace.push([r.cpu, r.rss_kib.map(|v| v as f64)]);
+                                    if this.trace.len() > 60 {
+                                        this.trace.remove(0);
+                                    }
+                                }
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                } else {
+                    eprintln!("Failed to sample procfs");
+                    if view.upgrade().is_none() {
+                        break;
+                    }
+                }
+                let Ok(delay) = view.update(cx, |this, _| this.interval) else {
+                    break;
+                };
+                cx.background_executor()
+                    .timer(Duration::from_secs(delay))
+                    .await;
+            }
+        })
+        .detach();
+        Self {
+            memory_setup: crate::memory_setup::detect(),
+            view: View {
+                apps: true,
+                ..View::default()
+            },
+            menu: false,
+            health: Default::default(),
+            hex: false,
+            refreshing: false,
+            read_at: String::new(),
+            memory_hover: None,
+            memory_all_slots: false,
+            memory_crc_open: None,
+            memory_scroll: Default::default(),
+            cpu_ui: Default::default(),
+            held: false,
+            positions: Default::default(),
+            focus: cx.focus_handle(),
+            search: false,
+            scroll: UniformListScrollHandle::new(),
+            icons: Arc::default(),
+            empty: label(
+                &serde_json::from_str::<serde_json::Value>(include_str!(
+                    "../../../locales/zh-CN/processes.json"
+                ))
+                .unwrap()["noMatch"],
+            ),
+            sample,
+            performance: false,
+            history: Vec::new(),
+            disks: Default::default(),
+            selected_disk: None,
+            disk_details: false,
+            revealed_disk: None,
+            disk_scroll: Default::default(),
+            device: 0,
+            panel: true,
+            tips: true,
+            cpu_details: false,
+            memory_details: false,
+            interval: 1,
+            config: serde_json::from_str(include_str!("../../../locales/zh-CN/details.json"))
+                .unwrap(),
+            columns: serde_json::from_str::<serde_json::Value>(include_str!(
+                "../../../locales/zh-CN/processes.json"
+            ))
+            .unwrap()["column"]
+                .take(),
+            sort: 3,
+            descending: true,
+            selected: None,
+            trace: Vec::new(),
+            paused: false,
+            logo: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../../../resources/icons/32x32.png").to_vec(),
+            )),
+            shell,
+            common,
+            perf: serde_json::from_str(include_str!("../../../locales/zh-CN/performance.json"))
+                .unwrap(),
+            parent: serde_json::from_str::<serde_json::Value>(include_str!(
+                "../../../locales/zh-CN/details.json"
+            ))
+            .unwrap()["parent"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        }
+    }
+}
+
+mod cpu_details;
+mod cpu_page;
+mod disk_health;
+mod disk_page;
+mod memory_page;
+mod performance;
+mod surface;
+const COLORS: [u32; 5] = [0x008ec6, 0x7251ff, 0xd58100, 0x0ba651, 0xe82f72];
+const MUTED: u32 = 0x5c6178;
+const PANEL: u32 = 0xf7fafc;
+const EDGE: u32 = 0xe2e5eb;
+const INK: u32 = 0x20212d;
+const BLUE: u32 = 0x006ac7;
+
+fn rate(n: Option<f64>) -> String {
+    match n {
+        None => "—".into(),
+        Some(v) if v >= 1_000_000. => format!("{:.1} MB/s", v / 1e6).replace(".0 MB", " MB"),
+        Some(v) => format!("{:.0} KB/s", v / 1000.),
+    }
+}
+fn number(n: Option<u64>) -> String {
+    n.map_or_else(|| "—".into(), |v| v.to_string())
+}
+fn memory(row: &Row) -> String {
+    row.rss_kib
+        .map_or_else(|| "—".into(), |v| format!("{:.1} MiB", v as f64 / 1024.))
+}
+fn horizontal() -> gpui::Div {
+    div().flex().items_center()
+}
+fn column() -> gpui::Div {
+    div().flex().flex_col()
+}
+fn label(v: &serde_json::Value) -> String {
+    v.as_str().unwrap().to_owned()
+}
+mod columns;
+use columns::cell;
+fn order(rows: &[Row], sort: usize, descending: bool) -> Vec<usize> {
+    let mut indices: Vec<_> = (0..rows.len()).collect();
+    indices.sort_unstable_by(|&i, &j| {
+        let (a, b) = (&rows[i], &rows[j]);
+        let cmp = match sort {
+            0 => a.name.cmp(&b.name),
+            1 => a.pid.cmp(&b.pid),
+            2 => a.threads.cmp(&b.threads),
+            5..=7 => a.io[sort - 5]
+                .partial_cmp(&b.io[sort - 5])
+                .unwrap_or(std::cmp::Ordering::Equal),
+            10 => a.fds.cmp(&b.fds),
+            3 => a
+                .cpu
+                .partial_cmp(&b.cpu)
+                .unwrap_or(std::cmp::Ordering::Equal),
+            _ => a.rss_kib.cmp(&b.rss_kib),
+        };
+        (if descending { cmp.reverse() } else { cmp }).then(a.pid.cmp(&b.pid))
+    });
+    indices
+}
+
+impl Monitor {
+    fn table(&mut self, cx: &mut Context<Self>, wide: bool, width: f32) -> gpui::Div {
+        let s = self.sample.clone();
+        let mut sorted = order(&s.rows, self.sort, self.descending);
+        let key = |i: usize| (s.rows[i].pid, s.rows[i].start);
+        if self.held && !self.positions.is_empty() {
+            sorted.sort_by_key(|&i| self.positions.get(&key(i)).copied().unwrap_or(usize::MAX));
+        } else if s.cpu.is_some() {
+            self.positions = sorted
+                .iter()
+                .enumerate()
+                .map(|(pos, &i)| (key(i), pos))
+                .collect();
+        }
+        sorted.sort_by_key(|&i| !self.view.favorites.contains(&key(i)));
+        if self.view.hide_idle && self.view.query.is_empty() {
+            sorted.retain(|&i| s.rows[i].rss_kib.is_some());
+        }
+        let total = sorted.len();
+        let indices = self.view.entries(&s.rows, sorted);
+        let chosen = indices
+            .iter()
+            .map(|e| &s.rows[e.index])
+            .find(|r| Some((r.pid, r.start)) == self.selected);
+        let selected = chosen.map(|r| (r.pid, r.start));
+        let threads = label(&self.shell["status"]["threads"]);
+        let mem = label(&self.common["resource"]["memory"]);
+        let ids = columns::visible(width - 42. - if wide { 346. } else { 0. });
+        let head = self.headings(
+            &ids,
+            if self.view.query.trim().is_empty() {
+                total
+            } else {
+                indices.len()
+            },
+            cx,
+        );
+        let mut content = horizontal()
+            .flex_1()
+            .min_h_0()
+            .border_1()
+            .border_color(rgb(EDGE))
+            .rounded_lg()
+            .overflow_hidden()
+            .bg(gpui::rgba(0xffffffa8));
+        let mut detail = column()
+            .id("details")
+            .overflow_y_scroll()
+            .w(px(346.))
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(rgb(EDGE))
+            .h_full()
+            .bg(rgb(PANEL))
+            .rounded_lg()
+            .p_4()
+            .gap_3();
+        if let Some(r) = chosen {
+            detail = detail
+                .child(div().text_lg().truncate().child(r.name.clone()))
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child(format!("PID  {}", r.pid)),
+                );
+            for (key, value, color) in [
+                ("CPU".to_string(), percent(r.cpu), COLORS[0]),
+                (mem, memory(r), COLORS[1]),
+                (threads, number(r.threads), INK),
+                (self.parent.clone(), number(r.parent), INK),
+            ] {
+                detail = detail.child(
+                    horizontal()
+                        .justify_between()
+                        .border_t_1()
+                        .border_color(rgb(EDGE))
+                        .pt_3()
+                        .child(div().text_color(rgb(MUTED)).child(key))
+                        .child(div().text_color(rgb(color)).child(value)),
+                );
+                if color != INK {
+                    let index = usize::from(color == COLORS[1]);
+                    let samples: Vec<_> = self.trace.iter().map(|v| v[index]).collect();
+                    let limit = samples.iter().flatten().copied().fold(1., f64::max) * 1.1;
+                    detail = detail.child(
+                        div()
+                            .h(px(72.))
+                            .flex_shrink_0()
+                            .child(chart(samples, color, limit, true)),
+                    );
+                }
+            }
+            if let Some(p) = s.rows.iter().find(|p| Some(p.pid as u64) == r.parent) {
+                detail = detail.child(
+                    div()
+                        .text_right()
+                        .truncate()
+                        .text_color(rgb(MUTED))
+                        .child(p.name.clone()),
+                );
+            }
+        }
+        if chosen.is_none() {
+            detail = self.overview(cx);
+        }
+
+        if indices.is_empty() {
+            return content
+                .child(
+                    column().flex_1().min_w_0().h_full().child(head).child(
+                        div()
+                            .p_4()
+                            .truncate()
+                            .child(self.empty.replace("{query}", &self.view.query)),
+                    ),
+                )
+                .when(wide, |d| d.child(detail));
+        }
+        let view = cx.entity().downgrade();
+        let apps = self.view.apps;
+        let expanded = self.view.expanded.clone();
+        let tree = (self.view.tree || apps) && self.view.query.trim().is_empty();
+        let collapsed = self.view.collapsed.clone();
+        let icons = self.icons.clone();
+        let logo = self.logo.clone();
+        let list = uniform_list("processes", indices.len(), move |range, _, _| {
+            range
+                .map(|i| {
+                    let entry = &indices[i];
+                    let r = &s.rows[entry.index];
+                    let toggle = view.clone();
+                    let icon = if r.pid == std::process::id() {
+                        Some(img(logo.clone()))
+                    } else {
+                        icons
+                            .get(&r.name.to_lowercase())
+                            .map(|path| img(path.clone()))
+                    };
+                    let branch = entry.branch;
+                    let name = r.name.clone();
+                    let folded = if apps {
+                        !expanded.contains(&name)
+                    } else {
+                        collapsed.contains(&(r.pid, r.start))
+                    };
+                    let id = (r.pid, r.start);
+                    let view = view.clone();
+                    horizontal()
+                        .id(("pid", r.pid as usize))
+                        .h(px(30.))
+                        .w_full()
+                        .px(px(6.))
+                        .when(selected == Some(id), |d| d.bg(rgb(0xd9ecfc)))
+                        .when(selected != Some(id), |d| d.hover(|d| d.bg(rgb(0xe9eff2))))
+                        .cursor_pointer()
+                        .child(
+                            cell(0)
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .when(tree, |d| {
+                                    d.pl(px(entry.depth.min(10) as f32 * 15.)).child(
+                                        div()
+                                            .w(px(15.))
+                                            .flex_shrink_0()
+                                            .text_center()
+                                            .when(branch, |d| {
+                                                d.text_color(rgb(MUTED)).child(if folded {
+                                                    "›"
+                                                } else {
+                                                    "⌄"
+                                                })
+                                            })
+                                            .id(("branch", r.pid as usize))
+                                            .on_click(move |_, _, cx| {
+                                                if !branch {
+                                                    return;
+                                                }
+                                                cx.stop_propagation();
+                                                let _ = toggle.update(cx, |this, cx| {
+                                                    if apps {
+                                                        if !this.view.expanded.insert(name.clone())
+                                                        {
+                                                            this.view.expanded.remove(&name);
+                                                        }
+                                                    } else if !this.view.collapsed.insert(id) {
+                                                        this.view.collapsed.remove(&id);
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                })
+                                .when(icon.is_none(), |d| {
+                                    d.child(
+                                        horizontal()
+                                            .justify_center()
+                                            .size(px(16.))
+                                            .flex_shrink_0()
+                                            .rounded_md()
+                                            .bg(rgb(0xe4ecf5))
+                                            .text_xs()
+                                            .text_color(rgb(COLORS[r.name.len() % 4]))
+                                            .child(
+                                                r.name
+                                                    .chars()
+                                                    .next()
+                                                    .unwrap_or('?')
+                                                    .to_uppercase()
+                                                    .to_string(),
+                                            ),
+                                    )
+                                })
+                                .when_some(icon, |d, image| {
+                                    d.child(image.size(px(16.)).flex_shrink_0())
+                                })
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .max_w(gpui::relative(0.6))
+                                        .truncate()
+                                        .child(r.name.clone()),
+                                )
+                                .when(apps && branch, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .px(px(6.))
+                                            .bg(rgb(0xeaf0f5))
+                                            .text_size(px(11.))
+                                            .child(entry.members.to_string()),
+                                    )
+                                })
+                                .child(
+                                    div().truncate().text_color(rgb(0x8c93a8)).child(
+                                        r.executable
+                                            .rsplit('/')
+                                            .next()
+                                            .filter(|n| !n.is_empty() && *n != r.name)
+                                            .unwrap_or_else(|| {
+                                                if r.service.starts_with("user@")
+                                                    || r.service.len() > 50
+                                                {
+                                                    ""
+                                                } else {
+                                                    &r.service
+                                                }
+                                            })
+                                            .to_owned(),
+                                    ),
+                                ),
+                        )
+                        .children(ids.iter().skip(1).map(|&i| columns::reading(r, i)))
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.search = false;
+                                this.trace.clear();
+                                this.selected = if this.selected == Some(id) {
+                                    None
+                                } else {
+                                    Some(id)
+                                };
+                                cx.notify();
+                            });
+                        })
+                })
+                .collect()
+        })
+        .track_scroll(&self.scroll)
+        .w_full()
+        .flex_1();
+        content = content.child(
+            column()
+                .id("hold-order")
+                .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                    this.held = *over;
+                    cx.notify();
+                }))
+                .h_full()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .child(head)
+                .child(
+                    div()
+                        .flex()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(list)
+                        .child(columns::scrollbar(self.scroll.clone())),
+                ),
+        );
+        content.when(wide, |d| d.child(detail))
+    }
+}
+
+impl Monitor {
+    fn keys(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        if k.key == "escape" && self.cpu_ui.menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.menu && k.key == "escape" {
+            self.menu = false;
+            cx.notify();
+            return;
+        }
+        if k.modifiers.control && k.key == "f" {
+            self.performance = false;
+            self.search = true;
+        } else if self.performance || !self.search {
+            return;
+        } else if k.modifiers.control {
+            match k.key.as_str() {
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        self.view
+                            .query
+                            .push_str(text.lines().next().unwrap_or_default());
+                    }
+                }
+                "u" => self.view.query.clear(),
+                _ => return,
+            }
+        } else {
+            match k.key.as_str() {
+                "escape" => {
+                    self.view.query.clear();
+                    self.search = false;
+                }
+                "enter" => self.search = false,
+                "backspace" => {
+                    self.view.query.pop();
+                }
+                "space" => self.view.query.push(' '),
+                _ => {
+                    if let Some(text) = &k.key_char {
+                        self.view.query.push_str(text);
+                    } else {
+                        return;
+                    }
+                }
+            }
+        }
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sorting_preserves_identity_and_breaks_ties_by_pid() {
+        let row = |pid, cpu| Row {
+            io: [None; 3],
+            fds: None,
+            executable: String::new(),
+            service: String::new(),
+            pid,
+            start: 1,
+            cpu,
+            name: pid.to_string(),
+            parent: None,
+            threads: None,
+            rss_kib: Some(20),
+        };
+        let rows = [row(9, None), row(3, Some(1.)), row(7, Some(5.))];
+        assert_eq!(order(&rows, 3, true), [2, 1, 0]);
+        assert_eq!(order(&rows, 4, true), [1, 2, 0]);
+        assert_eq!(order(&rows, 1, false), [1, 2, 0]);
+    }
+}
+
+pub fn run() {
+    Application::with_platform(gpui_platform_linux::current_platform(false)).run(|cx| {
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::centered(
+                    None,
+                    gpui::size(px(1000.), px(678.)),
+                    cx,
+                ))),
+                window_min_size: Some(gpui::size(px(800.), px(560.))),
+                window_decorations: Some(gpui::WindowDecorations::Client),
+                focus: false,
+                ..Default::default()
+            },
+            |window, cx| {
+                window.set_window_title("Argus Linux");
+                let monitor = cx.new(Monitor::new);
+                monitor.read(cx).focus.clone().focus(window, cx);
+                monitor
+            },
+        );
+        cx.spawn(async move |_| {
+            opening.await.expect("Unable to open Argus Linux");
+        })
+        .detach();
+    });
+}

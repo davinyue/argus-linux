@@ -1,0 +1,42 @@
+#[cfg(target_os = "linux")]
+mod chart;
+#[cfg(target_os = "linux")]
+mod cpu;
+#[cfg(target_os = "linux")]
+mod desktop;
+#[cfg(target_os = "linux")]
+mod disk;
+#[cfg(target_os = "linux")]
+mod dram;
+#[cfg(target_os = "linux")]
+mod hardware;
+#[cfg(target_os = "linux")]
+mod icons;
+#[cfg(target_os = "linux")]
+mod memory;
+#[cfg(target_os = "linux")]
+mod memory_setup;
+#[cfg(target_os = "linux")]
+mod process_view;
+#[cfg(target_os = "linux")]
+mod sample;
+#[cfg(target_os = "linux")]
+mod smart;
+
+#[cfg(target_os = "linux")]
+fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(memory_setup::INSTALL)) {
+        if let Err(error) = memory_setup::install() {
+            eprintln!("Memory setup failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    desktop::run();
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("argus-linux requires Linux");
+    std::process::exit(1);
+}

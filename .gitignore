@@ -1,0 +1,43 @@
+# Rust & local toolchains
+target/
+*.rs.bk
+
+# Linux kernel module / DKMS build artifacts
+*.ko
+*.o
+*.mod
+*.mod.c
+*.symvers
+*.order
+.*.cmd
+.tmp_versions/
+Module.symvers
+modules.order
+
+# Linux packages & runtime dependencies / caches
+node_modules/
+.pnpm-store/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.wrangler/
+.env
+.env.*
+!.env.example
+*.deb
+*.rpm
+*.AppImage
+*.log
+*.local
+
+# Editors / OS
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

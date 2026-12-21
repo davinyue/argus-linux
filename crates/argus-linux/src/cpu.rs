@@ -1,0 +1,183 @@
+use std::{collections::BTreeMap, fs, process::Command, time::Instant};
+
+#[derive(Default)]
+pub struct Cpu {
+    pub logical: BTreeMap<usize, Thread>,
+    pub vendor: String,
+    pub identity: String,
+    pub microcode: String,
+    pub flags: Vec<String>,
+    pub driver: String,
+    pub sensors: Vec<(String, f64)>,
+    pub power: [Option<f64>; 2],
+    energy: [Option<u64>; 2],
+    sampled: Option<Instant>,
+    retry: Option<Instant>,
+}
+#[derive(Default)]
+pub struct Thread {
+    pub core: (usize, usize),
+    pub mhz: Option<f64>,
+    pub busy: Option<f64>,
+    pub kernel: Option<f64>,
+    pub ticks: Option<[u64; 3]>,
+    pub idle_us: BTreeMap<String, u64>,
+    pub idle: BTreeMap<String, f64>,
+}
+
+fn ticks(line: &str) -> Option<[u64; 3]> {
+    let mut counters = line.split_whitespace().skip(1);
+    let mut v = [0u64; 8];
+    for n in &mut v {
+        *n = counters.next()?.parse().ok()?;
+    }
+    Some([v.iter().sum(), v[3] + v[4], v[2] + v[5] + v[6]])
+}
+
+fn watts(before: u64, after: u64, range: Option<u64>, seconds: f64) -> Option<f64> {
+    if seconds <= 0. {
+        return None;
+    }
+    let delta = if after >= before {
+        after - before
+    } else {
+        range?.checked_sub(before)?.checked_add(after)?
+    };
+    Some(delta as f64 / 1e6 / seconds)
+}
+
+const ENERGY: [&str; 2] = [
+    "/sys/class/powercap/intel-rapl:0/energy_uj",
+    "/sys/class/powercap/intel-rapl:0:0/energy_uj",
+];
+fn read(path: &str) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+impl Cpu {
+    fn energy(&mut self, old: &Self) {
+        if !fs::read_to_string("/sys/class/powercap/intel-rapl:0/name")
+            .is_ok_and(|v| v.trim() == "package-0")
+        {
+            return;
+        }
+        let cores = fs::read_to_string("/sys/class/powercap/intel-rapl:0:0/name")
+            .is_ok_and(|n| n.trim() == "core");
+        self.energy[0] = read(ENERGY[0]);
+        if cores {
+            self.energy[1] = read(ENERGY[1]);
+        }
+        self.retry = old.retry;
+        // Only use a cached sudo grant. No shell, arbitrary path or GUI elevation.
+        if self.energy[0].is_none()
+            && std::env::var_os("ARGUS_RAPL_SUDO").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && old.retry.is_none_or(|t| t.elapsed().as_secs() >= 60)
+        {
+            let paths = &ENERGY[..if cores { 2 } else { 1 }];
+            self.retry = Some(Instant::now());
+            if let Ok(out) = Command::new("/usr/bin/sudo")
+                .args(["-n", "--", "/usr/bin/cat"])
+                .args(paths)
+                .output()
+                && out.status.success()
+            {
+                for (slot, line) in self
+                    .energy
+                    .iter_mut()
+                    .zip(String::from_utf8_lossy(&out.stdout).lines())
+                {
+                    *slot = line.trim().parse().ok();
+                }
+                self.retry = None;
+            }
+        }
+        let now = Instant::now();
+        self.sampled = Some(now);
+        for (i, path) in ENERGY.iter().enumerate() {
+            if let (Some(prev), Some(curr), Some(stamp)) =
+                (old.energy[i], self.energy[i], old.sampled)
+            {
+                self.power[i] = watts(
+                    prev,
+                    curr,
+                    if curr < prev {
+                        read(&path.replace("energy_uj", "max_energy_range_uj"))
+                    } else {
+                        None
+                    },
+                    now.duration_since(stamp).as_secs_f64(),
+                );
+            }
+        }
+    }
+    pub fn collect(&mut self, stat: &str, old: &Self, seconds: f64) {
+        self.energy(old);
+        for line in stat.lines().skip(1).take_while(|s| s.starts_with("cpu")) {
+            let Some(id) = line
+                .split_whitespace()
+                .next()
+                .and_then(|s| s[3..].parse::<usize>().ok())
+            else {
+                continue;
+            };
+            let Some(t) = self.logical.get_mut(&id) else {
+                continue;
+            };
+            t.ticks = ticks(line);
+            let prev = old.logical.get(&id).filter(|p| p.core == t.core);
+            if let (Some([total, idle, k]), Some([a, b, c])) = (t.ticks, prev.and_then(|p| p.ticks))
+                && total > a
+            {
+                let elapsed = total - a;
+                t.busy = Some(
+                    100. * elapsed.saturating_sub(idle.saturating_sub(b)) as f64 / elapsed as f64,
+                );
+                t.kernel = Some(100. * k.saturating_sub(c).min(elapsed) as f64 / elapsed as f64);
+            }
+            for dir in fs::read_dir(format!("/sys/devices/system/cpu/cpu{id}/cpuidle"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let p = dir.path();
+                let Ok(name) = fs::read_to_string(p.join("name")) else {
+                    continue;
+                };
+                let name = name.trim();
+                let Some(time) = fs::read_to_string(p.join("time"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                else {
+                    continue;
+                };
+                t.idle_us.insert(name.into(), time);
+                if seconds > 0.
+                    && let Some(delta) = prev
+                        .and_then(|v| v.idle_us.get(name))
+                        .and_then(|v| time.checked_sub(*v))
+                {
+                    t.idle
+                        .insert(name.into(), (delta as f64 / 10000. / seconds).min(100.));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn energy_and_wrap() {
+        assert_eq!(watts(100, 20_000_100, None, 2.), Some(10.));
+        assert_eq!(
+            watts(99_000_000, 2_000_000, Some(100_000_000), 1.),
+            Some(3.)
+        );
+        assert_eq!(watts(4, 3, None, 1.), None);
+        assert_eq!(watts(1, 2, None, 0.), None);
+    }
+    #[test]
+    fn cpu_fields() {
+        assert_eq!(ticks("cpu3 10 1 2 30 1 2 3 1 9 0"), Some([50, 31, 7]));
+    }
+}

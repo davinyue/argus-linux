@@ -1,0 +1,58 @@
+# 依赖与安全维护
+
+本页说明工具链与依赖的版本管理和漏洞检查，列出进程操作、特权服务、更新签名与诊断日志的安全边界，并记录停维护依赖的后续迁移。
+
+## 工具链与依赖
+
+`Cargo.toml`、`.node-version` 与 `package.json` 声明工具链版本，`Cargo.lock` 和 `pnpm-lock.yaml` 锁定依赖。`pnpm check:security` 检查依赖漏洞。
+
+升级依赖后，依次完成以下步骤：
+
+1. 运行 `node scripts/notices.mjs`，更新第三方声明。
+2. 运行 `start.bat check`。
+
+## 安全边界
+
+以下各节说明进程操作、特权服务、更新签名、诊断日志与验证环境的规则。
+
+### 进程操作
+
+进程操作按 PID 与创建时间核对目标身份并拦截关键进程，规则见[进程操作与会话](../architecture/core/operations.md)。以其他账户运行新任务时，密码以按值传递的 `SecretString` 进入 `argus_app::tasks`，`TaskOptions` 调试输出遮蔽命令与凭据，UTF-8 与 UTF-16 缓冲区释放时清零。
+
+### 特权服务
+
+特权服务根据调用账户和命令类型授权，内核传感器通过固定的 PawnIO 模块读取。权限边界见[特权服务](../architecture/privileged-service.md)。
+
+### 更新签名
+
+客户端使用 `resources/app.json` 中的公钥（及可选后量子公钥）验证更新包和更新说明的签名与版本号，密钥管理与签名流程见[更新签名密钥](release.md#更新签名密钥)。
+
+### 诊断日志
+
+诊断日志仅记录失败阶段、系统错误码与直接参与失败的路径并按类限频，机制见[采集层](../architecture/core.md)。
+
+### 验证环境
+
+安装、卸载和服务变更在隔离环境中验证。
+
+## 停维护依赖的后续迁移
+
+2026-11-06 核对了以下 Windows 构建中的间接依赖。v0.4.0 暂缓替换，保留常规审计中的维护提示；后续迁移需复核组件接口、文字与图标绘制、输入交互及资源开销。
+
+| 依赖 | 当前引入路径 | 维护公告 | 后续方向 |
+| --- | --- | --- | --- |
+| `paste 1.0.15` | `gpui-component` | [RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436.html) | 评估维护中的 `pastey`，复核宏展开 |
+| `ttf-parser 0.25.1` | `gpui` | [RUSTSEC-2026-0192](https://rustsec.org/advisories/RUSTSEC-2026-0192.html) | 跟进上游迁移直接字体查询，评估 Skrifa／Fontations，保留字体覆盖检查 |
+
+2026-12-18 迁移到 GPUI Kit 1.0 与官方 `gpui` 0.3.0 后，`instant 0.1.13`（[RUSTSEC-2024-0384](https://rustsec.org/advisories/RUSTSEC-2024-0384.html)）与 `chrono 0.4.45`（[RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)）已不在依赖树中。上表只余 GPUI Kit 引入的 `paste` 与 vendored GPUI 引入的 `ttf-parser`。
+
+2026-12-05 升级到 GPUI Kit 0.12.0 后，GPUI Kit 仍引入 `instant` 与 `paste`，vendored GPUI 引入 `chrono` 与 `ttf-parser`。SVG 依赖 `usvg` 0.49 改用 HarfRust，`rustybuzz`（[RUSTSEC-2026-0206](https://rustsec.org/advisories/RUSTSEC-2026-0206.html)）已不在依赖树中。迁移需与现有的本地 GPUI 补丁一并评估。
+
+锁文件中的 `rustls-pemfile`、`zbus_names`、`zvariant`、`zvariant_derive` 另有停维护提示，当前 Windows 目标的依赖树未使用这些包。扩展平台时重新核对。
+
+每次发版以最新的审计数据库与实际的目标依赖树为准，相关的检查命令如下，`<包名>` 为要核对的依赖：
+
+```powershell
+pnpm check:security
+cargo tree --target x86_64-pc-windows-msvc -i <包名>
+```

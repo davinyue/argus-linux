@@ -1,0 +1,621 @@
+use super::*;
+use gpui::{ClipboardItem, MouseButton, linear_color_stop, linear_gradient, rgba};
+
+fn glyph(id: &str, size: f32) -> gpui::Svg {
+    let path = match id {
+        "monitor" => "M4 3H20Q22 3 22 5V16Q22 18 20 18H4Q2 18 2 16V5Q2 3 4 3ZM12 18V22M8 22H16",
+        "search" => "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21",
+        "cpu" => {
+            "M5 5H19V19H5ZM9 9H15V15H9ZM8 2V5M12 2V5M16 2V5M8 19V22M12 19V22M16 19V22M2 8H5M2 12H5M2 16H5M19 8H22M19 12H22M19 16H22"
+        }
+        "memory" => {
+            "M2 6H22V17H2ZM6 10V13M10 10V13M14 10V13M18 10V13M6 17V19M10 17V19M14 17V19M18 17V19"
+        }
+        "disk" => "M2 13L6 5H18L22 13V19H2ZM2 13H22M16 16H18",
+        "apps" => "M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z",
+        "tree" => "M4 4V19H9M4 10H9M11 5H20M11 12H20M11 19H20",
+        "list" => "M3 5H5M9 5H21M3 12H5M9 12H21M3 19H5M9 19H21",
+        "panel" => "M3 4H21V20H3ZM14 4V20",
+        "copy" => "M8 8H21V21H8ZM5 16H3V3H16V5",
+        "hide" => "M2 12Q12 -2 22 12Q12 26 2 12ZM15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12",
+        "filter" => "M3 3L21 21M8 6Q16 2 22 12L19 16M5 8L2 12Q8 22 16 18",
+        "refresh" => "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M12 2V7M12 17V22M2 12H7M17 12H22",
+        _ => "M3 3H21V21H3ZM3 8H21M7 12H13M7 16H17",
+    };
+    gpui::svg().size(px(size)).data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="{path}" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>"#).as_bytes()).text_color(rgb(match id{"cpu"=>COLORS[0],"memory"=>COLORS[1],"disk"=>COLORS[2],"panel"=>BLUE,_=>INK}))
+}
+fn button(id: &'static str, text: &str) -> gpui::Stateful<gpui::Div> {
+    horizontal()
+        .id(id)
+        .justify_center()
+        .size(px(31.))
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(EDGE))
+        .bg(rgba(0xffffffaa))
+        .cursor_pointer()
+        .hover(|d| d.bg(rgb(0xe4eff9)))
+        .text_size(px(17.))
+        .child(if matches!(id, "favorite" | "more") || text == "▶" {
+            div().child(text.to_owned()).into_any_element()
+        } else {
+            glyph(id, 16.).into_any_element()
+        })
+}
+impl Monitor {
+    fn setup_banner(&self, cx: &mut Context<Self>) -> gpui::Div {
+        use crate::memory_setup::Setup;
+        let t = &self.perf["memory"];
+        let key = match self.memory_setup {
+            Setup::Failed => "setupFailed",
+            Setup::Installing => "installing",
+            _ => "setupOffer",
+        };
+        horizontal()
+            .bg(rgb(PANEL))
+            .rounded_md()
+            .px_3()
+            .py_2()
+            .mb_2()
+            .gap_2()
+            .child(div().flex_1().text_size(px(12.)).child(label(&t[key])))
+            .when(self.memory_setup != Setup::Installing, |d| {
+                d.child(
+                    div()
+                        .id("install-memory")
+                        .cursor_pointer()
+                        .px_3()
+                        .py_1()
+                        .bg(rgb(BLUE))
+                        .text_color(rgb(0xffffff))
+                        .rounded_md()
+                        .child(label(&t["installMemory"]))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.memory_setup == Setup::Installing {
+                                return;
+                            }
+                            this.memory_setup = Setup::Installing;
+                            cx.notify();
+                            cx.spawn(async move |view, cx| {
+                                let success = cx
+                                    .background_executor()
+                                    .spawn(async {
+                                        let success = crate::memory_setup::authorize();
+                                        if success {
+                                            crate::memory::inventory();
+                                        }
+                                        success
+                                    })
+                                    .await;
+                                let _ = view.update(cx, |this, cx| {
+                                    this.memory_setup = if success {
+                                        Setup::Hidden
+                                    } else {
+                                        Setup::Failed
+                                    };
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("dismiss-memory")
+                        .cursor_pointer()
+                        .px_2()
+                        .child("×")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.memory_setup = Setup::Hidden;
+                            cx.notify();
+                        })),
+                )
+            })
+    }
+    pub(super) fn overview(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let h = &self.sample.hw;
+        let t = &self.config["overview"];
+        let mut rows = vec![
+            (
+                label(&t["cpu"]),
+                h.cpu.clone(),
+                format!(
+                    "{} · {} · {}",
+                    label(&t["cores"]).replace("{count}", &h.cores.to_string()),
+                    label(&t["threads"]).replace("{count}", &h.logical.to_string()),
+                    label(&t["base"]).replace("{speed}", &h.base)
+                ),
+                0,
+            ),
+            (
+                label(&self.common["resource"]["memory"]),
+                format!("{:.1} GiB", self.sample.capacity as f64 / 1048576.),
+                format!(
+                    "{:.1} GiB  /  {:.1} GiB",
+                    self.sample.memory_kib as f64 / 1048576.,
+                    self.sample.capacity as f64 / 1048576.
+                ),
+                1,
+            ),
+        ];
+        for (id, disk) in &h.disks {
+            rows.push((
+                label(&t["disk"]),
+                disk.model.clone(),
+                format!("{} · {} · {id}", disk.capacity, disk.kind),
+                2,
+            ));
+        }
+        rows.push((label(&t["gpu"]), h.gpu.clone(), h.gpu_temp.clone(), 4));
+        let text = rows
+            .iter()
+            .map(|(a, b, c, _)| format!("{a}  {b}  {c}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        column()
+            .id("overview")
+            .w(px(346.))
+            .flex_shrink_0()
+            .h_full()
+            .border_l_1()
+            .border_color(rgb(EDGE))
+            .overflow_y_scroll()
+            .p_4()
+            .gap_5()
+            .child(
+                horizontal()
+                    .gap_3()
+                    .child(glyph("monitor", 30.))
+                    .child(div().text_size(px(18.)).child(label(&t["title"])))
+                    .child(div().flex_1())
+                    .child(
+                        button("copy", "⧉").on_click(cx.listener(move |_, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                        })),
+                    )
+                    .child(button("hide", "◉").on_click(cx.listener(|this, _, _, cx| {
+                        this.panel = false;
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                column()
+                    .flex_shrink_0()
+                    .text_color(rgb(MUTED))
+                    .text_size(px(12.))
+                    .gap_2()
+                    .p_3()
+                    .border_1()
+                    .border_color(rgb(0xd4dde7))
+                    .rounded_md()
+                    .child(
+                        horizontal()
+                            .id("tips")
+                            .cursor_pointer()
+                            .justify_between()
+                            .child(format!("♧   {}", label(&t["tips"])))
+                            .child(if self.tips { "⌃" } else { "⌄" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tips = !this.tips;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.tips, |d| {
+                        d.child(format!("➤   {}", label(&t["selectTip"])))
+                            .child(format!(
+                                "◫   {}",
+                                label(&t["closeTip"]).replace("{icon}", "◫")
+                            ))
+                    }),
+            )
+            .children(rows.into_iter().map(|(a, b, c, i)| {
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .px_2()
+                    .gap_3()
+                    .child(
+                        horizontal()
+                            .size(px(32.))
+                            .justify_center()
+                            .rounded_lg()
+                            .bg(rgba(COLORS[i] << 8 | 24))
+                            .text_color(rgb(COLORS[i]))
+                            .text_size(px(18.))
+                            .child(glyph(["cpu", "memory", "disk", "", "gpu"][i], 17.)),
+                    )
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(a))
+                            .child(b)
+                            .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(c)),
+                    )
+            }))
+    }
+    fn header(&self, cx: &mut Context<Self>, width: f32) -> gpui::Div {
+        let mut title = horizontal().h(px(41.)).pl_1().child(
+            horizontal()
+                .flex_1()
+                .h_full()
+                .gap_3()
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+                .child(img(self.logo.clone()).size(px(22.)))
+                .child("Argus"),
+        );
+        if !self.performance {
+            title = title.child(
+                horizontal()
+                    .id("search")
+                    .w(px((width * 0.30).clamp(240., 480.)))
+                    .h(px(32.))
+                    .px_2()
+                    .gap_2()
+                    .bg(rgba(0xffffffbb))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(if self.search { BLUE } else { EDGE }))
+                    .cursor_text()
+                    .child(glyph("search", 15.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_color(rgb(if self.view.query.is_empty() {
+                                0x858aa2
+                            } else {
+                                INK
+                            }))
+                            .child(if self.view.query.is_empty() {
+                                label(&self.shell["search"]["processes"])
+                            } else {
+                                self.view.query.clone()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("clear")
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child(if self.view.query.is_empty() {
+                                "Ctrl+F"
+                            } else {
+                                "×"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.view.query.clear();
+                                cx.notify();
+                            })),
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.focus.focus(w, cx);
+                        this.search = true;
+                        cx.notify();
+                    })),
+            );
+        }
+        title = title.child(horizontal().flex_1().h_full().justify_end().children(
+            ["−", "□", "×"].into_iter().enumerate().map(|(i, s)| {
+                horizontal()
+                    .id(("win", i))
+                    .justify_center()
+                    .w(px(46.))
+                    .h_full()
+                    .hover(move |d| d.bg(rgb(if i == 2 { 0xffaaaa } else { EDGE })))
+                    .text_size(px(16.))
+                    .child(s)
+                    .on_click(move |_, w, _| match i {
+                        0 => w.minimize_window(),
+                        1 => w.zoom_window(),
+                        _ => w.remove_window(),
+                    })
+            }),
+        ));
+        let mut nav = horizontal().h(px(41.)).gap_2();
+        for (i, key) in [
+            "processes",
+            "performance",
+            "services",
+            "startup",
+            "network",
+            "history",
+            "components",
+            "settings",
+            "about",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = i == usize::from(self.performance);
+            nav = nav.child(
+                column()
+                    .id(("page", i))
+                    .w(px(44.))
+                    .items_center()
+                    .gap_1()
+                    .pt_1()
+                    .text_color(rgb(if active {
+                        INK
+                    } else if i < 2 {
+                        MUTED
+                    } else {
+                        0x858998
+                    }))
+                    .child(label(&self.shell["page"][key]))
+                    .child(
+                        div()
+                            .w(px(16.))
+                            .h(px(3.))
+                            .rounded_full()
+                            .when(active, |d| d.bg(rgb(BLUE))),
+                    )
+                    .when(i < 2, |d| {
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.performance = i == 1;
+                                this.revealed_disk = None;
+                                this.search = false;
+                                cx.notify();
+                            }))
+                    }),
+            );
+        }
+        nav = nav.child(div().flex_1());
+        if !self.performance {
+            for (tree, id, symbol) in [
+                (false, "apps", "⊞"),
+                (true, "tree", "⊢"),
+                (false, "list", "☷"),
+            ] {
+                nav = nav.child(
+                    button(id, symbol)
+                        .when(
+                            tree == self.view.tree && self.view.apps == (id == "apps"),
+                            |d| d.text_color(rgb(BLUE)).bg(rgb(0xffffff)),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.view.tree = tree;
+                            this.view.apps = id == "apps";
+                            this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                            cx.notify();
+                        })),
+                );
+            }
+            let favorite = self
+                .selected
+                .is_some_and(|id| self.view.favorites.contains(&id));
+            nav = nav
+                .child(
+                    button("favorite", if favorite { "★" } else { "☆" })
+                        .when(self.selected.is_none(), |d| d.text_color(rgb(MUTED)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(id) = this.selected
+                                && !this.view.favorites.insert(id)
+                            {
+                                this.view.favorites.remove(&id);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    button("filter", if self.view.hide_idle { "◉" } else { "⊘" })
+                        .when(self.view.hide_idle, |d| d.text_color(rgb(BLUE)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.view.hide_idle = !this.view.hide_idle;
+                            cx.notify();
+                        })),
+                );
+            nav = nav.child(
+                button("panel", "◫")
+                    .when(self.panel, |d| d.text_color(rgb(BLUE)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.panel = !this.panel;
+                        cx.notify();
+                    })),
+            );
+        }
+        nav = nav.child(
+            button("refresh", if self.paused { "▶" } else { "⟳" }).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.paused = !this.paused;
+                    cx.notify();
+                },
+            )),
+        );
+        nav = nav.child(button("more", "⋯").on_click(cx.listener(|this, _, _, cx| {
+            this.menu = !this.menu;
+            cx.notify();
+        })));
+        column().flex_shrink_0().child(title).child(nav)
+    }
+    fn footer(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let t = &self.shell["status"];
+        let h = &self.sample.hw;
+        horizontal()
+            .h(px(31.))
+            .flex_shrink_0()
+            .gap_3()
+            .px_1()
+            .text_size(px(11.))
+            .text_color(rgb(MUTED))
+            .child(
+                div()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(EDGE))
+                    .px_2()
+                    .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+            )
+            .child(div().flex_1().truncate().child(format!(
+                "{} {}     FD {}     {} {}     Slab {}     {} {}",
+                label(&t["threads"]),
+                self.threads(),
+                h.handles,
+                label(&t["cached"]),
+                h.cached,
+                h.slab,
+                label(&t["uptime"]),
+                h.uptime
+            )))
+            .child(
+                horizontal()
+                    .id("interval")
+                    .when(self.held && !self.performance, |d| {
+                        d.child(
+                            div()
+                                .mr_2()
+                                .text_color(rgb(BLUE))
+                                .child(label(&t["orderHeld"])),
+                        )
+                    })
+                    .cursor_pointer()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(EDGE))
+                    .px_2()
+                    .child(format!(
+                        "●  {}  ⌄",
+                        label(&t["interval"]).replace("{seconds}", &self.interval.to_string())
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.interval = match this.interval {
+                            1 => 2,
+                            2 => 5,
+                            _ => 1,
+                        };
+                        this.history.clear();
+                        this.cpu_ui.clear();
+                        this.disks.clear();
+                        this.trace.clear();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("pause")
+                    .cursor_pointer()
+                    .child(if self.paused { "▶" } else { "Ⅱ" })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.paused = !this.paused;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .border_1()
+                    .border_color(rgb(0xb6dacc))
+                    .rounded_full()
+                    .px_2()
+                    .text_color(rgb(0x188254))
+                    .child(label(&self.shell["elevation"]["standard"])),
+            )
+    }
+}
+impl Render for Monitor {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wide = self.panel && w.viewport_size().width >= px(880.);
+        let width = f32::from(w.viewport_size().width);
+        let root = column()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::keys))
+            .size_full()
+            .px(px(14.))
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .text_color(rgb(INK))
+            .bg(linear_gradient(
+                147.,
+                linear_color_stop(rgb(0xf9efe6), 0.),
+                linear_color_stop(rgb(0xe5f7fc), 0.52),
+            ))
+            .child(self.header(cx, width))
+            .when(
+                self.memory_setup != crate::memory_setup::Setup::Hidden,
+                |d| d.child(self.setup_banner(cx)),
+            );
+        let root = if self.performance {
+            root.child(self.performance_page(cx, w))
+        } else {
+            root.child(self.cards(cx))
+                .child(self.table(cx, wide, width))
+        };
+        let mut root = root.child(self.footer(cx)).relative();
+        if self.performance
+            && self.device == 0
+            && !self.cpu_details
+            && let Some(pos) = self.cpu_ui.menu
+        {
+            root = root.child(self.cpu_menu(pos, cx));
+        }
+        if self.menu {
+            root = root.child(
+                column()
+                    .id("periods")
+                    .absolute()
+                    .top(px(80.))
+                    .right(px(14.))
+                    .w(px(162.))
+                    .p_2()
+                    .rounded_lg()
+                    .bg(rgb(0xffffff))
+                    .shadow_md()
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.menu = false;
+                        cx.notify();
+                    }))
+                    .children([1u64, 2, 5].into_iter().map(|seconds| {
+                        div()
+                            .id(("seconds", seconds as usize))
+                            .p_2()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(EDGE)))
+                            .when(seconds == self.interval, |d| d.text_color(rgb(BLUE)))
+                            .child(
+                                label(&self.shell["status"]["interval"])
+                                    .replace("{seconds}", &seconds.to_string()),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.menu = false;
+                                if this.interval != seconds {
+                                    this.interval = seconds;
+                                    this.history.clear();
+                                    this.cpu_ui.clear();
+                                    this.trace.clear();
+                                    this.disks.clear();
+                                }
+                                cx.notify();
+                            }))
+                    })),
+            );
+        }
+        use gpui::ResizeEdge;
+        for (i, edge) in [
+            ResizeEdge::Top,
+            ResizeEdge::Right,
+            ResizeEdge::Bottom,
+            ResizeEdge::Left,
+            ResizeEdge::BottomRight,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            root = root.child(
+                div()
+                    .absolute()
+                    .when(i == 0 || i == 2, |d| d.left_0().right_0().h(px(4.)))
+                    .when(i == 1 || i == 3, |d| d.top_0().bottom_0().w(px(4.)))
+                    .when(i == 0, |d| d.top_0())
+                    .when(i == 1, |d| d.right_0())
+                    .when(i == 2, |d| d.bottom_0())
+                    .when(i == 3, |d| d.left_0())
+                    .when(i == 4, |d| d.right_0().bottom_0().size(px(10.)))
+                    .on_mouse_down(MouseButton::Left, move |_, w, _| {
+                        w.start_window_resize(edge)
+                    }),
+            );
+        }
+        root
+    }
+}
