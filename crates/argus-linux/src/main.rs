@@ -9,6 +9,8 @@ mod disk;
 #[cfg(target_os = "linux")]
 mod dram;
 #[cfg(target_os = "linux")]
+mod gpu;
+#[cfg(target_os = "linux")]
 mod hardware;
 #[cfg(target_os = "linux")]
 mod icons;

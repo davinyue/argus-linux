@@ -16,7 +16,7 @@ enum Device {
     Memory,
     Disk(Option<String>),
     Network(Option<String>),
-    Gpu,
+    Gpu(Option<String>),
 }
 
 struct Monitor {
@@ -55,6 +55,9 @@ struct Monitor {
     tips: bool,
     cpu_details: bool,
     memory_details: bool,
+    gpus: std::collections::BTreeMap<String, Vec<crate::gpu::Point>>,
+    gpu_details: bool,
+    gpu_ui: gpu_page::GpuPage,
     interval: u64,
     config: serde_json::Value,
     selected: Option<(u32, u64)>,
@@ -206,6 +209,15 @@ impl Monitor {
                                         v.remove(0);
                                     }
                                 }
+                                this.gpus
+                                    .retain(|id, _| s.hw.gpus.iter().any(|g| g.id == *id));
+                                for gpu in &s.hw.gpus {
+                                    let v = this.gpus.entry(gpu.id.clone()).or_default();
+                                    v.push(gpu.point.clone());
+                                    if v.len() > 60 {
+                                        v.remove(0);
+                                    }
+                                }
                                 if this.history.len() > 60 {
                                     this.history.remove(0);
                                 }
@@ -286,6 +298,9 @@ impl Monitor {
             tips: true,
             cpu_details: false,
             memory_details: false,
+            gpus: Default::default(),
+            gpu_details: false,
+            gpu_ui: Default::default(),
             interval: 1,
             config: serde_json::from_str(include_str!("../../../locales/zh-CN/details.json"))
                 .unwrap(),
@@ -322,6 +337,7 @@ mod cpu_details;
 mod cpu_page;
 mod disk_health;
 mod disk_page;
+mod gpu_page;
 mod memory_page;
 mod network_page;
 mod performance;
@@ -682,7 +698,9 @@ impl Monitor {
 impl Monitor {
     fn keys(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
-        if k.key == "escape" && self.cpu_ui.menu.take().is_some() {
+        if k.key == "escape"
+            && (self.cpu_ui.menu.take().is_some() || self.gpu_ui.menu.take().is_some())
+        {
             cx.notify();
             return;
         }

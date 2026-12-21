@@ -356,6 +356,7 @@ impl Monitor {
                                 this.performance = i == 1;
                                 this.revealed_disk = None;
                                 this.network_hover = None;
+                                this.gpu_ui.clear_transient();
                                 this.search = false;
                                 cx.notify();
                             }))
@@ -489,7 +490,9 @@ impl Monitor {
                         this.cpu_ui.clear();
                         this.disks.clear();
                         this.nics.clear();
+                        this.gpus.clear();
                         this.network_hover = None;
+                        this.gpu_ui.clear_transient();
                         this.trace.clear();
                         cx.notify();
                     })),
@@ -543,13 +546,57 @@ impl Render for Monitor {
             root.child(self.cards(cx))
                 .child(self.table(cx, wide, width))
         };
-        let mut root = root.child(self.footer(cx)).relative();
+        let mut root = root
+            .child(self.footer(cx))
+            .relative()
+            .when(self.gpu_ui.dragging.is_some(), |d| d.cursor_row_resize())
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if this.gpu_ui.dragging.is_none() {
+                    return;
+                }
+                if !this.performance
+                    || !matches!(this.device, Device::Gpu(_))
+                    || this.gpu_details
+                    || event.pressed_button != Some(MouseButton::Left)
+                {
+                    this.gpu_ui.end_drag();
+                    cx.notify();
+                    return;
+                }
+                this.gpu_ui.drag_to(event.position.y);
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.gpu_ui.dragging.is_some() {
+                        this.gpu_ui.end_drag();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.gpu_ui.dragging.is_some() {
+                        this.gpu_ui.end_drag();
+                        cx.notify();
+                    }
+                }),
+            );
         if self.performance
             && self.device == Device::Cpu
             && !self.cpu_details
             && let Some(pos) = self.cpu_ui.menu
         {
             root = root.child(self.cpu_menu(pos, cx));
+        }
+        if self.performance
+            && matches!(self.device, Device::Gpu(_))
+            && !self.gpu_details
+            && let Some(menu) = self.gpu_ui.menu.clone()
+        {
+            root = root.child(self.gpu_menu(menu, w, cx));
         }
         if self.menu {
             root = root.child(
@@ -588,7 +635,9 @@ impl Render for Monitor {
                                     this.trace.clear();
                                     this.disks.clear();
                                     this.nics.clear();
+                                    this.gpus.clear();
                                     this.network_hover = None;
+                                    this.gpu_ui.clear_transient();
                                 }
                                 cx.notify();
                             }))

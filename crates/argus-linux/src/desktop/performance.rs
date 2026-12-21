@@ -250,13 +250,15 @@ impl Monitor {
                             1 => Device::Memory,
                             2 => Device::Disk(None),
                             3 => Device::Network(None),
-                            _ => Device::Gpu,
+                            _ => Device::Gpu(None),
                         };
                         this.revealed_disk = None;
                         this.disk_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         this.memory_hover = None;
                         this.network_hover = None;
                         this.network_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                        this.gpu_ui.clear_transient();
+                        this.gpu_ui.scroll.set_offset(gpui::point(px(0.), px(0.)));
                         cx.notify();
                     })),
             );
@@ -395,11 +397,11 @@ impl Monitor {
                 });
             }
         }
-        {
+        if h.gpus.is_empty() {
             let m = self.metric(4);
             let sub = format!("{}{}  {}", m.value, m.unit, m.sub);
             rows.push(SidebarRow {
-                device: Device::Gpu,
+                device: Device::Gpu(None),
                 kind: 4,
                 title: m.title.clone(),
                 model: m.model.clone(),
@@ -409,6 +411,42 @@ impl Monitor {
                 limit: m.limit,
                 fallback: m,
             });
+        } else {
+            let gpu_title = label(&self.common["resource"]["gpu"]);
+            for (index, gpu) in h.gpus.iter().enumerate() {
+                let mut m = self.metric(4);
+                m.title = format!("{gpu_title} {index}");
+                m.model = gpu.name.clone();
+                let mut parts = vec![
+                    gpu.point
+                        .util
+                        .map_or_else(|| "—".into(), |v| format!("{v:.0}%")),
+                ];
+                if let Some(t) = gpu.temperature {
+                    parts.push(format!("{t:.0} °C"));
+                }
+                if let Some(w) = gpu.board_power {
+                    parts.push(format!("{} W", crate::gpu::watts(w)));
+                }
+                m.sub = parts.join("  ");
+                m.values = self
+                    .gpus
+                    .get(&gpu.id)
+                    .map(|history| history.iter().map(|p| p.util).collect())
+                    .unwrap_or_default();
+                m.limit = 100.;
+                rows.push(SidebarRow {
+                    device: Device::Gpu(Some(gpu.id.clone())),
+                    kind: 4,
+                    title: m.title.clone(),
+                    model: m.model.clone(),
+                    sub: m.sub.clone(),
+                    values: m.values.clone(),
+                    secondary: None,
+                    limit: m.limit,
+                    fallback: m,
+                });
+            }
         }
 
         let selected = rows
@@ -417,6 +455,7 @@ impl Monitor {
             .or_else(|| match &self.device {
                 Device::Disk(_) => rows.iter().position(|row| row.kind == 2),
                 Device::Network(_) => rows.iter().position(|row| row.kind == 3),
+                Device::Gpu(_) => rows.iter().position(|row| row.kind == 4),
                 _ => None,
             })
             .unwrap_or(0);
@@ -427,6 +466,10 @@ impl Monitor {
         };
         let nic = match &current.device {
             Device::Network(Some(name)) => h.nics.iter().find(|a| a.name == *name),
+            _ => None,
+        };
+        let gpu_selected = match &current.device {
+            Device::Gpu(Some(id)) => h.gpus.iter().find(|g| g.id == *id),
             _ => None,
         };
         let mut side = column()
@@ -495,6 +538,8 @@ impl Monitor {
                         this.memory_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         this.network_hover = None;
                         this.network_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                        this.gpu_ui.clear_transient();
+                        this.gpu_ui.scroll.set_offset(gpui::point(px(0.), px(0.)));
                         cx.notify();
                     })),
             );
@@ -507,12 +552,15 @@ impl Monitor {
                 .font_weight(FontWeight::MEDIUM)
                 .child(current.title.clone()),
         );
-        if current.kind <= 1 || disk_key.is_some() {
-            // All disks share a tab selection independent of CPU and memory.
+        if current.kind <= 1 || disk_key.is_some() || gpu_selected.is_some() {
+            // All disks share a tab selection independent of CPU, memory, and GPU.
             let is_disk = disk_key.is_some();
+            let is_gpu = gpu_selected.is_some();
             let is_memory = current.kind == 1;
             let active_details = if is_disk {
                 self.disk_details
+            } else if is_gpu {
+                self.gpu_details
             } else if is_memory {
                 self.memory_details
             } else {
@@ -543,6 +591,8 @@ impl Monitor {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if is_disk {
                                 this.disk_details = details;
+                            } else if is_gpu {
+                                this.gpu_details = details;
                             } else if is_memory {
                                 this.memory_details = details;
                             } else {
@@ -553,6 +603,8 @@ impl Monitor {
                             this.memory_hover = None;
                             this.memory_scroll.set_offset(gpui::point(px(0.), px(0.)));
                             this.cpu_ui.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                            this.gpu_ui.clear_transient();
+                            this.gpu_ui.scroll.set_offset(gpui::point(px(0.), px(0.)));
                             cx.notify();
                         })),
                 );
@@ -589,6 +641,12 @@ impl Monitor {
                 "disk-page"
             } else if nic.is_some() {
                 "network-page"
+            } else if gpu_selected.is_some() {
+                if self.gpu_details {
+                    "gpu-details"
+                } else {
+                    "gpu-overview"
+                }
             } else if current.kind == 1 {
                 "memory-page"
             } else if current.kind != 0 {
@@ -602,6 +660,9 @@ impl Monitor {
             .when(current.kind == 1, |d| d.track_scroll(&self.memory_scroll))
             .when(disk_key.is_some(), |d| d.track_scroll(&self.disk_scroll))
             .when(nic.is_some(), |d| d.track_scroll(&self.network_scroll))
+            .when(gpu_selected.is_some(), |d| {
+                d.track_scroll(&self.gpu_ui.scroll)
+            })
             .when(current.kind == 0 && self.cpu_details, |d| {
                 d.track_scroll(&self.cpu_ui.scroll)
             })
@@ -619,6 +680,8 @@ impl Monitor {
             body = body.child(self.disk_page(key, &h.disks[key], window, cx));
         } else if let Some(adapter) = nic {
             body = body.child(self.network_page(adapter, window, cx));
+        } else if let Some(gpu) = gpu_selected {
+            body = body.child(self.gpu_page(gpu, window, cx));
         } else if current.kind == 1 {
             body = body.child(if self.memory_details {
                 self.memory_details(cx)
@@ -691,6 +754,9 @@ impl Monitor {
                         d.child(super::columns::scroll_indicator(
                             self.network_scroll.clone(),
                         ))
+                    })
+                    .when(gpu_selected.is_some(), |d| {
+                        d.child(super::columns::scroll_indicator(self.gpu_ui.scroll.clone()))
                     })
                     .when(current.kind == 1, |d| {
                         d.child(super::columns::scroll_indicator(self.memory_scroll.clone()))

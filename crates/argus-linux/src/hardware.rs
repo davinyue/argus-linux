@@ -20,6 +20,8 @@ pub struct Hardware {
     pub gpu_temp: String,
     pub watts: String,
     pub gpu_power: String,
+    pub gpus: Vec<crate::gpu::Gpu>,
+    pub gpu_state: crate::gpu::State,
     pub disks: BTreeMap<String, crate::disk::Disk>,
     pub nics: Vec<crate::network::Adapter>,
     pub uptime: String,
@@ -205,10 +207,6 @@ impl Hardware {
                     h.temperature = t;
                     h.watts = power;
                 }
-                "amdgpu" => {
-                    h.gpu_temp = t;
-                    h.gpu_power = power;
-                }
                 _ => {}
             }
         }
@@ -217,17 +215,21 @@ impl Hardware {
         if let Some(w) = h.telemetry.power[0] {
             h.watts = unit(Some(w), "W");
         }
-        let card = Path::new("/sys/class/drm/card0/device");
-        h.busy = num(card.join("gpu_busy_percent"));
-        h.gpu = old.gpu.clone();
-        if h.gpu.is_empty() && read(card.join("vendor")) == "0x1002" {
-            let id = |key: &str| read(card.join(key)).trim_start_matches("0x").to_uppercase();
-            let prefix = format!("{},\t{},\t", id("device"), id("revision"));
-            h.gpu = read("/usr/share/libdrm/amdgpu.ids")
-                .lines()
-                .find_map(|line| line.strip_prefix(&prefix))
-                .unwrap_or("AMD GPU")
-                .into();
+        let (gpus, gpu_state) = crate::gpu::collect(&old.gpus, &old.gpu_state, seconds);
+        h.gpus = gpus;
+        h.gpu_state = gpu_state;
+        if let Some(primary) = h.gpus.first() {
+            h.gpu = primary.name.clone();
+            h.busy = primary.point.util;
+            h.gpu_temp = primary
+                .temperature
+                .map_or_else(|| "—".into(), |t| format!("{t:.0} °C"));
+            h.gpu_power = primary
+                .board_power
+                .map_or_else(|| "—".into(), |w| format!("{} W", crate::gpu::watts(w)));
+        } else {
+            h.gpu_temp = "—".into();
+            h.gpu_power = "—".into();
         }
         let seconds = read("/proc/uptime")
             .split('.')
