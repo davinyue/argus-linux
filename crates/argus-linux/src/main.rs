@@ -17,6 +17,8 @@ mod memory;
 #[cfg(target_os = "linux")]
 mod memory_setup;
 #[cfg(target_os = "linux")]
+mod network;
+#[cfg(target_os = "linux")]
 mod process_view;
 #[cfg(target_os = "linux")]
 mod sample;

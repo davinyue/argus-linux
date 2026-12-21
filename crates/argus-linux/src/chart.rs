@@ -1,6 +1,18 @@
 use gpui::{PathBuilder, canvas, point, prelude::*, px, rgb, rgba};
 
 pub fn chart(values: Vec<Option<f64>>, color: u32, limit: f64, grid: bool) -> impl IntoElement {
+    let dashed = matches!(color, 0x7197c0 | 0xd58000);
+    chart_line(values, color, limit, grid, dashed, true)
+}
+
+pub fn chart_line(
+    values: Vec<Option<f64>>,
+    color: u32,
+    limit: f64,
+    grid: bool,
+    dashed: bool,
+    area_fill: bool,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -25,16 +37,16 @@ pub fn chart(values: Vec<Option<f64>>, color: u32, limit: f64, grid: bool) -> im
                 if let Ok(path) = lines.build() {
                     window.paint_path(
                         path,
-                        rgb(if matches!(color, 0xd58100 | 0xd58000) {
-                            0xf3e3cf
-                        } else {
-                            0xd5e5f2
+                        rgb(match color {
+                            0xd58100 | 0xd58000 => 0xf3e3cf,
+                            0x0ba651 => 0xd7ece0,
+                            _ => 0xd5e5f2,
                         }),
                     );
                 }
             }
             let mut line = PathBuilder::stroke(px(1.3));
-            if matches!(color, 0x7197c0 | 0xd58000) {
+            if dashed {
                 line = line.dash_array(&[px(4.), px(4.)]);
             }
             let mut fill = PathBuilder::fill();
@@ -60,7 +72,7 @@ pub fn chart(values: Vec<Option<f64>>, color: u32, limit: f64, grid: bool) -> im
                 fill.line_to(at(end, 1.));
                 fill.close();
             }
-            if let Ok(path) = fill.build() {
+            if area_fill && let Ok(path) = fill.build() {
                 window.paint_path(path, rgba(color << 8 | 0x09));
             }
             if let Ok(path) = line.build() {

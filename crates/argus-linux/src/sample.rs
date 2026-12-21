@@ -72,17 +72,14 @@ fn percent(delta: u64, elapsed: u64) -> Option<f64> {
 }
 
 impl Sample {
-    fn throughput(&mut self, previous: &Self) {
+    fn throughput(&mut self, previous: &Self, net_dev: &str) {
         let now = Instant::now();
         self.stamp = Some(now);
         let seconds = previous
             .stamp
             .map(|old| now.duration_since(old).as_secs_f64())
             .unwrap_or_default();
-        for line in fs::read_to_string("/proc/net/dev")
-            .unwrap_or_default()
-            .lines()
-        {
+        for line in net_dev.lines() {
             let Some((key, row)) = line.split_once(':') else {
                 continue;
             };
@@ -141,7 +138,8 @@ impl Sample {
             memory_kib,
             ..Self::default()
         };
-        next.throughput(previous);
+        let net_dev = fs::read_to_string("/proc/net/dev").unwrap_or_default();
+        next.throughput(previous, &net_dev);
         next.memory = crate::memory::Memory::read(&mem, next.capacity, memory_kib);
         crate::memory::inventory();
         let seconds = next
@@ -149,7 +147,7 @@ impl Sample {
             .zip(previous.stamp)
             .map(|(a, b)| a.duration_since(b).as_secs_f64())
             .unwrap_or_default();
-        next.hw = crate::hardware::Hardware::collect(&mem, &previous.hw, &stat, seconds);
+        next.hw = crate::hardware::Hardware::collect(&mem, &previous.hw, &stat, &net_dev, seconds);
         for d in next.hw.disks.values() {
             if let Some(active) = d.point.active {
                 next.disk_active = Some(next.disk_active.unwrap_or_default().max(active));
@@ -297,6 +295,11 @@ mod tests {
         for disk in second.hw.disks.values() {
             assert!(disk.point.active.is_none_or(|v| (0.0..=100.).contains(&v)));
             assert!(disk.point.read.is_none_or(|v| v >= 0.));
+        }
+        for nic in &second.hw.nics {
+            assert_ne!(nic.name, "lo");
+            assert!(nic.point.rx.is_none_or(|v| v.is_finite() && v >= 0.));
+            assert!(nic.point.tx.is_none_or(|v| v.is_finite() && v >= 0.));
         }
         assert_eq!(second.hw.cache, first.hw.cache);
         assert!(

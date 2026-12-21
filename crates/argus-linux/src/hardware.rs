@@ -21,6 +21,7 @@ pub struct Hardware {
     pub watts: String,
     pub gpu_power: String,
     pub disks: BTreeMap<String, crate::disk::Disk>,
+    pub nics: Vec<crate::network::Adapter>,
     pub uptime: String,
     pub cached: String,
     pub slab: String,
@@ -39,7 +40,7 @@ fn unit(v: Option<f64>, suffix: &str) -> String {
     v.map_or_else(|| "—".into(), |x| format!("{x:.1} {suffix}"))
 }
 impl Hardware {
-    pub fn collect(mem: &str, old: &Self, stat: &str, seconds: f64) -> Self {
+    pub fn collect(mem: &str, old: &Self, stat: &str, net_dev: &str, seconds: f64) -> Self {
         let mut h = Self::default();
         let info = read("/proc/cpuinfo");
         let mut cores = BTreeSet::new();
@@ -171,6 +172,7 @@ impl Hardware {
             }
         }
         h.disks = crate::disk::Disk::collect(&old.disks, seconds);
+        h.nics = crate::network::Adapter::collect(&old.nics, net_dev, seconds);
         for dir in fs::read_dir("/sys/class/hwmon")
             .into_iter()
             .flatten()

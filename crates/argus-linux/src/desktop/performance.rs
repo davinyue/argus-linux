@@ -1,4 +1,5 @@
 use super::*;
+use crate::chart::chart_line;
 use gpui::{FontWeight, rgba};
 
 struct Metric {
@@ -10,16 +11,60 @@ struct Metric {
     sub: String,
     values: Vec<Option<f64>>,
     limit: f64,
+    ceiling_label: Option<String>,
 }
 impl Metric {
     fn graph(&self, grid: bool) -> impl IntoElement {
         chart(self.values.clone(), COLORS[self.kind], self.limit, grid)
     }
     fn ceiling(&self) -> String {
-        if self.kind == 2 || self.kind == 3 {
+        if let Some(label) = &self.ceiling_label {
+            label.clone()
+        } else if self.kind == 2 || self.kind == 3 {
             rate(Some(self.limit))
         } else {
             "100%".into()
+        }
+    }
+}
+
+struct SidebarRow {
+    device: Device,
+    kind: usize,
+    title: String,
+    model: String,
+    sub: String,
+    values: Vec<Option<f64>>,
+    secondary: Option<Vec<Option<f64>>>,
+    limit: f64,
+    fallback: Metric,
+}
+impl SidebarRow {
+    fn preview(&self) -> gpui::AnyElement {
+        let color = COLORS[self.kind];
+        if let Some(secondary) = &self.secondary {
+            div()
+                .relative()
+                .size_full()
+                .child(chart_line(
+                    self.values.clone(),
+                    color,
+                    self.limit,
+                    false,
+                    false,
+                    true,
+                ))
+                .child(div().absolute().inset_0().child(chart_line(
+                    secondary.clone(),
+                    color,
+                    self.limit,
+                    false,
+                    true,
+                    false,
+                )))
+                .into_any_element()
+        } else {
+            chart(self.values.clone(), color, self.limit, false).into_any_element()
         }
     }
 }
@@ -46,6 +91,7 @@ impl Monitor {
             sub: String::new(),
             values,
             limit: 100.,
+            ceiling_label: None,
         };
         match i {
             0 => {
@@ -65,8 +111,14 @@ impl Monitor {
             }
             2 | 3 => {
                 let j = (i - 2) * 2;
-                let a = rate(s.rates[j]);
-                let b = rate(s.rates[j + 1]);
+                let (a, b) = if i == 3 {
+                    (
+                        s.rates[j].map_or_else(|| "—".into(), crate::network::byte_rate),
+                        s.rates[j + 1].map_or_else(|| "—".into(), crate::network::byte_rate),
+                    )
+                } else {
+                    (rate(s.rates[j]), rate(s.rates[j + 1]))
+                };
                 m.sub = if i == 2 {
                     format!(
                         "{} {}   {} {}",
@@ -193,11 +245,18 @@ impl Monitor {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.performance = true;
-                        this.device = i;
-                        this.selected_disk = None;
+                        this.device = match i {
+                            0 => Device::Cpu,
+                            1 => Device::Memory,
+                            2 => Device::Disk(None),
+                            3 => Device::Network(None),
+                            _ => Device::Gpu,
+                        };
                         this.revealed_disk = None;
                         this.disk_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         this.memory_hover = None;
+                        this.network_hover = None;
+                        this.network_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         cx.notify();
                     })),
             );
@@ -206,51 +265,170 @@ impl Monitor {
     }
     pub(super) fn performance_page(&self, cx: &mut Context<Self>, window: &Window) -> gpui::Div {
         let h = &self.sample.hw;
-        let mut all: Vec<_> = (0..5).map(|i| self.metric(i)).collect();
-        let mut ids = vec![0, 1];
-        for (name, disk) in &h.disks {
-            let mut m = self.metric(2);
-            m.title = format!("{} {} ({name})", m.title, ids.len() - 2);
-            m.model = disk.model.clone();
-            m.sub = format!(
-                "{}  {}  {}",
-                disk.kind,
-                disk.point.active.map_or("—".into(), |v| format!("{v:.0}%")),
-                if self
-                    .health
-                    .get(name)
-                    .is_some_and(|h| h.sequence == disk.sequence && h.temps.len() > 1)
-                    && disk.temp.is_none()
-                {
-                    "⚠ SMART".into()
-                } else {
-                    self.disk_temperature(name, disk)
-                }
-            );
-            m.values = self
-                .disks
-                .get(name)
-                .map(|(_, history)| history.iter().map(|p| p.active).collect())
-                .unwrap_or_default();
-            m.limit = 100.;
-            ids.push(all.len());
-            all.push(m);
+        let mut rows = Vec::new();
+        {
+            let m = self.metric(0);
+            let sub = format!("{}{}  {}", m.value, m.unit, m.sub);
+            rows.push(SidebarRow {
+                device: Device::Cpu,
+                kind: 0,
+                title: m.title.clone(),
+                model: m.model.clone(),
+                sub,
+                values: m.values.clone(),
+                secondary: None,
+                limit: m.limit,
+                fallback: m,
+            });
         }
-        if ids.len() == 2 {
-            ids.push(2);
+        {
+            let m = self.metric(1);
+            let model = crate::memory::inventory().title(self.sample.capacity);
+            let sub = format!("{} {}  ({})", m.value, m.unit, m.sub);
+            rows.push(SidebarRow {
+                device: Device::Memory,
+                kind: 1,
+                title: m.title.clone(),
+                model,
+                sub,
+                values: m.values.clone(),
+                secondary: None,
+                limit: m.limit,
+                fallback: m,
+            });
         }
-        ids.extend([3, 4]);
-        let current = if self.device == 2 || self.device >= 5 {
-            self.selected_disk
-                .as_ref()
-                .and_then(|key| h.disks.keys().position(|id| id == key))
-                .map(|n| n + 5)
-                .unwrap_or(ids[2])
+        if h.disks.is_empty() {
+            let m = self.metric(2);
+            let sub = format!("{}{}  {}", m.value, m.unit, m.sub);
+            rows.push(SidebarRow {
+                device: Device::Disk(None),
+                kind: 2,
+                title: m.title.clone(),
+                model: m.model.clone(),
+                sub,
+                values: m.values.clone(),
+                secondary: None,
+                limit: m.limit,
+                fallback: m,
+            });
         } else {
-            self.device
+            for (index, (name, disk)) in h.disks.iter().enumerate() {
+                let mut m = self.metric(2);
+                m.title = format!("{} {} ({name})", m.title, index);
+                m.model = disk.model.clone();
+                m.sub = format!(
+                    "{}  {}  {}",
+                    disk.kind,
+                    disk.point.active.map_or("—".into(), |v| format!("{v:.0}%")),
+                    if self
+                        .health
+                        .get(name)
+                        .is_some_and(|h| h.sequence == disk.sequence && h.temps.len() > 1)
+                        && disk.temp.is_none()
+                    {
+                        "⚠ SMART".into()
+                    } else {
+                        self.disk_temperature(name, disk)
+                    }
+                );
+                m.values = self
+                    .disks
+                    .get(name)
+                    .map(|(_, history)| history.iter().map(|p| p.active).collect())
+                    .unwrap_or_default();
+                m.limit = 100.;
+                rows.push(SidebarRow {
+                    device: Device::Disk(Some(name.clone())),
+                    kind: 2,
+                    title: m.title.clone(),
+                    model: m.model.clone(),
+                    sub: m.sub.clone(),
+                    values: m.values.clone(),
+                    secondary: None,
+                    limit: m.limit,
+                    fallback: m,
+                });
+            }
+        }
+        if h.nics.is_empty() {
+            let m = self.metric(3);
+            rows.push(SidebarRow {
+                device: Device::Network(None),
+                kind: 3,
+                title: m.title.clone(),
+                model: m.model.clone(),
+                sub: m.sub.clone(),
+                values: m.values.clone(),
+                secondary: None,
+                limit: m.limit,
+                fallback: m,
+            });
+        } else {
+            for nic in &h.nics {
+                let history = self.network_history(&nic.name);
+                let (limit, _) = Self::network_ceiling(history);
+                let rx_text = nic
+                    .point
+                    .rx
+                    .map_or_else(|| "—".into(), crate::network::byte_rate);
+                let tx_text = nic
+                    .point
+                    .tx
+                    .map_or_else(|| "—".into(), crate::network::byte_rate);
+                let sub = label(&self.perf["network"]["sub"])
+                    .replace("{rx}", &rx_text)
+                    .replace("{tx}", &tx_text);
+                let title = self.adapter_title(nic);
+                let rx_vals: Vec<_> = history.iter().map(|p| p.rx).collect();
+                let tx_vals: Vec<_> = history.iter().map(|p| p.tx).collect();
+                let fallback = self.metric(3);
+                rows.push(SidebarRow {
+                    device: Device::Network(Some(nic.name.clone())),
+                    kind: 3,
+                    title,
+                    model: nic.model.clone(),
+                    sub,
+                    values: rx_vals,
+                    secondary: Some(tx_vals),
+                    limit,
+                    fallback,
+                });
+            }
+        }
+        {
+            let m = self.metric(4);
+            let sub = format!("{}{}  {}", m.value, m.unit, m.sub);
+            rows.push(SidebarRow {
+                device: Device::Gpu,
+                kind: 4,
+                title: m.title.clone(),
+                model: m.model.clone(),
+                sub,
+                values: m.values.clone(),
+                secondary: None,
+                limit: m.limit,
+                fallback: m,
+            });
+        }
+
+        let selected = rows
+            .iter()
+            .position(|row| row.device == self.device)
+            .or_else(|| match &self.device {
+                Device::Disk(_) => rows.iter().position(|row| row.kind == 2),
+                Device::Network(_) => rows.iter().position(|row| row.kind == 3),
+                _ => None,
+            })
+            .unwrap_or(0);
+        let current = &rows[selected];
+        let disk_key = match &current.device {
+            Device::Disk(Some(name)) if h.disks.contains_key(name) => Some(name.as_str()),
+            _ => None,
         };
-        let disk_key = current.checked_sub(5).and_then(|n| h.disks.keys().nth(n));
-        let m = all.get(current).unwrap_or(&all[0]);
+        let nic = match &current.device {
+            Device::Network(Some(name)) => h.nics.iter().find(|a| a.name == *name),
+            _ => None,
+        };
         let mut side = column()
             .id("devices")
             .w(px(246.))
@@ -260,16 +438,12 @@ impl Monitor {
             .pr_2()
             .border_r_1()
             .border_color(rgb(EDGE));
-        for id in ids {
-            let a = &all[id];
-            let active = id == current;
-            let key = id
-                .checked_sub(5)
-                .and_then(|n| h.disks.keys().nth(n))
-                .cloned();
+        for (index, row) in rows.iter().enumerate() {
+            let active = index == selected;
+            let target = row.device.clone();
             side = side.child(
                 horizontal()
-                    .id(("dev", id))
+                    .id(("dev", index))
                     .h(px(70.))
                     .flex_shrink_0()
                     .rounded_md()
@@ -298,20 +472,10 @@ impl Monitor {
                                     .text_size(px(13.))
                                     .text_color(rgb(INK))
                                     .truncate()
-                                    .child(a.title.clone()),
+                                    .child(row.title.clone()),
                             )
-                            .child(div().truncate().child(if id == 1 {
-                                crate::memory::inventory().title(self.sample.capacity)
-                            } else {
-                                a.model.clone()
-                            }))
-                            .child(div().truncate().child(if id >= 5 {
-                                a.sub.clone()
-                            } else if id == 1 {
-                                format!("{} {}  ({})", a.value, a.unit, a.sub)
-                            } else {
-                                format!("{}{}  {}", a.value, a.unit, a.sub)
-                            })),
+                            .child(div().truncate().child(row.model.clone()))
+                            .child(div().truncate().child(row.sub.clone())),
                     )
                     .child(
                         div()
@@ -319,17 +483,18 @@ impl Monitor {
                             .h(px(40.))
                             .rounded_sm()
                             .border_1()
-                            .border_color(rgba(COLORS[a.kind] << 8 | 138))
+                            .border_color(rgba(COLORS[row.kind] << 8 | 138))
                             .bg(rgb(0xf9fafb))
-                            .child(a.graph(false)),
+                            .child(row.preview()),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.device = id;
-                        this.selected_disk = key.clone();
+                        this.device = target.clone();
                         this.revealed_disk = None;
                         this.disk_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         this.memory_hover = None;
                         this.memory_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                        this.network_hover = None;
+                        this.network_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         cx.notify();
                     })),
             );
@@ -340,12 +505,12 @@ impl Monitor {
                 .text_size(px(25.))
                 .line_height(px(32.))
                 .font_weight(FontWeight::MEDIUM)
-                .child(m.title.clone()),
+                .child(current.title.clone()),
         );
-        if m.kind <= 1 || disk_key.is_some() {
+        if current.kind <= 1 || disk_key.is_some() {
             // All disks share a tab selection independent of CPU and memory.
             let is_disk = disk_key.is_some();
-            let is_memory = m.kind == 1;
+            let is_memory = current.kind == 1;
             let active_details = if is_disk {
                 self.disk_details
             } else if is_memory {
@@ -417,18 +582,16 @@ impl Monitor {
                 .text_right()
                 .text_size(px(15.))
                 .text_color(rgb(MUTED))
-                .child(if m.kind == 1 {
-                    crate::memory::inventory().title(self.sample.capacity)
-                } else {
-                    m.model.clone()
-                }),
+                .child(current.model.clone()),
         );
         let mut body = column()
             .id(if disk_key.is_some() {
                 "disk-page"
-            } else if m.kind == 1 {
+            } else if nic.is_some() {
+                "network-page"
+            } else if current.kind == 1 {
                 "memory-page"
-            } else if m.kind != 0 {
+            } else if current.kind != 0 {
                 "performance"
             } else if self.cpu_details {
                 "cpu-details"
@@ -436,9 +599,10 @@ impl Monitor {
                 "cpu-overview"
             })
             .overflow_y_scroll()
-            .when(m.kind == 1, |d| d.track_scroll(&self.memory_scroll))
+            .when(current.kind == 1, |d| d.track_scroll(&self.memory_scroll))
             .when(disk_key.is_some(), |d| d.track_scroll(&self.disk_scroll))
-            .when(m.kind == 0 && self.cpu_details, |d| {
+            .when(nic.is_some(), |d| d.track_scroll(&self.network_scroll))
+            .when(current.kind == 0 && self.cpu_details, |d| {
                 d.track_scroll(&self.cpu_ui.scroll)
             })
             .flex_1()
@@ -453,19 +617,22 @@ impl Monitor {
             .child(heading.flex_shrink_0());
         if let Some(key) = disk_key {
             body = body.child(self.disk_page(key, &h.disks[key], window, cx));
-        } else if m.kind == 1 {
+        } else if let Some(adapter) = nic {
+            body = body.child(self.network_page(adapter, window, cx));
+        } else if current.kind == 1 {
             body = body.child(if self.memory_details {
                 self.memory_details(cx)
             } else {
                 self.memory_overview(window, cx)
             });
-        } else if m.kind == 0 {
+        } else if current.kind == 0 {
             body = body.child(if self.cpu_details {
                 self.cpu_details()
             } else {
                 self.cpu_overview(cx, window)
             });
         } else {
+            let m = &current.fallback;
             body = body
                 .child(
                     div()
@@ -520,10 +687,15 @@ impl Monitor {
                     .when(disk_key.is_some(), |d| {
                         d.child(super::columns::scroll_indicator(self.disk_scroll.clone()))
                     })
-                    .when(m.kind == 1, |d| {
+                    .when(nic.is_some(), |d| {
+                        d.child(super::columns::scroll_indicator(
+                            self.network_scroll.clone(),
+                        ))
+                    })
+                    .when(current.kind == 1, |d| {
                         d.child(super::columns::scroll_indicator(self.memory_scroll.clone()))
                     })
-                    .when(m.kind == 0 && self.cpu_details, |d| {
+                    .when(current.kind == 0 && self.cpu_details, |d| {
                         d.child(super::columns::scroll_indicator(self.cpu_ui.scroll.clone()))
                     }),
             )
@@ -532,6 +704,27 @@ impl Monitor {
 
 impl Metric {
     fn bandwidth(&mut self) {
+        if self.kind == 3 {
+            let rate_now = self
+                .values
+                .last()
+                .copied()
+                .flatten()
+                .map_or_else(|| "—".into(), crate::network::byte_rate);
+            let (n, u) = rate_now.split_once(' ').unwrap_or(("—", ""));
+            self.value = n.to_owned();
+            self.unit = u.to_owned();
+            let peak = self
+                .values
+                .iter()
+                .flatten()
+                .copied()
+                .fold(0.0_f64, f64::max);
+            let (limit, ceiling) = crate::network::scale_ceiling(peak);
+            self.limit = limit;
+            self.ceiling_label = Some(ceiling);
+            return;
+        }
         let rate_now = rate(self.values.last().copied().flatten());
         let (n, u) = rate_now.split_once(' ').unwrap_or(("—", ""));
         self.value = n.to_owned();

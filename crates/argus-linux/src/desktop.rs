@@ -10,6 +10,15 @@ use gpui::{
 };
 use std::{sync::Arc, time::Duration};
 
+#[derive(Clone, PartialEq, Eq)]
+enum Device {
+    Cpu,
+    Memory,
+    Disk(Option<String>),
+    Network(Option<String>),
+    Gpu,
+}
+
 struct Monitor {
     memory_setup: crate::memory_setup::Setup,
     hex: bool,
@@ -33,11 +42,15 @@ struct Monitor {
     sample: Arc<Sample>,
     history: Vec<[Option<f64>; 6]>,
     disks: std::collections::BTreeMap<String, (String, Vec<crate::disk::Point>)>,
-    selected_disk: Option<String>,
+    nics: std::collections::BTreeMap<String, (u32, Vec<crate::network::Point>)>,
+    network_hover: Option<usize>,
+    network_scroll: gpui::ScrollHandle,
+    network_expanded: std::collections::HashSet<String>,
+    network_copied: Option<String>,
     disk_details: bool,
     revealed_disk: Option<(String, String)>,
     disk_scroll: gpui::ScrollHandle,
-    device: usize,
+    device: Device,
     panel: bool,
     tips: bool,
     cpu_details: bool,
@@ -179,6 +192,20 @@ impl Monitor {
                                         v.remove(0);
                                     }
                                 }
+                                this.nics
+                                    .retain(|name, _| s.hw.nics.iter().any(|n| n.name == *name));
+                                for nic in &s.hw.nics {
+                                    let (ifindex, v) =
+                                        this.nics.entry(nic.name.clone()).or_default();
+                                    if *ifindex != nic.ifindex {
+                                        v.clear();
+                                        *ifindex = nic.ifindex;
+                                    }
+                                    v.push(nic.point);
+                                    if v.len() > 60 {
+                                        v.remove(0);
+                                    }
+                                }
                                 if this.history.len() > 60 {
                                     this.history.remove(0);
                                 }
@@ -246,11 +273,15 @@ impl Monitor {
             performance: false,
             history: Vec::new(),
             disks: Default::default(),
-            selected_disk: None,
+            nics: Default::default(),
+            network_hover: None,
+            network_scroll: Default::default(),
+            network_expanded: Default::default(),
+            network_copied: None,
             disk_details: false,
             revealed_disk: None,
             disk_scroll: Default::default(),
-            device: 0,
+            device: Device::Cpu,
             panel: true,
             tips: true,
             cpu_details: false,
@@ -292,6 +323,7 @@ mod cpu_page;
 mod disk_health;
 mod disk_page;
 mod memory_page;
+mod network_page;
 mod performance;
 mod surface;
 const COLORS: [u32; 5] = [0x008ec6, 0x7251ff, 0xd58100, 0x0ba651, 0xe82f72];

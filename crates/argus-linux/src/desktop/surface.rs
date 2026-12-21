@@ -1,7 +1,7 @@
 use super::*;
 use gpui::{ClipboardItem, MouseButton, linear_color_stop, linear_gradient, rgba};
 
-fn glyph(id: &str, size: f32) -> gpui::Svg {
+pub(super) fn glyph(id: &str, size: f32) -> gpui::Svg {
     let path = match id {
         "monitor" => "M4 3H20Q22 3 22 5V16Q22 18 20 18H4Q2 18 2 16V5Q2 3 4 3ZM12 18V22M8 22H16",
         "search" => "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21",
@@ -355,6 +355,7 @@ impl Monitor {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.performance = i == 1;
                                 this.revealed_disk = None;
+                                this.network_hover = None;
                                 this.search = false;
                                 cx.notify();
                             }))
@@ -487,6 +488,8 @@ impl Monitor {
                         this.history.clear();
                         this.cpu_ui.clear();
                         this.disks.clear();
+                        this.nics.clear();
+                        this.network_hover = None;
                         this.trace.clear();
                         cx.notify();
                     })),
@@ -542,7 +545,7 @@ impl Render for Monitor {
         };
         let mut root = root.child(self.footer(cx)).relative();
         if self.performance
-            && self.device == 0
+            && self.device == Device::Cpu
             && !self.cpu_details
             && let Some(pos) = self.cpu_ui.menu
         {
@@ -584,6 +587,8 @@ impl Render for Monitor {
                                     this.cpu_ui.clear();
                                     this.trace.clear();
                                     this.disks.clear();
+                                    this.nics.clear();
+                                    this.network_hover = None;
                                 }
                                 cx.notify();
                             }))
