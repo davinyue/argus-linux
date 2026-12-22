@@ -456,11 +456,14 @@ impl Monitor {
                     .hover(move |d| d.bg(rgb(if i == 2 { 0xffaaaa } else { EDGE })))
                     .text_size(px(16.))
                     .child(s)
-                    .on_click(move |_, w, _| match i {
+                    .on_click(cx.listener(move |this, _, w, _| match i {
                         0 => w.minimize_window(),
                         1 => w.zoom_window(),
-                        _ => w.remove_window(),
-                    })
+                        _ => {
+                            this.remember_window_size(w);
+                            w.remove_window();
+                        }
+                    }))
             }),
         ));
         let mut nav = horizontal().h(px(41.)).gap_2();
@@ -849,8 +852,10 @@ impl Monitor {
 }
 impl Render for Monitor {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = self.panel && w.viewport_size().width >= px(880.);
-        let width = f32::from(w.viewport_size().width);
+        self.remember_window_size(w);
+        let viewport = w.viewport_size();
+        let wide = self.panel && viewport.width >= px(880.);
+        let width = f32::from(viewport.width);
         let root = column()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::keys))

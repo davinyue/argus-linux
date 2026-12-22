@@ -14,10 +14,14 @@ use crate::{
     startup::{StartupCollector, StartupItem, StartupSnapshot},
 };
 use gpui::{
-    Application, Context, FocusHandle, Image, ImageFormat, KeyDownEvent, ScrollStrategy,
-    UniformListScrollHandle, Window, WindowOptions, div, img, prelude::*, px, rgb, uniform_list,
+    App, Application, Bounds, Context, Entity, FocusHandle, Image, ImageFormat, KeyDownEvent,
+    QuitMode, ScrollStrategy, Size, UniformListScrollHandle, Window, WindowBounds,
+    WindowDecorations, WindowHandle, WindowOptions, div, img, prelude::*, px, rgb, size,
+    uniform_list,
 };
 use std::{
+    cell::RefCell,
+    rc::Rc,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -106,6 +110,9 @@ struct Monitor {
     startup_collector: Arc<Mutex<StartupCollector>>,
     connections_ui: connections_page::ConnectionsUi,
     connection_collector: Arc<Mutex<ConnectionCollector>>,
+    tray: crate::tray::TrayHandle,
+    window_open: bool,
+    window_size: Size<gpui::Pixels>,
 }
 
 const DELETE_ACCESS_DENIED_TMPL: &str =
@@ -206,7 +213,7 @@ impl Monitor {
         })
         .detach();
     }
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(tray: crate::tray::TrayHandle, cx: &mut Context<Self>) -> Self {
         let shell: serde_json::Value =
             serde_json::from_str(include_str!("../../../locales/zh-CN/shell.json")).unwrap();
         let common: serde_json::Value =
@@ -216,6 +223,9 @@ impl Monitor {
         cx.spawn(async move |view, cx| {
             loop {
                 let Ok(delay) = view.update(cx, |this, cx| {
+                    if !this.window_open {
+                        return 2;
+                    }
                     if this.sample.hw.disks.is_empty() {
                         return 1;
                     }
@@ -239,7 +249,9 @@ impl Monitor {
                 .await;
             let _ = view.update(cx, |this, cx| {
                 this.icons = Arc::new(icons);
-                cx.notify();
+                if this.window_open {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -257,11 +269,14 @@ impl Monitor {
                             if !this.paused {
                                 this.sample = previous.clone();
                                 let s = &this.sample;
+                                let mem_pct = (s.capacity > 0)
+                                    .then(|| s.memory_kib as f64 * 100. / s.capacity as f64);
+                                this.tray.update_tooltip(s.cpu, mem_pct);
                                 let sum = |i: usize| Some(s.rates[i]? + s.rates[i + 1]?);
                                 this.cpu_ui.record(&s.hw);
                                 this.history.push([
                                     s.cpu,
-                                    Some(s.memory_kib as f64 * 100. / s.capacity as f64),
+                                    mem_pct,
                                     sum(0),
                                     sum(2),
                                     s.hw.busy,
@@ -315,7 +330,9 @@ impl Monitor {
                                         this.trace.remove(0);
                                     }
                                 }
-                                cx.notify();
+                                if this.window_open {
+                                    cx.notify();
+                                }
                             }
                         })
                         .is_err()
@@ -328,7 +345,13 @@ impl Monitor {
                         break;
                     }
                 }
-                let Ok(delay) = view.update(cx, |this, _| this.interval) else {
+                let Ok(delay) = view.update(cx, |this, _| {
+                    if this.window_open {
+                        this.interval
+                    } else {
+                        this.interval.max(3)
+                    }
+                }) else {
                     break;
                 };
                 cx.background_executor()
@@ -376,7 +399,8 @@ impl Monitor {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Ok(poll_seq) = view.update(cx, |this, _| {
-                    if this.page == Page::Services
+                    if this.window_open
+                        && this.page == Page::Services
                         && !this.paused
                         && !this.services_ui.busy
                         && this.services_ui.refresh_in_flight == 0
@@ -430,7 +454,8 @@ impl Monitor {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Ok(poll_seq) = view.update(cx, |this, _| {
-                    if this.page == Page::Startup
+                    if this.window_open
+                        && this.page == Page::Startup
                         && !this.paused
                         && this.startup_ui.context_menu.is_none()
                         && this.startup_ui.delete_modal.is_none()
@@ -489,7 +514,8 @@ impl Monitor {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Ok(poll_seq) = view.update(cx, |this, _| {
-                    if this.page == Page::Connections
+                    if this.window_open
+                        && this.page == Page::Connections
                         && !this.paused
                         && !this.connections_ui.busy
                         && !this.connections_ui.has_overlay()
@@ -616,6 +642,74 @@ impl Monitor {
                 .as_str()
                 .unwrap()
                 .to_owned(),
+            tray,
+            window_open: false,
+            window_size: size(px(1000.), px(678.)),
+        }
+    }
+
+    fn on_window_shown(&mut self, cx: &mut Context<Self>) {
+        self.window_open = true;
+        if self.health.is_empty() && !self.sample.hw.disks.is_empty() && !self.paused {
+            self.refresh_health(cx);
+        }
+        match self.page {
+            Page::Services
+                if self.services_ui.refresh_in_flight == 0
+                    && (!self.services_ui.snapshot.loaded
+                        || self
+                            .services_ui
+                            .last_refresh
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))) =>
+            {
+                self.refresh_services(false, cx);
+            }
+            Page::Startup
+                if self.startup_ui.refresh_in_flight == 0
+                    && (!self.startup_ui.snapshot.loaded
+                        || self
+                            .startup_ui
+                            .last_refresh
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))) =>
+            {
+                self.refresh_startup(false, cx);
+            }
+            Page::Connections
+                if self.connections_ui.refresh_in_flight == 0
+                    && (!self.connections_ui.snapshot.loaded
+                        || self
+                            .connections_ui
+                            .last_refresh
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))) =>
+            {
+                self.refresh_connections(false, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn on_window_hidden(&mut self) {
+        self.window_open = false;
+        self.blur_search();
+        self.held = false;
+        self.menu = false;
+        self.cpu_ui.menu = None;
+        self.gpu_ui.clear_transient();
+        self.services_ui.clear_transient();
+        self.startup_ui.clear_transient();
+        self.connections_ui.clear_transient();
+    }
+
+    pub(super) fn remember_window_size(&mut self, window: &Window) {
+        if window.is_maximized() || window.is_fullscreen() {
+            return;
+        }
+        let viewport = window.viewport_size();
+        let w = f32::from(viewport.width);
+        let h = f32::from(viewport.height);
+        if w.is_finite() && h.is_finite() && w >= 100.0 && h >= 100.0 {
+            self.window_size = viewport;
         }
     }
 }
@@ -2390,33 +2484,270 @@ mod tests {
         assert_eq!(caret.keep_lit(), None);
         assert!(!caret.blur());
     }
+
+    #[test]
+    fn sanitize_window_size_clamps_and_recovers_non_finite() {
+        assert_eq!(
+            sanitize_window_size(size(px(0.), px(0.))),
+            size(px(800.), px(560.))
+        );
+        assert_eq!(
+            sanitize_window_size(size(px(400.), px(300.))),
+            size(px(800.), px(560.))
+        );
+        assert_eq!(
+            sanitize_window_size(size(px(f32::INFINITY), px(700.))),
+            size(px(1000.), px(678.))
+        );
+        assert_eq!(
+            sanitize_window_size(size(px(900.), px(f32::NAN))),
+            size(px(1000.), px(678.))
+        );
+        assert_eq!(
+            sanitize_window_size(size(px(1280.), px(800.))),
+            size(px(1280.), px(800.))
+        );
+    }
 }
 
-pub fn run() {
-    Application::with_platform(gpui_platform_linux::current_platform(false)).run(|cx| {
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let opening = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::centered(
-                    None,
-                    gpui::size(px(1000.), px(678.)),
-                    cx,
-                ))),
-                window_min_size: Some(gpui::size(px(800.), px(560.))),
-                window_decorations: Some(gpui::WindowDecorations::Client),
-                focus: false,
-                ..Default::default()
-            },
-            |window, cx| {
-                window.set_window_title("Argus Linux");
-                let monitor = cx.new(Monitor::new);
-                monitor.read(cx).focus.clone().focus(window, cx);
-                monitor
-            },
-        );
-        cx.spawn(async move |_| {
-            opening.await.expect("Unable to open Argus Linux");
-        })
-        .detach();
-    });
+struct MainWindowState {
+    handle: Option<WindowHandle<Monitor>>,
+    opening: bool,
+    reopening: bool,
+    quitting: bool,
+}
+
+fn sanitize_window_size(window_size: Size<gpui::Pixels>) -> Size<gpui::Pixels> {
+    let w = f32::from(window_size.width);
+    let h = f32::from(window_size.height);
+    if !w.is_finite() || !h.is_finite() {
+        return size(px(1000.), px(678.));
+    }
+    size(px(w.max(800.)), px(h.max(560.)))
+}
+
+fn show_or_open_main_window(
+    state: &Rc<RefCell<MainWindowState>>,
+    monitor: &Entity<Monitor>,
+    tray: &crate::tray::TrayHandle,
+    cx: &mut App,
+) {
+    if state.borrow().quitting {
+        return;
+    }
+
+    let existing = state.borrow().handle;
+    if let Some(handle) = existing {
+        let mut needs_reopen = false;
+        let updated = handle.update(cx, |m, window, cx| {
+            if window.visibility() == gpui::WindowVisibility::Hidden {
+                m.remember_window_size(window);
+                needs_reopen = true;
+                state.borrow_mut().reopening = true;
+                window.remove_window();
+            } else {
+                window.activate_window();
+                m.focus.clone().focus(window, cx);
+                cx.notify();
+            }
+        });
+        if updated.is_ok() && !needs_reopen {
+            return;
+        }
+        let mut st = state.borrow_mut();
+        st.handle = None;
+        st.reopening = false;
+    }
+
+    if state.borrow().opening {
+        return;
+    }
+
+    let win_size = sanitize_window_size(monitor.read(cx).window_size);
+
+    state.borrow_mut().opening = true;
+
+    let monitor_for_window = monitor.clone();
+    let opening = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, win_size, cx))),
+            window_min_size: Some(size(px(800.), px(560.))),
+            window_decorations: Some(WindowDecorations::Client),
+            app_id: Some(crate::tray::APP_ID.to_owned()),
+            focus: true,
+            ..Default::default()
+        },
+        move |window, cx| {
+            window.set_window_title("Argus Linux");
+            let monitor_for_close = monitor_for_window.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                monitor_for_close.update(cx, |m, _| {
+                    m.remember_window_size(window);
+                });
+                true
+            });
+            monitor_for_window.update(cx, |m, cx| {
+                m.on_window_shown(cx);
+                m.focus.clone().focus(window, cx);
+            });
+            monitor_for_window
+        },
+    );
+
+    let state_done = state.clone();
+    let tray_done = tray.clone();
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        let _ = cx.update(|cx| {
+            let mut st = state_done.borrow_mut();
+            st.opening = false;
+            st.reopening = false;
+            match result {
+                Ok(handle) => {
+                    if st.quitting {
+                        drop(st);
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        return;
+                    }
+                    drop(st);
+                    if handle
+                        .update(cx, |_, window, _| {
+                            window.activate_window();
+                        })
+                        .is_ok()
+                    {
+                        state_done.borrow_mut().handle = Some(handle);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Unable to open Argus Linux: {err}");
+                    if !tray_done.is_active() {
+                        st.quitting = true;
+                        drop(st);
+                        tray_done.shutdown();
+                        cx.quit();
+                    }
+                }
+            }
+        });
+    })
+    .detach();
+}
+
+pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::InstanceLock) {
+    Application::with_platform(gpui_platform_linux::current_platform(false))
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            let tray_runtime = crate::tray::start_services(&options, instance_lock);
+            if tray_runtime.duplicate_instance {
+                tray_runtime.handle.shutdown();
+                cx.quit();
+                return;
+            }
+
+            let monitor = cx.new(|cx| Monitor::new(tray_runtime.handle.clone(), cx));
+            let state = Rc::new(RefCell::new(MainWindowState {
+                handle: None,
+                opening: false,
+                reopening: false,
+                quitting: false,
+            }));
+
+            let state_quit = state.clone();
+            let tray_quit = tray_runtime.handle.clone();
+            cx.on_app_quit(move |_| {
+                state_quit.borrow_mut().quitting = true;
+                tray_quit.shutdown();
+                async {}
+            })
+            .detach();
+
+            let state_closed = state.clone();
+            let monitor_closed = monitor.clone();
+            let tray_closed = tray_runtime.handle.clone();
+            cx.on_window_closed(move |cx, closed_id| {
+                let mut st = state_closed.borrow_mut();
+                let is_main = st.handle.is_some_and(|h| h.window_id() == closed_id)
+                    || cx.windows().is_empty();
+                if is_main {
+                    st.handle = None;
+                    let reopening = st.reopening;
+                    st.reopening = false;
+                    let should_quit = !reopening && (st.quitting || !tray_closed.is_active());
+                    if should_quit {
+                        st.quitting = true;
+                    }
+                    drop(st);
+                    monitor_closed.update(cx, |m, _| m.on_window_hidden());
+                    if should_quit {
+                        tray_closed.shutdown();
+                        cx.quit();
+                    }
+                }
+            })
+            .detach();
+
+            let state_cmd = state.clone();
+            let monitor_cmd = monitor.clone();
+            let tray_cmd = tray_runtime.handle.clone();
+            let receiver = tray_runtime.receiver;
+            cx.spawn(async move |cx| {
+                while let Some(cmd) = receiver.recv().await {
+                    match cmd {
+                        crate::tray::TrayCommand::OpenMain => {
+                            let _ = cx.update(|cx| {
+                                show_or_open_main_window(&state_cmd, &monitor_cmd, &tray_cmd, cx);
+                            });
+                        }
+                        crate::tray::TrayCommand::Quit => {
+                            let _ = cx.update(|cx| {
+                                state_cmd.borrow_mut().quitting = true;
+                                tray_cmd.shutdown();
+                                cx.quit();
+                            });
+                            return;
+                        }
+                        crate::tray::TrayCommand::HostOffline => {
+                            let state_grace = state_cmd.clone();
+                            let monitor_grace = monitor_cmd.clone();
+                            let tray_grace = tray_cmd.clone();
+                            cx.spawn(async move |cx| {
+                                cx.background_executor().timer(Duration::from_secs(8)).await;
+                                let _ = cx.update(|cx| {
+                                    let st = state_grace.borrow();
+                                    if !st.quitting
+                                        && st.handle.is_none()
+                                        && !st.opening
+                                        && !tray_grace.is_active()
+                                    {
+                                        drop(st);
+                                        show_or_open_main_window(
+                                            &state_grace,
+                                            &monitor_grace,
+                                            &tray_grace,
+                                            cx,
+                                        );
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                    }
+                }
+
+                let _ = cx.update(|cx| {
+                    let st = state_cmd.borrow();
+                    if !st.quitting && st.handle.is_none() && !st.opening {
+                        drop(st);
+                        show_or_open_main_window(&state_cmd, &monitor_cmd, &tray_cmd, cx);
+                    }
+                });
+            })
+            .detach();
+
+            let start_hidden = options.hidden && tray_runtime.handle.is_active();
+            if !start_hidden {
+                show_or_open_main_window(&state, &monitor, &tray_runtime.handle, cx);
+            }
+        });
 }

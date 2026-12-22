@@ -381,7 +381,9 @@ version = "0.9.1"
 dependencies = [
  "gpui",
  "gpui_platform_linux",
+ "png",
  "serde_json",
+ "zbus 5.19.0",
 ]
 
 [[package]]

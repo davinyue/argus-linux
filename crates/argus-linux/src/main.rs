@@ -32,6 +32,8 @@ mod services;
 mod smart;
 #[cfg(target_os = "linux")]
 mod startup;
+#[cfg(target_os = "linux")]
+mod tray;
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -42,7 +44,12 @@ fn main() {
         }
         return;
     }
-    desktop::run();
+    let options = tray::LaunchOptions::from_env_and_args();
+    let instance_lock = match tray::acquire_single_instance(options.hidden) {
+        tray::SingleInstanceResult::Primary(lock) => lock,
+        tray::SingleInstanceResult::Secondary => return,
+    };
+    desktop::run(options, instance_lock);
 }
 
 #[cfg(not(target_os = "linux"))]
