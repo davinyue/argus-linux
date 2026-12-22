@@ -1,6 +1,7 @@
 # Builds Linux release artifacts (.deb and portable .tar.gz) for x86_64 and arm64
-# on native Ubuntu 24.04 runners. Trigger manually via workflow_dispatch, from
-# another workflow via workflow_call, or publish a GitHub Release on `linux-v*` tags.
+# on native Ubuntu 24.04 runners. Trigger manually via workflow_dispatch (with
+# optional automatic GitHub Release publishing), from another workflow via
+# workflow_call, or automatically on `linux-v*` tags.
 name: Linux Build
 
 on:
@@ -15,6 +16,16 @@ on:
           - all
           - x86_64
           - arm64
+      publish_release:
+        description: Publish GitHub Release after build
+        required: false
+        default: true
+        type: boolean
+      release_tag:
+        description: Optional release tag (defaults to linux-v<Cargo.toml version>)
+        required: false
+        default: ""
+        type: string
       retention-days:
         description: Artifact retention in days
         required: false
@@ -25,6 +36,14 @@ on:
       arch:
         required: false
         default: all
+        type: string
+      publish_release:
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        required: false
+        default: ""
         type: string
       retention-days:
         required: false
@@ -39,7 +58,7 @@ permissions:
 
 concurrency:
   group: linux-build-${{ github.ref }}-${{ inputs.arch || 'all' }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.publish_release }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -126,12 +145,16 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/linux-v')
+    if: startsWith(github.ref, 'refs/tags/linux-v') || inputs.publish_release == true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: argus-linux-*-${{ github.sha }}
@@ -141,12 +164,51 @@ jobs:
       - name: Merge SHA256SUMS and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPO: ${{ github.repository }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag || '' }}
         run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/linux-v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          elif [[ -n "${INPUT_RELEASE_TAG// }" ]]; then
+            TAG="${INPUT_RELEASE_TAG#"${INPUT_RELEASE_TAG%%[![:space:]]*}"}"
+            TAG="${TAG%"${TAG##*[![:space:]]}"}"
+          else
+            VERSION="$(awk '/^\[package\]/{in_pkg=1;next} /^\[/{in_pkg=0} in_pkg && $1=="version" {gsub(/"/, "", $3); print $3; exit}' crates/argus-linux/Cargo.toml)"
+            if [[ -z "$VERSION" ]]; then
+              echo "::error::Failed to read version from crates/argus-linux/Cargo.toml"
+              exit 1
+            fi
+            TAG="linux-v${VERSION}"
+          fi
+          if [[ "$TAG" =~ [[:space:]] ]]; then
+            echo "::error::Invalid release tag containing whitespace: $TAG"
+            exit 1
+          fi
+          echo "Publishing release tag: $TAG"
+
           rm -f release-assets/SHA256SUMS.txt
           (cd release-assets && sha256sum *.deb *.tar.gz | sort -k2 > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
-          gh release create "$TAG" release-assets/* \
-            --repo "${{ github.repository }}" \
-            --title "Argus Linux $TAG" \
-            --generate-notes
+
+          if gh release view "$TAG" --repo "$GITHUB_REPO" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; updating assets with --clobber"
+            gh release upload "$TAG" release-assets/* \
+              --repo "$GITHUB_REPO" \
+              --clobber
+          else
+            CREATE_ARGS=(
+              "$TAG"
+              release-assets/*
+              --repo "$GITHUB_REPO"
+              --title "Argus Linux $TAG"
+              --generate-notes
+            )
+            if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+              CREATE_ARGS+=(--target "$GITHUB_SHA")
+            fi
+            gh release create "${CREATE_ARGS[@]}"
+          fi
