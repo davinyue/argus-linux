@@ -1005,7 +1005,10 @@ impl Monitor {
                 .flex_1()
                 .min_h_0()
                 .child(list)
-                .child(columns::scrollbar(self.startup_ui.scroll.clone()))
+                .child(columns::scrollbar_with_id(
+                    "startup-scrollbar",
+                    self.startup_ui.scroll.clone(),
+                ))
         };
 
         let summary_text = label(&self.startup_l10n["summary"])

@@ -1744,7 +1744,10 @@ impl Monitor {
                 .flex_1()
                 .min_h_0()
                 .child(list)
-                .child(columns::scrollbar(self.connections_ui.scroll.clone()))
+                .child(columns::scrollbar_with_id(
+                    "connections-scrollbar",
+                    self.connections_ui.scroll.clone(),
+                ))
         };
 
         let summary_text = format!(

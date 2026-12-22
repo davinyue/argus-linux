@@ -931,7 +931,10 @@ impl Monitor {
                 .flex_1()
                 .min_h_0()
                 .child(list)
-                .child(columns::scrollbar(self.services_ui.scroll.clone()))
+                .child(columns::scrollbar_with_id(
+                    "services-scrollbar",
+                    self.services_ui.scroll.clone(),
+                ))
         };
 
         let summary_text = label(&self.services_l10n["summary"])

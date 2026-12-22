@@ -748,21 +748,34 @@ impl Monitor {
                     .h_full()
                     .child(body)
                     .when(disk_key.is_some(), |d| {
-                        d.child(super::columns::scroll_indicator(self.disk_scroll.clone()))
+                        d.child(super::columns::scroll_indicator_with_id(
+                            "disk-scrollbar",
+                            self.disk_scroll.clone(),
+                        ))
                     })
                     .when(nic.is_some(), |d| {
-                        d.child(super::columns::scroll_indicator(
+                        d.child(super::columns::scroll_indicator_with_id(
+                            "network-scrollbar",
                             self.network_scroll.clone(),
                         ))
                     })
                     .when(gpu_selected.is_some(), |d| {
-                        d.child(super::columns::scroll_indicator(self.gpu_ui.scroll.clone()))
+                        d.child(super::columns::scroll_indicator_with_id(
+                            "gpu-scrollbar",
+                            self.gpu_ui.scroll.clone(),
+                        ))
                     })
                     .when(current.kind == 1, |d| {
-                        d.child(super::columns::scroll_indicator(self.memory_scroll.clone()))
+                        d.child(super::columns::scroll_indicator_with_id(
+                            "memory-scrollbar",
+                            self.memory_scroll.clone(),
+                        ))
                     })
                     .when(current.kind == 0 && self.cpu_details, |d| {
-                        d.child(super::columns::scroll_indicator(self.cpu_ui.scroll.clone()))
+                        d.child(super::columns::scroll_indicator_with_id(
+                            "cpu-scrollbar",
+                            self.cpu_ui.scroll.clone(),
+                        ))
                     }),
             )
     }

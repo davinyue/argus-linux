@@ -264,12 +264,20 @@ impl Monitor {
             }))
     }
     fn header(&mut self, cx: &mut Context<Self>, width: f32) -> gpui::Div {
-        let mut title = horizontal().h(px(41.)).pl_1().child(
+        let drag_window = |event: &gpui::MouseDownEvent, w: &mut Window, _: &mut gpui::App| {
+            if event.click_count >= 2 {
+                w.zoom_window();
+            } else {
+                w.start_window_move();
+            }
+        };
+        let mut title = horizontal().h(px(41.)).child(
             horizontal()
                 .flex_1()
                 .h_full()
+                .pl_1()
                 .gap_3()
-                .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+                .on_mouse_down(MouseButton::Left, drag_window)
                 .child(img(self.logo.clone()).size(px(22.)))
                 .child("Argus"),
         );
@@ -434,6 +442,7 @@ impl Monitor {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, w, cx| {
+                            cx.stop_propagation();
                             this.focus.focus(w, cx);
                             this.focus_search(cx);
                             cx.notify();
@@ -446,26 +455,37 @@ impl Monitor {
                     })),
             );
         }
-        title = title.child(horizontal().flex_1().h_full().justify_end().children(
-            ["−", "□", "×"].into_iter().enumerate().map(|(i, s)| {
-                horizontal()
-                    .id(("win", i))
-                    .justify_center()
-                    .w(px(46.))
-                    .h_full()
-                    .hover(move |d| d.bg(rgb(if i == 2 { 0xffaaaa } else { EDGE })))
-                    .text_size(px(16.))
-                    .child(s)
-                    .on_click(cx.listener(move |this, _, w, _| match i {
-                        0 => w.minimize_window(),
-                        1 => w.zoom_window(),
-                        _ => {
-                            this.remember_window_size(w);
-                            w.remove_window();
-                        }
-                    }))
-            }),
-        ));
+        title = title.child(
+            horizontal()
+                .flex_1()
+                .h_full()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .on_mouse_down(MouseButton::Left, drag_window),
+                )
+                .children(["−", "□", "×"].into_iter().enumerate().map(|(i, s)| {
+                    horizontal()
+                        .id(("win", i))
+                        .flex_shrink_0()
+                        .justify_center()
+                        .w(px(46.))
+                        .h_full()
+                        .hover(move |d| d.bg(rgb(if i == 2 { 0xffaaaa } else { EDGE })))
+                        .text_size(px(16.))
+                        .child(s)
+                        .on_click(cx.listener(move |this, _, w, _| match i {
+                            0 => w.minimize_window(),
+                            1 => w.zoom_window(),
+                            _ => {
+                                this.remember_window_size(w);
+                                w.remove_window();
+                            }
+                        }))
+                })),
+        );
         let mut nav = horizontal().h(px(41.)).gap_2();
         let active_index = match self.page {
             Page::Processes => 0,
@@ -526,7 +546,13 @@ impl Monitor {
                     }),
             );
         }
-        nav = nav.child(div().flex_1());
+        nav = nav.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .on_mouse_down(MouseButton::Left, drag_window),
+        );
         if self.page == Page::Processes {
             for (tree, id, symbol) in [
                 (false, "apps", "⊞"),
@@ -791,7 +817,7 @@ impl Monitor {
             .child(
                 horizontal()
                     .id("interval")
-                    .when(self.held && self.page == Page::Processes, |d| {
+                    .when(self.order_held() && self.page == Page::Processes, |d| {
                         d.child(
                             div()
                                 .mr_2()

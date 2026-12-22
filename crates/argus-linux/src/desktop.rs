@@ -57,6 +57,7 @@ struct Monitor {
     cpu_ui: cpu_page::CpuPage,
     menu: bool,
     held: bool,
+    scrollbar_held: std::rc::Rc<std::cell::Cell<bool>>,
     positions: std::collections::HashMap<(u32, u64), usize>,
     view: View,
     focus: FocusHandle,
@@ -579,6 +580,7 @@ impl Monitor {
             memory_scroll: Default::default(),
             cpu_ui: Default::default(),
             held: false,
+            scrollbar_held: std::rc::Rc::new(std::cell::Cell::new(false)),
             positions: Default::default(),
             focus: cx.focus_handle(),
             search: false,
@@ -689,10 +691,15 @@ impl Monitor {
         cx.notify();
     }
 
+    pub(super) fn order_held(&self) -> bool {
+        self.held || self.scrollbar_held.get()
+    }
+
     fn on_window_hidden(&mut self) {
         self.window_open = false;
         self.blur_search();
         self.held = false;
+        self.scrollbar_held.set(false);
         self.menu = false;
         self.cpu_ui.menu = None;
         self.gpu_ui.clear_transient();
@@ -834,7 +841,7 @@ impl Monitor {
         let s = self.sample.clone();
         let mut sorted = order(&s.rows, self.sort, self.descending);
         let key = |i: usize| (s.rows[i].pid, s.rows[i].start);
-        if self.held && !self.positions.is_empty() {
+        if self.order_held() && !self.positions.is_empty() {
             sorted.sort_by_key(|&i| self.positions.get(&key(i)).copied().unwrap_or(usize::MAX));
         } else if s.cpu.is_some() {
             self.positions = sorted
@@ -1120,7 +1127,10 @@ impl Monitor {
                         .flex_1()
                         .min_h_0()
                         .child(list)
-                        .child(columns::scrollbar(self.scroll.clone())),
+                        .child(
+                            columns::scrollbar_with_id("processes-scrollbar", self.scroll.clone())
+                                .with_active_flag(self.scrollbar_held.clone()),
+                        ),
                 ),
         );
         content.when(wide, |d| d.child(detail))
@@ -1170,6 +1180,7 @@ impl Monitor {
     fn switch_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         self.held = false;
+        self.scrollbar_held.set(false);
         self.revealed_disk = None;
         self.network_hover = None;
         self.gpu_ui.clear_transient();
@@ -1770,6 +1781,7 @@ impl Monitor {
         self.menu = false;
         self.blur_search();
         self.held = false;
+        self.scrollbar_held.set(false);
         self.view.query.clear();
         if rss_kib.is_none() {
             self.view.hide_idle = false;
