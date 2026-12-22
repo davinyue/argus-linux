@@ -243,6 +243,19 @@ fn with_count(
     }
 }
 
+/// Expands to all engines when a layout button is clicked while only one chart is visible.
+fn expand_for_layout(
+    engines: &[String],
+    choice: Option<&EngineChoice>,
+    shown: &[String],
+) -> Option<EngineChoice> {
+    if engines.len() > 1 && shown.len() <= 1 {
+        Some(with_count(engines, choice, engines.len(), shown))
+    } else {
+        None
+    }
+}
+
 fn with_engine(
     engines: &[String],
     current: Option<&EngineChoice>,
@@ -1154,6 +1167,7 @@ impl Monitor {
                     cx.notify();
                 }));
 
+            let expand_choice = expand_for_layout(&gpu.engines, choice, &shown);
             let mut layouts = horizontal()
                 .p(px(2.))
                 .border_1()
@@ -1169,6 +1183,8 @@ impl Monitor {
             .enumerate()
             {
                 let active = self.gpu_ui.layout == layout;
+                let gpu_id = gpu.id.clone();
+                let expand = expand_choice.clone();
                 layouts = layouts.child(
                     div()
                         .id(("gpu-layout", idx))
@@ -1186,6 +1202,9 @@ impl Monitor {
                         .child(label(&g["layouts"][key]))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.gpu_ui.layout = layout;
+                            if let Some(next) = expand.clone() {
+                                this.gpu_ui.choices.insert(gpu_id.clone(), next);
+                            }
                             this.gpu_ui.hover = None;
                             this.gpu_ui.menu = None;
                             cx.notify();
@@ -2177,5 +2196,31 @@ mod tests {
         assert_eq!(clamped_tip_left(0.95, 160.0, 118.0), 26.0);
         assert_eq!(clamped_tip_left(0.95, 100.0, 118.0), 4.0);
         assert_eq!(clamped_tip_left(0.0, 200.0, 118.0), 8.0);
+    }
+
+    #[test]
+    fn expand_for_layout_expands_only_when_single_chart_shown_on_multi_engine_gpu() {
+        let engines = names(&["3D", "Compute", "Copy", "Video Decode"]);
+
+        // Smart display showing only 1 engine expands to all engines, keeping current engine first
+        let expanded = expand_for_layout(&engines, None, &names(&["Copy"])).expect("should expand");
+        assert!(!expanded.smart);
+        assert_eq!(expanded.count, None);
+        assert_eq!(
+            expanded.order,
+            names(&["Copy", "3D", "Compute", "Video Decode"])
+        );
+
+        // Already showing 2+ engines preserves user's count / smart setting
+        assert_eq!(
+            expand_for_layout(&engines, None, &names(&["3D", "Compute"])),
+            None
+        );
+
+        // Single-engine GPU never expands
+        assert_eq!(
+            expand_for_layout(&names(&["3D"]), None, &names(&["3D"])),
+            None
+        );
     }
 }
