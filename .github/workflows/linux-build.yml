@@ -1,0 +1,152 @@
+# Builds Linux release artifacts (.deb and portable .tar.gz) for x86_64 and arm64
+# on native Ubuntu 24.04 runners. Trigger manually via workflow_dispatch, from
+# another workflow via workflow_call, or publish a GitHub Release on `linux-v*` tags.
+name: Linux Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Target Linux architecture
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - x86_64
+          - arm64
+      retention-days:
+        description: Artifact retention in days
+        required: false
+        default: 14
+        type: number
+  workflow_call:
+    inputs:
+      arch:
+        required: false
+        default: all
+        type: string
+      retention-days:
+        required: false
+        default: 14
+        type: number
+  push:
+    tags:
+      - "linux-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-build-${{ github.ref }}-${{ inputs.arch || 'all' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_FONTCONFIG_DLOPEN: "1"
+
+jobs:
+  build:
+    name: Build & package (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON((inputs.arch == 'x86_64') && '[{"arch":"x86_64","deb_arch":"amd64","runner":"ubuntu-24.04"}]' || (inputs.arch == 'arm64') && '[{"arch":"arm64","deb_arch":"arm64","runner":"ubuntu-24.04-arm"}]' || '[{"arch":"x86_64","deb_arch":"amd64","runner":"ubuntu-24.04"},{"arch":"arm64","deb_arch":"arm64","runner":"ubuntu-24.04-arm"}]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            dpkg-dev \
+            desktop-file-utils \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libwayland-dev
+
+      - name: Install Rust stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-build-${{ matrix.arch }}
+          cache-on-failure: true
+
+      - name: Check formatting
+        run: cargo fmt -p argus-linux -- --check
+
+      - name: Run unit tests
+        run: cargo test --locked -p argus-linux
+
+      - name: Build release binary
+        run: cargo build --release --locked -p argus-linux
+
+      - name: Package .deb and portable .tar.gz
+        run: |
+          node packaging/linux/build-deb.mjs \
+            --arch "${{ matrix.deb_arch }}" \
+            --bin target/release/argus-linux \
+            --out-dir staged \
+            --tarball \
+            --checksums
+
+      - name: Verify binary and package
+        run: |
+          file target/release/argus-linux
+          ldd target/release/argus-linux
+          dpkg-deb --info staged/argus-linux_*_${{ matrix.deb_arch }}.deb
+          dpkg-deb --contents staged/argus-linux_*_${{ matrix.deb_arch }}.deb
+          cat staged/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: argus-linux-${{ matrix.arch }}-${{ github.sha }}
+          path: staged/*
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days || 14 }}
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/linux-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: argus-linux-*-${{ github.sha }}
+          path: release-assets
+          merge-multiple: true
+
+      - name: Merge SHA256SUMS and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          rm -f release-assets/SHA256SUMS.txt
+          (cd release-assets && sha256sum *.deb *.tar.gz | sort -k2 > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+          gh release create "$TAG" release-assets/* \
+            --repo "${{ github.repository }}" \
+            --title "Argus Linux $TAG" \
+            --generate-notes
