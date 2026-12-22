@@ -57,6 +57,7 @@ struct Monitor {
     view: View,
     focus: FocusHandle,
     search: bool,
+    search_caret: SearchCaret,
     scroll: UniformListScrollHandle,
     icons: Arc<icons::Icons>,
     empty: String,
@@ -555,6 +556,7 @@ impl Monitor {
             positions: Default::default(),
             focus: cx.focus_handle(),
             search: false,
+            search_caret: SearchCaret::default(),
             scroll: UniformListScrollHandle::new(),
             icons: Arc::default(),
             empty,
@@ -636,6 +638,54 @@ const PANEL: u32 = 0xf7fafc;
 const EDGE: u32 = 0xe2e5eb;
 const INK: u32 = 0x20212d;
 const BLUE: u32 = 0x006ac7;
+const SEARCH_CARET_BLINK: Duration = Duration::from_millis(530);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct SearchCaret {
+    active: bool,
+    visible: bool,
+    generation: u64,
+}
+
+impl SearchCaret {
+    fn focus(&mut self) -> u64 {
+        self.active = true;
+        self.visible = true;
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    fn keep_lit(&mut self) -> Option<u64> {
+        if !self.active {
+            return None;
+        }
+        self.visible = true;
+        self.generation = self.generation.wrapping_add(1);
+        Some(self.generation)
+    }
+
+    fn blur(&mut self) -> bool {
+        let changed = self.active || self.visible;
+        self.active = false;
+        self.visible = false;
+        if changed {
+            self.generation = self.generation.wrapping_add(1);
+        }
+        changed
+    }
+
+    fn tick(&mut self, generation: u64) -> bool {
+        if !self.active || self.generation != generation {
+            return false;
+        }
+        self.visible = !self.visible;
+        true
+    }
+
+    pub(super) fn is_visible(self) -> bool {
+        self.active && self.visible
+    }
+}
 
 fn rate(n: Option<f64>) -> String {
     match n {
@@ -941,7 +991,7 @@ impl Monitor {
                         .children(ids.iter().skip(1).map(|&i| columns::reading(r, i)))
                         .on_click(move |_, _, cx| {
                             let _ = view.update(cx, |this, cx| {
-                                this.search = false;
+                                this.blur_search();
                                 this.trace.clear();
                                 this.selected = if this.selected == Some(id) {
                                     None
@@ -984,6 +1034,45 @@ impl Monitor {
 }
 
 impl Monitor {
+    pub(super) fn focus_search(&mut self, cx: &mut Context<Self>) {
+        self.search = true;
+        let generation = self.search_caret.focus();
+        self.spawn_search_caret_blink(generation, cx);
+    }
+
+    pub(super) fn reset_search_caret(&mut self, cx: &mut Context<Self>) {
+        if let Some(generation) = self.search_caret.keep_lit() {
+            self.spawn_search_caret_blink(generation, cx);
+        }
+    }
+
+    pub(super) fn blur_search(&mut self) -> bool {
+        let was_search = self.search;
+        self.search = false;
+        self.search_caret.blur() || was_search
+    }
+
+    fn spawn_search_caret_blink(&self, generation: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(SEARCH_CARET_BLINK).await;
+                let Ok(keep_running) = view.update(cx, |this, cx| {
+                    if !this.search || !this.search_caret.tick(generation) {
+                        return false;
+                    }
+                    cx.notify();
+                    true
+                }) else {
+                    break;
+                };
+                if !keep_running {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn switch_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         self.held = false;
@@ -994,7 +1083,7 @@ impl Monitor {
         self.services_ui.clear_transient();
         self.startup_ui.clear_transient();
         self.connections_ui.clear_transient();
-        self.search = false;
+        self.blur_search();
         self.menu = false;
         if page == Page::Services
             && self.services_ui.refresh_in_flight == 0
@@ -1585,7 +1674,7 @@ impl Monitor {
         self.gpu_ui.clear_transient();
         self.cpu_ui.menu = None;
         self.menu = false;
-        self.search = false;
+        self.blur_search();
         self.held = false;
         self.view.query.clear();
         if rss_kib.is_none() {
@@ -1844,7 +1933,7 @@ impl Monitor {
                 }
                 if self.search || !self.services_ui.query.is_empty() {
                     self.services_ui.query.clear();
-                    self.search = false;
+                    self.blur_search();
                     self.services_ui
                         .scroll
                         .scroll_to_item(0, ScrollStrategy::Top);
@@ -1864,7 +1953,7 @@ impl Monitor {
                     && !k.modifiers.platform
                     && k.key == "/")
             {
-                self.search = true;
+                self.focus_search(cx);
                 self.services_ui.context_menu = None;
                 self.services_ui.filter_menu_open = false;
                 cx.notify();
@@ -1891,7 +1980,9 @@ impl Monitor {
                     }
                 } else {
                     match k.key.as_str() {
-                        "enter" => self.search = false,
+                        "enter" => {
+                            self.blur_search();
+                        }
                         "backspace" => {
                             self.services_ui.query.pop();
                         }
@@ -1911,6 +2002,9 @@ impl Monitor {
                             }
                         }
                     }
+                }
+                if self.search {
+                    self.reset_search_caret(cx);
                 }
                 self.services_ui
                     .scroll
@@ -1963,7 +2057,7 @@ impl Monitor {
                 }
                 if self.search || !self.startup_ui.query.is_empty() {
                     self.startup_ui.query.clear();
-                    self.search = false;
+                    self.blur_search();
                     self.startup_ui
                         .scroll
                         .scroll_to_item(0, ScrollStrategy::Top);
@@ -1983,7 +2077,7 @@ impl Monitor {
                     && !k.modifiers.platform
                     && k.key == "/")
             {
-                self.search = true;
+                self.focus_search(cx);
                 self.startup_ui.context_menu = None;
                 self.startup_ui.filter_menu_open = false;
                 cx.notify();
@@ -2010,7 +2104,9 @@ impl Monitor {
                     }
                 } else {
                     match k.key.as_str() {
-                        "enter" => self.search = false,
+                        "enter" => {
+                            self.blur_search();
+                        }
                         "backspace" => {
                             self.startup_ui.query.pop();
                         }
@@ -2030,6 +2126,9 @@ impl Monitor {
                             }
                         }
                     }
+                }
+                if self.search {
+                    self.reset_search_caret(cx);
                 }
                 self.startup_ui
                     .scroll
@@ -2075,7 +2174,7 @@ impl Monitor {
                 }
                 if self.search || !self.connections_ui.query.is_empty() {
                     self.connections_ui.query.clear();
-                    self.search = false;
+                    self.blur_search();
                     self.connections_ui
                         .scroll
                         .scroll_to_item(0, ScrollStrategy::Top);
@@ -2095,7 +2194,7 @@ impl Monitor {
                     && !k.modifiers.platform
                     && k.key == "/")
             {
-                self.search = true;
+                self.focus_search(cx);
                 self.connections_ui.context_menu = None;
                 self.connections_ui.filter_menu = None;
                 cx.notify();
@@ -2122,7 +2221,9 @@ impl Monitor {
                     }
                 } else {
                     match k.key.as_str() {
-                        "enter" => self.search = false,
+                        "enter" => {
+                            self.blur_search();
+                        }
                         "backspace" => {
                             self.connections_ui.query.pop();
                         }
@@ -2142,6 +2243,9 @@ impl Monitor {
                             }
                         }
                     }
+                }
+                if self.search {
+                    self.reset_search_caret(cx);
                 }
                 self.connections_ui
                     .scroll
@@ -2176,9 +2280,18 @@ impl Monitor {
             return;
         }
 
-        if k.modifiers.control && k.key == "f" {
+        if (k.modifiers.control && k.key == "f")
+            || (self.page == Page::Processes
+                && !self.search
+                && !k.modifiers.control
+                && !k.modifiers.alt
+                && !k.modifiers.platform
+                && k.key == "/")
+        {
             self.page = Page::Processes;
-            self.search = true;
+            self.focus_search(cx);
+            cx.notify();
+            return;
         } else if self.page == Page::Performance || !self.search {
             return;
         } else if k.modifiers.control {
@@ -2196,9 +2309,11 @@ impl Monitor {
             match k.key.as_str() {
                 "escape" => {
                     self.view.query.clear();
-                    self.search = false;
+                    self.blur_search();
                 }
-                "enter" => self.search = false,
+                "enter" => {
+                    self.blur_search();
+                }
                 "backspace" => {
                     self.view.query.pop();
                 }
@@ -2212,6 +2327,9 @@ impl Monitor {
                     }
                 }
             }
+        }
+        if self.search {
+            self.reset_search_caret(cx);
         }
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
@@ -2240,6 +2358,37 @@ mod tests {
         assert_eq!(order(&rows, 3, true), [2, 1, 0]);
         assert_eq!(order(&rows, 4, true), [1, 2, 0]);
         assert_eq!(order(&rows, 1, false), [1, 2, 0]);
+    }
+
+    #[test]
+    fn search_caret_blinks_resets_and_stops_on_blur() {
+        let mut caret = SearchCaret::default();
+        assert!(!caret.is_visible());
+
+        let g1 = caret.focus();
+        assert!(caret.is_visible());
+        assert!(caret.tick(g1));
+        assert!(!caret.is_visible());
+        assert!(caret.tick(g1));
+        assert!(caret.is_visible());
+
+        // Typing resets visibility to lit and invalidates the old timer generation.
+        assert!(caret.tick(g1));
+        assert!(!caret.is_visible());
+        let g2 = caret.keep_lit().expect("active caret must reset");
+        assert_ne!(g1, g2);
+        assert!(caret.is_visible());
+        assert!(!caret.tick(g1));
+        assert!(caret.is_visible());
+        assert!(caret.tick(g2));
+        assert!(!caret.is_visible());
+
+        // Blurring hides caret and stops active timers cleanly.
+        assert!(caret.blur());
+        assert!(!caret.is_visible());
+        assert!(!caret.tick(g2));
+        assert_eq!(caret.keep_lit(), None);
+        assert!(!caret.blur());
     }
 }
 

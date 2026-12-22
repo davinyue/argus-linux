@@ -289,7 +289,17 @@ impl Monitor {
                 Page::Performance => unreachable!(),
             };
             let is_empty = query.is_empty();
-            let display_text = if is_empty { placeholder } else { query.clone() };
+            let focused = self.search;
+            let caret_lit = self.search_caret.is_visible();
+            let caret = || {
+                div()
+                    .w(px(1.5))
+                    .h(px(15.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .when(caret_lit, |d| d.bg(rgb(BLUE)))
+            };
+            let query_owned = query.clone();
             title = title.child(
                 horizontal()
                     .id("search")
@@ -297,20 +307,70 @@ impl Monitor {
                     .h(px(32.))
                     .px_2()
                     .gap_2()
-                    .bg(rgba(0xffffffbb))
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if self.search { BLUE } else { EDGE }))
+                    .when(focused, |d| {
+                        d.bg(rgb(0xffffff)).border_color(rgb(BLUE)).shadow_xs()
+                    })
+                    .when(!focused, |d| {
+                        d.bg(rgba(0xffffffcc))
+                            .border_color(rgb(EDGE))
+                            .hover(|h| h.bg(rgb(0xffffff)).border_color(rgb(0x9fb3c8)))
+                    })
                     .cursor_text()
-                    .child(glyph("search", 15.))
+                    .child(glyph_colored(
+                        "search",
+                        15.,
+                        if focused { BLUE } else { MUTED },
+                    ))
                     .child(
-                        div()
+                        horizontal()
                             .flex_1()
-                            .truncate()
-                            .text_color(rgb(if is_empty { 0x858aa2 } else { INK }))
-                            .child(display_text),
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when(is_empty && focused, |d| {
+                                d.child(caret()).child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .ml(px(1.))
+                                        .truncate()
+                                        .text_color(rgb(0x9aa0b4))
+                                        .child(placeholder.clone()),
+                                )
+                            })
+                            .when(is_empty && !focused, |d| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(rgb(0x858aa2))
+                                        .child(placeholder),
+                                )
+                            })
+                            .when(!is_empty && focused, |d| {
+                                d.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(rgb(INK))
+                                        .child(query_owned.clone()),
+                                )
+                                .child(caret().ml(px(1.)))
+                            })
+                            .when(!is_empty && !focused, |d| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(rgb(INK))
+                                        .child(query_owned),
+                                )
+                            }),
                     )
-                    .when(is_empty, |d| {
+                    .when(is_empty && !focused, |d| {
                         d.child(
                             div()
                                 .px(px(6.))
@@ -334,41 +394,55 @@ impl Monitor {
                                 .text_color(rgb(MUTED))
                                 .hover(|h| h.text_color(rgb(INK)))
                                 .child("×")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    match this.page {
-                                        Page::Processes => {
-                                            this.view.query.clear();
-                                            this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        match this.page {
+                                            Page::Processes => {
+                                                this.view.query.clear();
+                                                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                            }
+                                            Page::Services => {
+                                                this.services_ui.query.clear();
+                                                this.services_ui
+                                                    .scroll
+                                                    .scroll_to_item(0, ScrollStrategy::Top);
+                                            }
+                                            Page::Startup => {
+                                                this.startup_ui.query.clear();
+                                                this.startup_ui
+                                                    .scroll
+                                                    .scroll_to_item(0, ScrollStrategy::Top);
+                                            }
+                                            Page::Connections => {
+                                                this.connections_ui.query.clear();
+                                                this.connections_ui
+                                                    .scroll
+                                                    .scroll_to_item(0, ScrollStrategy::Top);
+                                            }
+                                            Page::Performance => {}
                                         }
-                                        Page::Services => {
-                                            this.services_ui.query.clear();
-                                            this.services_ui
-                                                .scroll
-                                                .scroll_to_item(0, ScrollStrategy::Top);
+                                        if this.search {
+                                            this.reset_search_caret(cx);
                                         }
-                                        Page::Startup => {
-                                            this.startup_ui.query.clear();
-                                            this.startup_ui
-                                                .scroll
-                                                .scroll_to_item(0, ScrollStrategy::Top);
-                                        }
-                                        Page::Connections => {
-                                            this.connections_ui.query.clear();
-                                            this.connections_ui
-                                                .scroll
-                                                .scroll_to_item(0, ScrollStrategy::Top);
-                                        }
-                                        Page::Performance => {}
-                                    }
-                                    cx.notify();
-                                })),
+                                        cx.notify();
+                                    }),
+                                ),
                         )
                     })
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.focus.focus(w, cx);
-                        this.search = true;
-                        cx.notify();
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| {
+                            this.focus.focus(w, cx);
+                            this.focus_search(cx);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        if this.blur_search() {
+                            cx.notify();
+                        }
                     })),
             );
         }
