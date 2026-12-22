@@ -2863,7 +2863,7 @@ fn run_command_inner(
     args: &[&str],
     stdin_data: Option<&str>,
 ) -> Result<(), ActionError> {
-    let mut cmd = if privileged && !is_root() {
+    let cmd = if privileged && !is_root() {
         let mut c = Command::new("/usr/bin/pkexec");
         c.arg(program);
         c.args(args);
@@ -2873,7 +2873,14 @@ fn run_command_inner(
         c.args(args);
         c
     };
+    run_prepared_command(cmd, privileged, stdin_data)
+}
 
+fn run_prepared_command(
+    mut cmd: Command,
+    privileged: bool,
+    stdin_data: Option<&str>,
+) -> Result<(), ActionError> {
     cmd.env_remove("LC_ALL")
         .env("LC_MESSAGES", "C")
         .stdout(Stdio::piped())
@@ -4497,9 +4504,13 @@ Triggers=apt-daily.service
             Some(sbin_tool.to_string_lossy().as_ref())
         );
 
-        // BrokenPipe in run_command_inner must not mask exit code 126 AuthCancelled.
+        // BrokenPipe in run_prepared_command must not mask exit code 126 AuthCancelled.
+        // Run `/bin/sh` directly instead of wrapping with `/usr/bin/pkexec` so headless CI
+        // runners without a polkit agent exercise the exact pipe-break + exit-126 path.
         let large_stdin = "x".repeat(256 * 1024);
-        let auth_res = run_command_inner(true, "/bin/sh", &["-c", "exit 126"], Some(&large_stdin));
+        let mut auth_cmd = Command::new("/bin/sh");
+        auth_cmd.args(["-c", "exit 126"]);
+        let auth_res = run_prepared_command(auth_cmd, true, Some(&large_stdin));
         assert!(matches!(auth_res, Err(ActionError::AuthCancelled)));
     }
 
