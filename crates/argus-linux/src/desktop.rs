@@ -1,5 +1,9 @@
 use crate::{
     chart::chart,
+    connections::{
+        CloseConnectionError, ConnectionCollector, ConnectionItem, ConnectionSnapshot,
+        EndProcessError, EndProcessTarget,
+    },
     icons,
     process_view::View,
     sample::{Row, Sample},
@@ -24,6 +28,7 @@ enum Page {
     Performance,
     Services,
     Startup,
+    Connections,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -91,12 +96,15 @@ struct Monitor {
     columns: serde_json::Value,
     services_l10n: Arc<serde_json::Value>,
     startup_l10n: Arc<serde_json::Value>,
+    connections_l10n: Arc<serde_json::Value>,
     actions_l10n: serde_json::Value,
     processes_l10n: serde_json::Value,
     services_ui: services_page::ServicesUi,
     service_collector: Arc<Mutex<ServiceCollector>>,
     startup_ui: startup_page::StartupUi,
     startup_collector: Arc<Mutex<StartupCollector>>,
+    connections_ui: connections_page::ConnectionsUi,
+    connection_collector: Arc<Mutex<ConnectionCollector>>,
 }
 
 const DELETE_ACCESS_DENIED_TMPL: &str =
@@ -336,6 +344,9 @@ impl Monitor {
         let startup_l10n: Arc<serde_json::Value> = Arc::new(
             serde_json::from_str(include_str!("../../../locales/zh-CN/startup.json")).unwrap(),
         );
+        let connections_l10n: Arc<serde_json::Value> = Arc::new(
+            serde_json::from_str(include_str!("../../../locales/zh-CN/connections.json")).unwrap(),
+        );
         let actions_l10n: serde_json::Value =
             serde_json::from_str(include_str!("../../../locales/zh-CN/actions.json")).unwrap();
         let empty = label(&processes_l10n["noMatch"]);
@@ -471,6 +482,59 @@ impl Monitor {
         })
         .detach();
         let startup_ui = startup_page::StartupUi::new();
+        let connection_collector = Arc::new(Mutex::new(ConnectionCollector::new()));
+        let conn_collector = connection_collector.clone();
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(poll_seq) = view.update(cx, |this, _| {
+                    if this.page == Page::Connections
+                        && !this.paused
+                        && !this.connections_ui.busy
+                        && !this.connections_ui.has_overlay()
+                        && this.connections_ui.refresh_in_flight == 0
+                        && this
+                            .connections_ui
+                            .last_refresh
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+                    {
+                        this.connections_ui.refresh_in_flight += 1;
+                        Some(this.connections_ui.refresh_seq)
+                    } else {
+                        None
+                    }
+                }) else {
+                    break;
+                };
+                let Some(seq) = poll_seq else {
+                    continue;
+                };
+                let c = conn_collector.clone();
+                let snap = cx
+                    .background_executor()
+                    .spawn(async move { c.lock().map(|mut g| g.collect()).unwrap_or_default() })
+                    .await;
+                if view
+                    .update(cx, |this, cx| {
+                        this.connections_ui.refresh_in_flight =
+                            this.connections_ui.refresh_in_flight.saturating_sub(1);
+                        if this.connections_ui.refresh_seq != seq
+                            || this.paused
+                            || this.connections_ui.busy
+                            || this.connections_ui.has_overlay()
+                        {
+                            return;
+                        }
+                        this.apply_connection_snapshot(snap, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let connections_ui = connections_page::ConnectionsUi::new();
         Self {
             memory_setup: crate::memory_setup::detect(),
             view: View {
@@ -521,12 +585,15 @@ impl Monitor {
             columns,
             services_l10n,
             startup_l10n,
+            connections_l10n,
             actions_l10n,
             processes_l10n,
             services_ui,
             service_collector,
             startup_ui,
             startup_collector,
+            connections_ui,
+            connection_collector,
             sort: 3,
             descending: true,
             selected: None,
@@ -551,6 +618,7 @@ impl Monitor {
     }
 }
 
+mod connections_page;
 mod cpu_details;
 mod cpu_page;
 mod disk_health;
@@ -925,6 +993,7 @@ impl Monitor {
         self.cpu_ui.menu = None;
         self.services_ui.clear_transient();
         self.startup_ui.clear_transient();
+        self.connections_ui.clear_transient();
         self.search = false;
         self.menu = false;
         if page == Page::Services
@@ -945,6 +1014,15 @@ impl Monitor {
                     .is_none_or(|t| t.elapsed() >= Duration::from_secs(5)))
         {
             self.refresh_startup(false, cx);
+        } else if page == Page::Connections
+            && self.connections_ui.refresh_in_flight == 0
+            && (!self.connections_ui.snapshot.loaded
+                || self
+                    .connections_ui
+                    .last_refresh
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(2)))
+        {
+            self.refresh_connections(false, cx);
         }
         cx.notify();
     }
@@ -1286,6 +1364,205 @@ impl Monitor {
         .detach();
     }
 
+    fn apply_connection_snapshot(&mut self, snap: ConnectionSnapshot, cx: &mut Context<Self>) {
+        if let Some(err) = snap.error.as_ref()
+            && snap.items.is_empty()
+            && self.connections_ui.snapshot.loaded
+            && !self.connections_ui.snapshot.items.is_empty()
+        {
+            let msg = err.clone();
+            self.connections_ui.last_refresh = Some(Instant::now());
+            self.show_toast(msg, true, cx);
+            return;
+        }
+        self.connections_ui.snapshot = Arc::new(snap);
+        self.connections_ui.snapshot_rev = self.connections_ui.snapshot_rev.wrapping_add(1);
+        self.connections_ui.last_refresh = Some(Instant::now());
+        if let Some(menu) = &self.connections_ui.context_menu {
+            let target_exists = match &menu.target {
+                connections_page::ConnectionMenuTarget::Connection { row_key } => self
+                    .connections_ui
+                    .snapshot
+                    .items
+                    .iter()
+                    .any(|it| it.row_key == *row_key),
+                connections_page::ConnectionMenuTarget::Group { app_key } => {
+                    !connections_page::group_members_for_menu(
+                        &self.connections_ui.snapshot.items,
+                        app_key,
+                        &self.connections_ui.marks,
+                        self.connections_ui.hide_system,
+                        self.connections_ui.protocol_filter,
+                        self.connections_ui.state_filter,
+                        &self.connections_ui.query,
+                        self.connections_ui.sort,
+                        self.connections_ui.descending,
+                        &self.connections_l10n,
+                    )
+                    .is_empty()
+                }
+            };
+            if !target_exists {
+                self.connections_ui.context_menu = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn refresh_connections(&mut self, bump_seq: bool, cx: &mut Context<Self>) {
+        if bump_seq {
+            self.connections_ui.refresh_seq += 1;
+        }
+        let seq = self.connections_ui.refresh_seq;
+        self.connections_ui.refresh_in_flight += 1;
+        let collector = self.connection_collector.clone();
+        cx.spawn(async move |view, cx| {
+            let snap = cx
+                .background_executor()
+                .spawn(async move {
+                    collector
+                        .lock()
+                        .map(|mut g| g.collect())
+                        .unwrap_or_default()
+                })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.connections_ui.refresh_in_flight =
+                    this.connections_ui.refresh_in_flight.saturating_sub(1);
+                if this.connections_ui.refresh_seq != seq {
+                    return;
+                }
+                if !bump_seq
+                    && this.connections_ui.snapshot.loaded
+                    && this.connections_ui.has_overlay()
+                {
+                    return;
+                }
+                this.apply_connection_snapshot(snap, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_close_connection(&mut self, item: ConnectionItem, cx: &mut Context<Self>) {
+        if self.connections_ui.busy {
+            return;
+        }
+        self.connections_ui.busy = true;
+        self.connections_ui.refresh_seq += 1;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let item_for_exec = item.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { crate::connections::close_connection(&item_for_exec) })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.connections_ui.busy = false;
+                if let Err(err) = res {
+                    let is_error = !matches!(err, CloseConnectionError::AuthCancelled);
+                    let msg = if matches!(err, CloseConnectionError::AuthCancelled) {
+                        err.message()
+                    } else {
+                        let local = item.format_local_endpoint();
+                        let remote = item.format_remote_endpoint().unwrap_or_default();
+                        label(&this.connections_l10n["close"]["failed"])
+                            .replace("{local}", &local)
+                            .replace("{remote}", &remote)
+                            .replace("{error}", &err.message())
+                    };
+                    this.show_toast(msg, is_error, cx);
+                }
+                this.refresh_connections(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_end_processes(
+        &mut self,
+        name: String,
+        targets: Vec<EndProcessTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connections_ui.busy || targets.is_empty() {
+            return;
+        }
+        self.connections_ui.busy = true;
+        self.connections_ui.refresh_seq += 1;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let single = targets.len() == 1;
+            if single {
+                let target = targets[0].clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { crate::connections::end_process(&target) })
+                    .await;
+                let _ = view.update(cx, |this, cx| {
+                    this.connections_ui.busy = false;
+                    this.connections_ui.end_modal = None;
+                    match res {
+                        Ok(()) => {
+                            let msg =
+                                label(&this.actions_l10n["end"]["done"]).replace("{name}", &name);
+                            this.show_toast(msg, false, cx);
+                        }
+                        Err(EndProcessError::AuthCancelled) => {
+                            this.show_toast(EndProcessError::AuthCancelled.message(), false, cx);
+                        }
+                        Err(err) => {
+                            let msg = label(&this.actions_l10n["end"]["failed"])
+                                .replace("{name}", &name)
+                                .replace("{error}", &err.message());
+                            this.show_toast(msg, true, cx);
+                        }
+                    }
+                    this.refresh_connections(true, cx);
+                });
+            } else {
+                let report = cx
+                    .background_executor()
+                    .spawn(async move { crate::connections::end_processes(&targets) })
+                    .await;
+                let _ = view.update(cx, |this, cx| {
+                    this.connections_ui.busy = false;
+                    this.connections_ui.end_modal = None;
+                    if report.failed == 0 {
+                        let msg = label(&this.actions_l10n["endGroup"]["done"])
+                            .replace("{name}", &name)
+                            .replace("{count}", &report.ended.to_string());
+                        this.show_toast(msg, false, cx);
+                    } else if report.ended == 0 {
+                        if matches!(report.first_error, Some(EndProcessError::AuthCancelled)) {
+                            this.show_toast(EndProcessError::AuthCancelled.message(), false, cx);
+                        } else {
+                            let err_msg = report
+                                .first_error
+                                .as_ref()
+                                .map_or_else(|| "操作失败".to_owned(), EndProcessError::message);
+                            let msg = label(&this.actions_l10n["end"]["failed"])
+                                .replace("{name}", &name)
+                                .replace("{error}", &err_msg);
+                            this.show_toast(msg, true, cx);
+                        }
+                    } else {
+                        let err_msg = report.first_error.as_ref().map_or_else(
+                            || "部分进程未能结束".to_owned(),
+                            EndProcessError::message,
+                        );
+                        let msg = label(&this.actions_l10n["endGroup"]["partial"])
+                            .replace("{error}", &err_msg)
+                            .replace("{count}", &report.failed.to_string());
+                        this.show_toast(msg, true, cx);
+                    }
+                    this.refresh_connections(true, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     fn reveal_process(&mut self, pid: u32, cx: &mut Context<Self>) {
         let Some((name, start, rss_kib)) = self
             .sample
@@ -1302,6 +1579,7 @@ impl Monitor {
         self.page = Page::Processes;
         self.services_ui.clear_transient();
         self.startup_ui.clear_transient();
+        self.connections_ui.clear_transient();
         self.revealed_disk = None;
         self.network_hover = None;
         self.gpu_ui.clear_transient();
@@ -1340,6 +1618,65 @@ impl Monitor {
 
     fn keys(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        if let Some(modal) = &mut self.connections_ui.note_modal {
+            match k.key.as_str() {
+                "escape" => {
+                    self.connections_ui.note_modal = None;
+                    cx.notify();
+                }
+                "enter" => {
+                    let key = modal.mark_key.clone();
+                    let draft = modal.draft.clone();
+                    self.connections_ui.note_modal = None;
+                    if let Err(err) = self.connections_ui.marks.set_note(&key, &draft) {
+                        self.show_toast(err, true, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+                "backspace" => {
+                    modal.draft.pop();
+                    cx.notify();
+                }
+                "u" if k.modifiers.control => {
+                    modal.draft.clear();
+                    cx.notify();
+                }
+                "v" if k.modifiers.control => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        let line = text.lines().next().unwrap_or_default();
+                        if services_page::push_sanitized(&mut modal.draft, line, Some(80)) {
+                            cx.notify();
+                        }
+                    }
+                }
+                "space" if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform => {
+                    if services_page::push_sanitized(&mut modal.draft, " ", Some(80)) {
+                        cx.notify();
+                    }
+                }
+                _ => {
+                    if !k.modifiers.control
+                        && !k.modifiers.alt
+                        && !k.modifiers.platform
+                        && let Some(text) = &k.key_char
+                        && services_page::push_sanitized(&mut modal.draft, text, Some(80))
+                    {
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
+
+        if self.connections_ui.end_modal.is_some() {
+            if k.key == "escape" && !self.connections_ui.busy {
+                self.connections_ui.end_modal = None;
+                cx.notify();
+            }
+            return;
+        }
+
         if let Some(modal) = &mut self.startup_ui.note_modal {
             match k.key.as_str() {
                 "escape" => {
@@ -1486,6 +1823,10 @@ impl Monitor {
                 }
                 "4" => {
                     self.switch_page(Page::Startup, cx);
+                    return;
+                }
+                "5" => {
+                    self.switch_page(Page::Connections, cx);
                     return;
                 }
                 _ => {}
@@ -1719,6 +2060,117 @@ impl Monitor {
                 "end" => self.move_startup_selection(0, Some(true), cx),
                 "pageup" => self.move_startup_selection(-10, None, cx),
                 "pagedown" => self.move_startup_selection(10, None, cx),
+                _ => {}
+            }
+            return;
+        }
+
+        if self.page == Page::Connections {
+            if k.key == "escape" {
+                if self.connections_ui.context_menu.take().is_some()
+                    || self.connections_ui.filter_menu.take().is_some()
+                {
+                    cx.notify();
+                    return;
+                }
+                if self.search || !self.connections_ui.query.is_empty() {
+                    self.connections_ui.query.clear();
+                    self.search = false;
+                    self.connections_ui
+                        .scroll
+                        .scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                    return;
+                }
+                if self.connections_ui.selected.take().is_some() {
+                    cx.notify();
+                }
+                return;
+            }
+
+            if (k.modifiers.control && k.key == "f")
+                || (!self.search
+                    && !k.modifiers.control
+                    && !k.modifiers.alt
+                    && !k.modifiers.platform
+                    && k.key == "/")
+            {
+                self.search = true;
+                self.connections_ui.context_menu = None;
+                self.connections_ui.filter_menu = None;
+                cx.notify();
+                return;
+            }
+
+            if self.search {
+                if k.modifiers.control {
+                    match k.key.as_str() {
+                        "v" => {
+                            if let Some(text) =
+                                cx.read_from_clipboard().and_then(|item| item.text())
+                            {
+                                let line = text.lines().next().unwrap_or_default();
+                                services_page::push_sanitized(
+                                    &mut self.connections_ui.query,
+                                    line,
+                                    None,
+                                );
+                            }
+                        }
+                        "u" => self.connections_ui.query.clear(),
+                        _ => return,
+                    }
+                } else {
+                    match k.key.as_str() {
+                        "enter" => self.search = false,
+                        "backspace" => {
+                            self.connections_ui.query.pop();
+                        }
+                        "space" => self.connections_ui.query.push(' '),
+                        _ => {
+                            if !k.modifiers.alt
+                                && !k.modifiers.platform
+                                && let Some(text) = &k.key_char
+                                && services_page::push_sanitized(
+                                    &mut self.connections_ui.query,
+                                    text,
+                                    None,
+                                )
+                            {
+                            } else {
+                                return;
+                            }
+                        }
+                    }
+                }
+                self.connections_ui
+                    .scroll
+                    .scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+                return;
+            }
+
+            if self.connections_ui.context_menu.is_some()
+                || self.connections_ui.filter_menu.is_some()
+            {
+                return;
+            }
+
+            if k.modifiers.control && k.key.eq_ignore_ascii_case("c") {
+                self.copy_selected_connection(k.modifiers.shift, cx);
+                return;
+            }
+
+            match k.key.as_str() {
+                "up" => self.move_connection_selection(-1, None, cx),
+                "down" => self.move_connection_selection(1, None, cx),
+                "home" => self.move_connection_selection(0, Some(false), cx),
+                "end" => self.move_connection_selection(0, Some(true), cx),
+                "pageup" => self.move_connection_selection(-10, None, cx),
+                "pagedown" => self.move_connection_selection(10, None, cx),
+                "left" => self.handle_connection_left_right(false, cx),
+                "right" => self.handle_connection_left_right(true, cx),
+                "enter" => self.activate_selected_connection(cx),
                 _ => {}
             }
             return;

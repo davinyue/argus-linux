@@ -34,6 +34,8 @@ pub(super) fn glyph_colored(id: &str, size: f32, color: u32) -> gpui::Svg {
         "filter_funnel" => "M4 5H20L14 12V19L10 17V12Z",
         "check" => "M5 13L9 17L19 7",
         "app_window" => "M3 5H21V19H3ZM3 9H21",
+        "end_circle" => "M12 22A10 10 0 1 1 12 2A10 10 0 1 1 12 22ZM9 9L15 15M15 9L9 15",
+        "dismiss" => "M6 6L18 18M18 6L6 18",
         _ => "M3 3H21V21H3ZM3 8H21M7 12H13M7 16H17",
     };
     gpui::svg()
@@ -276,12 +278,14 @@ impl Monitor {
                 Page::Processes => &self.view.query,
                 Page::Services => &self.services_ui.query,
                 Page::Startup => &self.startup_ui.query,
+                Page::Connections => &self.connections_ui.query,
                 Page::Performance => unreachable!(),
             };
             let placeholder = match self.page {
                 Page::Processes => label(&self.shell["search"]["processes"]),
                 Page::Services => label(&self.services_l10n["search"]),
                 Page::Startup => label(&self.startup_l10n["search"]),
+                Page::Connections => label(&self.connections_l10n["search"]),
                 Page::Performance => unreachable!(),
             };
             let is_empty = query.is_empty();
@@ -349,6 +353,12 @@ impl Monitor {
                                                 .scroll
                                                 .scroll_to_item(0, ScrollStrategy::Top);
                                         }
+                                        Page::Connections => {
+                                            this.connections_ui.query.clear();
+                                            this.connections_ui
+                                                .scroll
+                                                .scroll_to_item(0, ScrollStrategy::Top);
+                                        }
                                         Page::Performance => {}
                                     }
                                     cx.notify();
@@ -385,6 +395,7 @@ impl Monitor {
             Page::Performance => 1,
             Page::Services => 2,
             Page::Startup => 3,
+            Page::Connections => 4,
         };
         for (i, key) in [
             "processes",
@@ -410,7 +421,7 @@ impl Monitor {
                     .pt_1()
                     .text_color(rgb(if active {
                         INK
-                    } else if i < 4 {
+                    } else if i < 5 {
                         MUTED
                     } else {
                         0x858998
@@ -423,12 +434,13 @@ impl Monitor {
                             .rounded_full()
                             .when(active, |d| d.bg(rgb(BLUE))),
                     )
-                    .when(i < 4, |d| {
+                    .when(i < 5, |d| {
                         let target = match i {
                             0 => Page::Processes,
                             1 => Page::Performance,
                             2 => Page::Services,
-                            _ => Page::Startup,
+                            3 => Page::Startup,
+                            _ => Page::Connections,
                         };
                         d.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -552,6 +564,109 @@ impl Monitor {
                 nav = nav.child(btn);
             }
             nav = nav.child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(rgb(EDGE)));
+        } else if self.page == Page::Connections {
+            use crate::connections::ConnectionView;
+
+            let view_apps_tip = label(&self.shell["viewMode"]["apps"]["label"]);
+            let view_list_tip = label(&self.shell["viewMode"]["list"]["label"]);
+            let current_view = self.connections_ui.view;
+
+            let mut seg = horizontal()
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(EDGE))
+                .bg(rgba(0xffffff77));
+
+            for (btn_id, icon, target_view, tip) in [
+                (
+                    "conn-view-apps",
+                    "apps",
+                    ConnectionView::Apps,
+                    view_apps_tip,
+                ),
+                (
+                    "conn-view-list",
+                    "list",
+                    ConnectionView::List,
+                    view_list_tip,
+                ),
+            ] {
+                let selected = current_view == target_view;
+                seg = seg.child(
+                    horizontal()
+                        .id(btn_id)
+                        .justify_center()
+                        .size(px(27.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .when(selected, |d| {
+                            d.bg(rgb(0xffffff)).border_1().border_color(rgb(0xd4dde7))
+                        })
+                        .when(!selected, |d| d.hover(|h| h.bg(rgb(0xe4eff9))))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| services_page::ServiceTip(tip.clone())).into()
+                        })
+                        .child(glyph_colored(
+                            icon,
+                            15.,
+                            if selected { BLUE } else { MUTED },
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.connections_ui.view = target_view;
+                            this.connections_ui.filter_menu = None;
+                            this.connections_ui.context_menu = None;
+                            this.connections_ui
+                                .scroll
+                                .scroll_to_item(0, ScrollStrategy::Top);
+                            cx.notify();
+                        })),
+                );
+            }
+
+            let hide_sys = self.connections_ui.hide_system;
+            let hide_tip = if hide_sys {
+                label(&self.processes_l10n["visibility"]["show"])
+            } else {
+                label(&self.processes_l10n["visibility"]["networkHint"])
+            };
+            let hide_btn = horizontal()
+                .id("conn-hide-system")
+                .justify_center()
+                .size(px(31.))
+                .rounded_md()
+                .border_1()
+                .cursor_pointer()
+                .when(hide_sys, |d| d.border_color(rgb(BLUE)).bg(rgba(0x006ac722)))
+                .when(!hide_sys, |d| {
+                    d.border_color(rgb(EDGE))
+                        .bg(rgba(0xffffffaa))
+                        .hover(|h| h.bg(rgb(0xe4eff9)))
+                })
+                .tooltip(move |_, cx| {
+                    cx.new(|_| services_page::ServiceTip(hide_tip.clone()))
+                        .into()
+                })
+                .child(glyph_colored(
+                    "filter",
+                    16.,
+                    if hide_sys { BLUE } else { INK },
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.connections_ui.hide_system = !this.connections_ui.hide_system;
+                    this.connections_ui.filter_menu = None;
+                    this.connections_ui.context_menu = None;
+                    this.connections_ui
+                        .scroll
+                        .scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                }));
+
+            nav = nav
+                .child(seg)
+                .child(hide_btn)
+                .child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(rgb(EDGE)));
         }
         nav = nav.child(
             button("refresh", if self.paused { "▶" } else { "⟳" }).on_click(cx.listener(
@@ -687,6 +802,7 @@ impl Render for Monitor {
                 .child(self.table(cx, wide, width)),
             Page::Services => root.child(self.services_page(cx, width)),
             Page::Startup => root.child(self.startup_page(cx, width)),
+            Page::Connections => root.child(self.connections_page(cx, width)),
         };
         let mut root = root
             .child(self.footer(cx))
@@ -766,6 +882,20 @@ impl Render for Monitor {
             }
             if let Some(modal) = self.startup_ui.note_modal.clone() {
                 root = root.child(self.startup_note_modal(modal, cx));
+            }
+        }
+        if self.page == Page::Connections {
+            if let Some(menu) = self.connections_ui.filter_menu {
+                root = root.child(self.connection_filter_menu(menu, w, cx));
+            }
+            if let Some(menu) = self.connections_ui.context_menu.clone() {
+                root = root.child(self.connection_context_menu(menu, w, cx));
+            }
+            if let Some(modal) = self.connections_ui.end_modal.clone() {
+                root = root.child(self.connection_end_modal(modal, cx));
+            }
+            if let Some(modal) = self.connections_ui.note_modal.clone() {
+                root = root.child(self.connection_note_modal(modal, cx));
             }
         }
         if let Some(toast) = &self.services_ui.toast {

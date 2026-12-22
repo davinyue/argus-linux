@@ -1,6 +1,8 @@
 #[cfg(target_os = "linux")]
 mod chart;
 #[cfg(target_os = "linux")]
+mod connections;
+#[cfg(target_os = "linux")]
 mod cpu;
 #[cfg(target_os = "linux")]
 mod desktop;
