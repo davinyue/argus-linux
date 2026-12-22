@@ -11,15 +11,15 @@ use gpui::{
 };
 use std::{cell::Cell, cmp::Ordering, rc::Rc, sync::Arc, time::Instant};
 
-const NOTE_MAX_CHARS: usize = 80;
-const DANGER_RED: u32 = 0xc42b1c;
-const DANGER_RED_HOVER: u32 = 0xa82316;
-const DISABLED_INK: u32 = 0xa9aebc;
+pub(super) const NOTE_MAX_CHARS: usize = 80;
+pub(super) const DANGER_RED: u32 = 0xc42b1c;
+pub(super) const DANGER_RED_HOVER: u32 = 0xa82316;
+pub(super) const DISABLED_INK: u32 = 0xa9aebc;
 const AMBER: u32 = 0xc27a00;
 const GREEN: u32 = 0x1f9d55;
-const MUTED_CELL: u32 = 0x8e92a0;
-const MENU_WIDTH: f32 = 232.;
-const COPY_SUBMENU_WIDTH: f32 = 216.;
+pub(super) const MUTED_CELL: u32 = 0x8e92a0;
+pub(super) const MENU_WIDTH: f32 = 232.;
+pub(super) const COPY_SUBMENU_WIDTH: f32 = 216.;
 const DELETE_RUNNING_HINT: &str = "该服务正在运行，删除前将先停止并禁用它。";
 const DELETE_SYSTEM_HINT: &str =
     "此服务的单元文件位于系统目录中。删除可能导致系统功能失效，甚至使系统无法正常启动。";
@@ -198,7 +198,7 @@ pub(super) fn push_sanitized(buf: &mut String, input: &str, max_chars: Option<us
     changed
 }
 
-fn point_in_bounds(bounds: Bounds<Pixels>, pos: Point<Pixels>, pad: f32) -> bool {
+pub(super) fn point_in_bounds(bounds: Bounds<Pixels>, pos: Point<Pixels>, pad: f32) -> bool {
     let p = px(pad);
     pos.x >= bounds.origin.x - p
         && pos.x <= bounds.origin.x + bounds.size.width + p
@@ -230,7 +230,7 @@ pub(super) fn column_at_x(pointer_x: f32, content_left: f32, widths: [f32; 5]) -
     5
 }
 
-fn cmp_ci(a: &str, b: &str) -> Ordering {
+pub(super) fn cmp_ci(a: &str, b: &str) -> Ordering {
     a.to_lowercase()
         .cmp(&b.to_lowercase())
         .then_with(|| a.cmp(b))
@@ -433,11 +433,11 @@ fn close_copy_hover(
     })
 }
 
-fn menu_divider() -> gpui::Div {
+pub(super) fn menu_divider() -> gpui::Div {
     div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(rgb(EDGE))
 }
 
-fn menu_item_shell(
+pub(super) fn menu_item_shell(
     id: (&'static str, usize),
     enabled: bool,
     danger: bool,

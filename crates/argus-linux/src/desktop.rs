@@ -7,6 +7,7 @@ use crate::{
         ActionError, ServiceAction, ServiceCollector, ServiceKey, ServiceScope, ServiceSnapshot,
         StartType, StartTypeChoice,
     },
+    startup::{StartupCollector, StartupItem, StartupSnapshot},
 };
 use gpui::{
     Application, Context, FocusHandle, Image, ImageFormat, KeyDownEvent, ScrollStrategy,
@@ -22,6 +23,7 @@ enum Page {
     Processes,
     Performance,
     Services,
+    Startup,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -88,14 +90,64 @@ struct Monitor {
     is_root: bool,
     columns: serde_json::Value,
     services_l10n: Arc<serde_json::Value>,
+    startup_l10n: Arc<serde_json::Value>,
     actions_l10n: serde_json::Value,
     processes_l10n: serde_json::Value,
     services_ui: services_page::ServicesUi,
     service_collector: Arc<Mutex<ServiceCollector>>,
+    startup_ui: startup_page::StartupUi,
+    startup_collector: Arc<Mutex<StartupCollector>>,
 }
 
 const DELETE_ACCESS_DENIED_TMPL: &str =
     "没有权限删除服务 {name}。请通过系统授权或以管理员身份运行 Argus。";
+
+fn startup_toggle_error_message(name: &str, err: &ActionError) -> String {
+    match err {
+        ActionError::AccessDenied(_) => format!(
+            "没有权限更改启动项 {name}。修改系统级计划任务或系统配置需要通过系统授权或以管理员身份运行 Argus。"
+        ),
+        ActionError::AuthCancelled => format!("已取消对启动项 {name} 的权限授权。"),
+        ActionError::NotFound => format!("找不到启动项 {name}。"),
+        ActionError::InvalidUnit => {
+            format!("启动项 {name} 的目标路径或单元名称无效，已拒绝更改。")
+        }
+        ActionError::Failed(detail) => {
+            let reason = if detail.is_empty() {
+                "操作失败"
+            } else {
+                detail.as_str()
+            };
+            format!("无法更改启动项 {name}：{reason}")
+        }
+    }
+}
+
+fn startup_delete_error_message(item: &StartupItem, err: &ActionError) -> String {
+    let name = &item.name;
+    match err {
+        ActionError::AccessDenied(detail) => {
+            if !item.deletable || detail == "该启动项仅支持禁用" {
+                format!("不能删除启动项 {name}，此项仅可禁用。")
+            } else {
+                format!("没有权限删除启动项 {name}。请通过系统授权或以管理员身份运行 Argus。")
+            }
+        }
+        ActionError::AuthCancelled => format!("已取消删除启动项 {name} 的权限授权。"),
+        ActionError::NotFound => format!("找不到启动项 {name}。"),
+        ActionError::InvalidUnit => {
+            format!("启动项 {name} 不在允许的安全目录内或单元名称无效，已拒绝删除。")
+        }
+        ActionError::Failed(detail) => {
+            let reason = if detail.is_empty() {
+                "操作失败"
+            } else {
+                detail.as_str()
+            };
+            format!("无法删除启动项 {name}：{reason}")
+        }
+    }
+}
 
 fn percent(value: Option<f64>) -> String {
     value.map_or_else(|| "—".into(), |n| format!("{n:.1}%"))
@@ -281,6 +333,9 @@ impl Monitor {
         let services_l10n: Arc<serde_json::Value> = Arc::new(
             serde_json::from_str(include_str!("../../../locales/zh-CN/services.json")).unwrap(),
         );
+        let startup_l10n: Arc<serde_json::Value> = Arc::new(
+            serde_json::from_str(include_str!("../../../locales/zh-CN/startup.json")).unwrap(),
+        );
         let actions_l10n: serde_json::Value =
             serde_json::from_str(include_str!("../../../locales/zh-CN/actions.json")).unwrap();
         let empty = label(&processes_l10n["noMatch"]);
@@ -357,6 +412,65 @@ impl Monitor {
         .detach();
         let mut services_ui = services_page::ServicesUi::new();
         services_ui.refresh_in_flight = 1;
+        let startup_collector = Arc::new(Mutex::new(StartupCollector::new()));
+        let st_collector = startup_collector.clone();
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(poll_seq) = view.update(cx, |this, _| {
+                    if this.page == Page::Startup
+                        && !this.paused
+                        && this.startup_ui.context_menu.is_none()
+                        && this.startup_ui.delete_modal.is_none()
+                        && this.startup_ui.note_modal.is_none()
+                        && !this.startup_ui.filter_menu_open
+                        && !this.startup_ui.busy
+                        && this.startup_ui.refresh_in_flight == 0
+                        && this
+                            .startup_ui
+                            .last_refresh
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+                    {
+                        this.startup_ui.refresh_in_flight += 1;
+                        Some(this.startup_ui.refresh_seq)
+                    } else {
+                        None
+                    }
+                }) else {
+                    break;
+                };
+                let Some(seq) = poll_seq else {
+                    continue;
+                };
+                let c = st_collector.clone();
+                let snap = cx
+                    .background_executor()
+                    .spawn(async move { c.lock().map(|mut g| g.collect(true)).unwrap_or_default() })
+                    .await;
+                if view
+                    .update(cx, |this, cx| {
+                        this.startup_ui.refresh_in_flight =
+                            this.startup_ui.refresh_in_flight.saturating_sub(1);
+                        if this.startup_ui.refresh_seq != seq
+                            || this.paused
+                            || this.startup_ui.busy
+                            || this.startup_ui.context_menu.is_some()
+                            || this.startup_ui.delete_modal.is_some()
+                            || this.startup_ui.note_modal.is_some()
+                            || this.startup_ui.filter_menu_open
+                        {
+                            return;
+                        }
+                        this.apply_startup_snapshot(snap, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let startup_ui = startup_page::StartupUi::new();
         Self {
             memory_setup: crate::memory_setup::detect(),
             view: View {
@@ -406,10 +520,13 @@ impl Monitor {
                 .unwrap(),
             columns,
             services_l10n,
+            startup_l10n,
             actions_l10n,
             processes_l10n,
             services_ui,
             service_collector,
+            startup_ui,
+            startup_collector,
             sort: 3,
             descending: true,
             selected: None,
@@ -443,6 +560,7 @@ mod memory_page;
 mod network_page;
 mod performance;
 mod services_page;
+mod startup_page;
 mod surface;
 const COLORS: [u32; 5] = [0x008ec6, 0x7251ff, 0xd58100, 0x0ba651, 0xe82f72];
 const MUTED: u32 = 0x5c6178;
@@ -806,6 +924,7 @@ impl Monitor {
         self.gpu_ui.clear_transient();
         self.cpu_ui.menu = None;
         self.services_ui.clear_transient();
+        self.startup_ui.clear_transient();
         self.search = false;
         self.menu = false;
         if page == Page::Services
@@ -817,6 +936,15 @@ impl Monitor {
                     .is_none_or(|t| t.elapsed() >= Duration::from_secs(3)))
         {
             self.refresh_services(false, cx);
+        } else if page == Page::Startup
+            && self.startup_ui.refresh_in_flight == 0
+            && (!self.startup_ui.snapshot.loaded
+                || self
+                    .startup_ui
+                    .last_refresh
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(5)))
+        {
+            self.refresh_startup(false, cx);
         }
         cx.notify();
     }
@@ -1033,6 +1161,131 @@ impl Monitor {
         .detach();
     }
 
+    fn apply_startup_snapshot(&mut self, snap: StartupSnapshot, cx: &mut Context<Self>) {
+        if let Some(err) = snap.error.as_ref()
+            && snap.items.is_empty()
+            && self.startup_ui.snapshot.loaded
+            && !self.startup_ui.snapshot.items.is_empty()
+        {
+            let msg = err.clone();
+            self.startup_ui.last_refresh = Some(Instant::now());
+            self.show_toast(msg, true, cx);
+            return;
+        }
+        self.startup_ui.snapshot = Arc::new(snap);
+        self.startup_ui.snapshot_rev = self.startup_ui.snapshot_rev.wrapping_add(1);
+        self.startup_ui.last_refresh = Some(Instant::now());
+        cx.notify();
+    }
+
+    fn refresh_startup(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        if force_refresh {
+            self.startup_ui.refresh_seq += 1;
+        }
+        let seq = self.startup_ui.refresh_seq;
+        self.startup_ui.refresh_in_flight += 1;
+        let collector = self.startup_collector.clone();
+        cx.spawn(async move |view, cx| {
+            let snap = cx
+                .background_executor()
+                .spawn(async move {
+                    collector
+                        .lock()
+                        .map(|mut g| g.collect(force_refresh))
+                        .unwrap_or_default()
+                })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.startup_ui.refresh_in_flight =
+                    this.startup_ui.refresh_in_flight.saturating_sub(1);
+                if this.startup_ui.refresh_seq != seq {
+                    return;
+                }
+                this.apply_startup_snapshot(snap, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_startup_item(&mut self, item: StartupItem, enabled: bool, cx: &mut Context<Self>) {
+        if self.startup_ui.busy || item.blocked.is_some() {
+            return;
+        }
+        self.startup_ui.busy = true;
+        self.startup_ui.refresh_seq += 1;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let item_for_exec = item.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { crate::startup::set_startup_enabled(&item_for_exec, enabled) })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.startup_ui.busy = false;
+                if let Err(err) = res {
+                    let is_error = !matches!(err, ActionError::AuthCancelled);
+                    let msg = startup_toggle_error_message(&item.name, &err);
+                    this.show_toast(msg, is_error, cx);
+                }
+                this.refresh_startup(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_startup_delete(&mut self, item: StartupItem, cx: &mut Context<Self>) {
+        if self.startup_ui.busy {
+            return;
+        }
+        self.startup_ui.busy = true;
+        self.startup_ui.refresh_seq += 1;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let item_for_exec = item.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { crate::startup::delete_startup(&item_for_exec) })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.startup_ui.busy = false;
+                match res {
+                    Ok(()) => {
+                        if this.startup_ui.selected.as_deref() == Some(item.id.as_str()) {
+                            this.startup_ui.selected = None;
+                        }
+                        let msg = label(&this.startup_l10n["delete"]["done"])
+                            .replace("{name}", &item.name);
+                        this.show_toast(msg, false, cx);
+                    }
+                    Err(err) => {
+                        let is_error = !matches!(err, ActionError::AuthCancelled);
+                        let msg = startup_delete_error_message(&item, &err);
+                        this.show_toast(msg, is_error, cx);
+                    }
+                }
+                this.refresh_startup(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_open_startup_location(&mut self, path: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { crate::startup::open_startup_location(&path) })
+                .await;
+            if let Err(err) = res {
+                let _ = view.update(cx, |this, cx| {
+                    let msg = label(&this.common["openFileLocationFailed"])
+                        .replace("{error}", &err.message());
+                    this.show_toast(msg, true, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     fn reveal_process(&mut self, pid: u32, cx: &mut Context<Self>) {
         let Some((name, start, rss_kib)) = self
             .sample
@@ -1048,6 +1301,7 @@ impl Monitor {
 
         self.page = Page::Processes;
         self.services_ui.clear_transient();
+        self.startup_ui.clear_transient();
         self.revealed_disk = None;
         self.network_hover = None;
         self.gpu_ui.clear_transient();
@@ -1086,6 +1340,65 @@ impl Monitor {
 
     fn keys(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        if let Some(modal) = &mut self.startup_ui.note_modal {
+            match k.key.as_str() {
+                "escape" => {
+                    self.startup_ui.note_modal = None;
+                    cx.notify();
+                }
+                "enter" => {
+                    let id = modal.id.clone();
+                    let draft = modal.draft.clone();
+                    self.startup_ui.note_modal = None;
+                    if let Err(err) = self.startup_ui.marks.set_note(&id, &draft) {
+                        self.show_toast(err, true, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+                "backspace" => {
+                    modal.draft.pop();
+                    cx.notify();
+                }
+                "u" if k.modifiers.control => {
+                    modal.draft.clear();
+                    cx.notify();
+                }
+                "v" if k.modifiers.control => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        let line = text.lines().next().unwrap_or_default();
+                        if services_page::push_sanitized(&mut modal.draft, line, Some(80)) {
+                            cx.notify();
+                        }
+                    }
+                }
+                "space" if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform => {
+                    if services_page::push_sanitized(&mut modal.draft, " ", Some(80)) {
+                        cx.notify();
+                    }
+                }
+                _ => {
+                    if !k.modifiers.control
+                        && !k.modifiers.alt
+                        && !k.modifiers.platform
+                        && let Some(text) = &k.key_char
+                        && services_page::push_sanitized(&mut modal.draft, text, Some(80))
+                    {
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
+
+        if self.startup_ui.delete_modal.is_some() {
+            if k.key == "escape" && !self.startup_ui.busy {
+                self.startup_ui.delete_modal = None;
+                cx.notify();
+            }
+            return;
+        }
+
         if let Some(modal) = &mut self.services_ui.note_modal {
             match k.key.as_str() {
                 "escape" => {
@@ -1169,6 +1482,10 @@ impl Monitor {
                 }
                 "3" => {
                     self.switch_page(Page::Services, cx);
+                    return;
+                }
+                "4" => {
+                    self.switch_page(Page::Startup, cx);
                     return;
                 }
                 _ => {}
@@ -1290,6 +1607,118 @@ impl Monitor {
                         self.reveal_process(pid, cx);
                     }
                 }
+                _ => {}
+            }
+            return;
+        }
+
+        if self.page == Page::Startup {
+            if k.key == "escape" {
+                if self.startup_ui.context_menu.take().is_some() || self.startup_ui.filter_menu_open
+                {
+                    self.startup_ui.filter_menu_open = false;
+                    cx.notify();
+                    return;
+                }
+                if self.search || !self.startup_ui.query.is_empty() {
+                    self.startup_ui.query.clear();
+                    self.search = false;
+                    self.startup_ui
+                        .scroll
+                        .scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                    return;
+                }
+                if self.startup_ui.selected.take().is_some() {
+                    cx.notify();
+                }
+                return;
+            }
+
+            if (k.modifiers.control && k.key == "f")
+                || (!self.search
+                    && !k.modifiers.control
+                    && !k.modifiers.alt
+                    && !k.modifiers.platform
+                    && k.key == "/")
+            {
+                self.search = true;
+                self.startup_ui.context_menu = None;
+                self.startup_ui.filter_menu_open = false;
+                cx.notify();
+                return;
+            }
+
+            if self.search {
+                if k.modifiers.control {
+                    match k.key.as_str() {
+                        "v" => {
+                            if let Some(text) =
+                                cx.read_from_clipboard().and_then(|item| item.text())
+                            {
+                                let line = text.lines().next().unwrap_or_default();
+                                services_page::push_sanitized(
+                                    &mut self.startup_ui.query,
+                                    line,
+                                    None,
+                                );
+                            }
+                        }
+                        "u" => self.startup_ui.query.clear(),
+                        _ => return,
+                    }
+                } else {
+                    match k.key.as_str() {
+                        "enter" => self.search = false,
+                        "backspace" => {
+                            self.startup_ui.query.pop();
+                        }
+                        "space" => self.startup_ui.query.push(' '),
+                        _ => {
+                            if !k.modifiers.alt
+                                && !k.modifiers.platform
+                                && let Some(text) = &k.key_char
+                                && services_page::push_sanitized(
+                                    &mut self.startup_ui.query,
+                                    text,
+                                    None,
+                                )
+                            {
+                            } else {
+                                return;
+                            }
+                        }
+                    }
+                }
+                self.startup_ui
+                    .scroll
+                    .scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+                return;
+            }
+
+            if self.startup_ui.context_menu.is_some() || self.startup_ui.filter_menu_open {
+                return;
+            }
+
+            if k.modifiers.control && k.key.eq_ignore_ascii_case("c") {
+                if let Some(item) = self.selected_visible_startup().cloned() {
+                    if k.modifiers.shift {
+                        self.copy_startup_details(&item, cx);
+                    } else {
+                        self.copy_startup_name(&item, cx);
+                    }
+                }
+                return;
+            }
+
+            match k.key.as_str() {
+                "up" => self.move_startup_selection(-1, None, cx),
+                "down" => self.move_startup_selection(1, None, cx),
+                "home" => self.move_startup_selection(0, Some(false), cx),
+                "end" => self.move_startup_selection(0, Some(true), cx),
+                "pageup" => self.move_startup_selection(-10, None, cx),
+                "pagedown" => self.move_startup_selection(10, None, cx),
                 _ => {}
             }
             return;

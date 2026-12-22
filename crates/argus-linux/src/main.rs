@@ -28,6 +28,8 @@ mod sample;
 mod services;
 #[cfg(target_os = "linux")]
 mod smart;
+#[cfg(target_os = "linux")]
+mod startup;
 
 #[cfg(target_os = "linux")]
 fn main() {

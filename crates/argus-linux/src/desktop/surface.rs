@@ -33,6 +33,7 @@ pub(super) fn glyph_colored(id: &str, size: f32, color: u32) -> gpui::Svg {
         "chevron_right" => "M9 6L15 12L9 18",
         "filter_funnel" => "M4 5H20L14 12V19L10 17V12Z",
         "check" => "M5 13L9 17L19 7",
+        "app_window" => "M3 5H21V19H3ZM3 9H21",
         _ => "M3 3H21V21H3ZM3 8H21M7 12H13M7 16H17",
     };
     gpui::svg()
@@ -274,11 +275,13 @@ impl Monitor {
             let query = match self.page {
                 Page::Processes => &self.view.query,
                 Page::Services => &self.services_ui.query,
+                Page::Startup => &self.startup_ui.query,
                 Page::Performance => unreachable!(),
             };
             let placeholder = match self.page {
                 Page::Processes => label(&self.shell["search"]["processes"]),
                 Page::Services => label(&self.services_l10n["search"]),
+                Page::Startup => label(&self.startup_l10n["search"]),
                 Page::Performance => unreachable!(),
             };
             let is_empty = query.is_empty();
@@ -340,6 +343,12 @@ impl Monitor {
                                                 .scroll
                                                 .scroll_to_item(0, ScrollStrategy::Top);
                                         }
+                                        Page::Startup => {
+                                            this.startup_ui.query.clear();
+                                            this.startup_ui
+                                                .scroll
+                                                .scroll_to_item(0, ScrollStrategy::Top);
+                                        }
                                         Page::Performance => {}
                                     }
                                     cx.notify();
@@ -375,6 +384,7 @@ impl Monitor {
             Page::Processes => 0,
             Page::Performance => 1,
             Page::Services => 2,
+            Page::Startup => 3,
         };
         for (i, key) in [
             "processes",
@@ -400,7 +410,7 @@ impl Monitor {
                     .pt_1()
                     .text_color(rgb(if active {
                         INK
-                    } else if i < 3 {
+                    } else if i < 4 {
                         MUTED
                     } else {
                         0x858998
@@ -413,11 +423,12 @@ impl Monitor {
                             .rounded_full()
                             .when(active, |d| d.bg(rgb(BLUE))),
                     )
-                    .when(i < 3, |d| {
+                    .when(i < 4, |d| {
                         let target = match i {
                             0 => Page::Processes,
                             1 => Page::Performance,
-                            _ => Page::Services,
+                            2 => Page::Services,
+                            _ => Page::Startup,
                         };
                         d.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -675,6 +686,7 @@ impl Render for Monitor {
                 .child(self.cards(cx))
                 .child(self.table(cx, wide, width)),
             Page::Services => root.child(self.services_page(cx, width)),
+            Page::Startup => root.child(self.startup_page(cx, width)),
         };
         let mut root = root
             .child(self.footer(cx))
@@ -740,6 +752,20 @@ impl Render for Monitor {
             }
             if let Some(modal) = self.services_ui.note_modal.clone() {
                 root = root.child(self.service_note_modal(modal, cx));
+            }
+        }
+        if self.page == Page::Startup {
+            if self.startup_ui.filter_menu_open {
+                root = root.child(self.startup_filter_menu(w, cx));
+            }
+            if let Some(menu) = self.startup_ui.context_menu.clone() {
+                root = root.child(self.startup_context_menu(menu, w, cx));
+            }
+            if let Some(modal) = self.startup_ui.delete_modal.clone() {
+                root = root.child(self.startup_delete_modal(modal, cx));
+            }
+            if let Some(modal) = self.startup_ui.note_modal.clone() {
+                root = root.child(self.startup_note_modal(modal, cx));
             }
         }
         if let Some(toast) = &self.services_ui.toast {
