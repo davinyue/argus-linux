@@ -377,10 +377,11 @@ dependencies = [
 
 [[package]]
 name = "argus-linux"
-version = "0.9.1"
+version = "0.0.1"
 dependencies = [
  "gpui",
  "gpui_platform_linux",
+ "image",
  "png",
  "serde_json",
  "zbus 5.19.0",

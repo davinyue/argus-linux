@@ -183,8 +183,8 @@ pub fn extract_ico_png_frames(ico_bytes: &[u8], wanted_sizes: &[u32]) -> Vec<Vec
     frames
 }
 
-/// Decode a PNG image into `(width, height, argb32_network_endian_bytes)`.
-pub fn decode_png_to_argb32(png_bytes: &[u8]) -> Option<IconPixmap> {
+/// Decode a PNG image into `(width, height, rgba_bytes)`.
+fn decode_png_to_rgba(png_bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(Cursor::new(png_bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
@@ -206,29 +206,25 @@ pub fn decode_png_to_argb32(png_bytes: &[u8]) -> Option<IconPixmap> {
         return None;
     }
 
-    let width = i32::try_from(info.width).ok()?;
-    let height = i32::try_from(info.height).ok()?;
     let pixel_count = usize::try_from(info.width)
         .ok()?
         .checked_mul(usize::try_from(info.height).ok()?)?;
     let bytes = &raw[..info.buffer_size()];
-    let mut argb = Vec::with_capacity(pixel_count.checked_mul(4)?);
+    let mut rgba = Vec::with_capacity(pixel_count.checked_mul(4)?);
 
     match info.color_type {
         png::ColorType::Rgba => {
             if bytes.len() != pixel_count * 4 {
                 return None;
             }
-            for px in bytes.chunks_exact(4) {
-                argb.extend_from_slice(&[px[3], px[0], px[1], px[2]]);
-            }
+            rgba.extend_from_slice(bytes);
         }
         png::ColorType::Rgb => {
             if bytes.len() != pixel_count * 3 {
                 return None;
             }
             for px in bytes.chunks_exact(3) {
-                argb.extend_from_slice(&[0xff, px[0], px[1], px[2]]);
+                rgba.extend_from_slice(&[px[0], px[1], px[2], 0xff]);
             }
         }
         png::ColorType::GrayscaleAlpha => {
@@ -236,7 +232,7 @@ pub fn decode_png_to_argb32(png_bytes: &[u8]) -> Option<IconPixmap> {
                 return None;
             }
             for px in bytes.chunks_exact(2) {
-                argb.extend_from_slice(&[px[1], px[0], px[0], px[0]]);
+                rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
             }
         }
         png::ColorType::Grayscale => {
@@ -244,13 +240,40 @@ pub fn decode_png_to_argb32(png_bytes: &[u8]) -> Option<IconPixmap> {
                 return None;
             }
             for &luma in bytes {
-                argb.extend_from_slice(&[0xff, luma, luma, luma]);
+                rgba.extend_from_slice(&[luma, luma, luma, 0xff]);
             }
         }
         png::ColorType::Indexed => return None,
     }
 
-    Some((width, height, argb))
+    Some((info.width, info.height, rgba))
+}
+
+/// Decode a PNG image into `(width, height, argb32_network_endian_bytes)`.
+pub fn decode_png_to_argb32(png_bytes: &[u8]) -> Option<IconPixmap> {
+    let (width, height, rgba) = decode_png_to_rgba(png_bytes)?;
+    let w = i32::try_from(width).ok()?;
+    let h = i32::try_from(height).ok()?;
+    let mut argb = Vec::with_capacity(rgba.len());
+    for px in rgba.chunks_exact(4) {
+        argb.extend_from_slice(&[px[3], px[0], px[1], px[2]]);
+    }
+    Some((w, h, argb))
+}
+
+/// Load a high-resolution RGBA icon for the X11 `_NET_WM_ICON` window property.
+pub fn load_window_icon() -> Option<Arc<image::RgbaImage>> {
+    for &wanted in &[64u32, 48, 32] {
+        for frame in extract_ico_png_frames(APP_ICON_ICO, &[wanted]) {
+            if let Some((w, h, rgba)) = decode_png_to_rgba(&frame)
+                && let Some(img) = image::RgbaImage::from_raw(w, h, rgba)
+            {
+                return Some(Arc::new(img));
+            }
+        }
+    }
+    let (w, h, rgba) = decode_png_to_rgba(FALLBACK_ICON_PNG)?;
+    image::RgbaImage::from_raw(w, h, rgba).map(Arc::new)
 }
 
 /// Load multi-resolution tray icons from the embedded ICO, falling back to the 32x32 PNG.
@@ -1719,6 +1742,14 @@ mod tests {
             format_usage_tooltip(tmpl, Some(-5.2), Some(108.9)),
             "CPU 0% | MEM 100%"
         );
+    }
+
+    #[test]
+    fn window_icon_loads_rgba_image() {
+        let icon = load_window_icon().expect("embedded window icon should decode");
+        assert_eq!(icon.width(), 64);
+        assert_eq!(icon.height(), 64);
+        assert!(icon.as_raw().iter().any(|&b| b != 0));
     }
 
     #[test]

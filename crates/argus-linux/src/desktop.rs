@@ -2512,6 +2512,7 @@ mod tests {
 
 struct MainWindowState {
     handle: Option<WindowHandle<Monitor>>,
+    window_icon: Option<Arc<image::RgbaImage>>,
     opening: bool,
     reopening: bool,
     quitting: bool,
@@ -2564,6 +2565,7 @@ fn show_or_open_main_window(
     }
 
     let win_size = sanitize_window_size(monitor.read(cx).window_size);
+    let win_icon = state.borrow().window_icon.clone();
 
     state.borrow_mut().opening = true;
 
@@ -2574,6 +2576,7 @@ fn show_or_open_main_window(
             window_min_size: Some(size(px(800.), px(560.))),
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some(crate::tray::APP_ID.to_owned()),
+            icon: win_icon,
             focus: true,
             ..Default::default()
         },
@@ -2648,6 +2651,7 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
             let monitor = cx.new(|cx| Monitor::new(tray_runtime.handle.clone(), cx));
             let state = Rc::new(RefCell::new(MainWindowState {
                 handle: None,
+                window_icon: crate::tray::load_window_icon(),
                 opening: false,
                 reopening: false,
                 quitting: false,
