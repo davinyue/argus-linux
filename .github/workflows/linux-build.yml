@@ -207,7 +207,9 @@ jobs:
               --title "Argus Linux $TAG"
               --generate-notes
             )
-            if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            if [[ "$GITHUB_REF" == refs/heads/* ]]; then
+              CREATE_ARGS+=(--target "$GITHUB_REF_NAME")
+            elif [[ "$GITHUB_REF" != refs/tags/* ]]; then
               CREATE_ARGS+=(--target "$GITHUB_SHA")
             fi
             gh release create "${CREATE_ARGS[@]}"
