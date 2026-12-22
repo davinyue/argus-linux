@@ -244,7 +244,7 @@ impl Monitor {
                             .child(div().truncate().child(m.sub)),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.performance = true;
+                        this.page = Page::Performance;
                         this.device = match i {
                             0 => Device::Cpu,
                             1 => Device::Memory,

@@ -25,6 +25,8 @@ mod process_view;
 #[cfg(target_os = "linux")]
 mod sample;
 #[cfg(target_os = "linux")]
+mod services;
+#[cfg(target_os = "linux")]
 mod smart;
 
 #[cfg(target_os = "linux")]

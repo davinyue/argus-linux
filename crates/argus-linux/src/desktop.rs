@@ -3,12 +3,26 @@ use crate::{
     icons,
     process_view::View,
     sample::{Row, Sample},
+    services::{
+        ActionError, ServiceAction, ServiceCollector, ServiceKey, ServiceScope, ServiceSnapshot,
+        StartType, StartTypeChoice,
+    },
 };
 use gpui::{
     Application, Context, FocusHandle, Image, ImageFormat, KeyDownEvent, ScrollStrategy,
     UniformListScrollHandle, Window, WindowOptions, div, img, prelude::*, px, rgb, uniform_list,
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Processes,
+    Performance,
+    Services,
+}
 
 #[derive(Clone, PartialEq, Eq)]
 enum Device {
@@ -70,9 +84,18 @@ struct Monitor {
     common: serde_json::Value,
     perf: serde_json::Value,
     parent: String,
-    performance: bool,
+    page: Page,
+    is_root: bool,
     columns: serde_json::Value,
+    services_l10n: Arc<serde_json::Value>,
+    actions_l10n: serde_json::Value,
+    processes_l10n: serde_json::Value,
+    services_ui: services_page::ServicesUi,
+    service_collector: Arc<Mutex<ServiceCollector>>,
 }
+
+const DELETE_ACCESS_DENIED_TMPL: &str =
+    "没有权限删除服务 {name}。请通过系统授权或以管理员身份运行 Argus。";
 
 fn percent(value: Option<f64>) -> String {
     value.map_or_else(|| "—".into(), |n| format!("{n:.1}%"))
@@ -253,6 +276,87 @@ impl Monitor {
             }
         })
         .detach();
+        let processes_l10n: serde_json::Value =
+            serde_json::from_str(include_str!("../../../locales/zh-CN/processes.json")).unwrap();
+        let services_l10n: Arc<serde_json::Value> = Arc::new(
+            serde_json::from_str(include_str!("../../../locales/zh-CN/services.json")).unwrap(),
+        );
+        let actions_l10n: serde_json::Value =
+            serde_json::from_str(include_str!("../../../locales/zh-CN/actions.json")).unwrap();
+        let empty = label(&processes_l10n["noMatch"]);
+        let columns = processes_l10n["column"].clone();
+        let service_collector = Arc::new(Mutex::new(ServiceCollector::new()));
+        let svc_collector = service_collector.clone();
+        cx.spawn(async move |view, cx| {
+            let initial = {
+                let c = svc_collector.clone();
+                cx.background_executor()
+                    .spawn(async move { c.lock().map(|mut g| g.collect(true)).unwrap_or_default() })
+                    .await
+            };
+            if view
+                .update(cx, |this, cx| {
+                    this.services_ui.refresh_in_flight =
+                        this.services_ui.refresh_in_flight.saturating_sub(1);
+                    if this.services_ui.refresh_seq == 0 {
+                        this.apply_service_snapshot(initial, cx);
+                    }
+                })
+                .is_err()
+            {
+                return;
+            }
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(poll_seq) = view.update(cx, |this, _| {
+                    if this.page == Page::Services
+                        && !this.paused
+                        && !this.services_ui.busy
+                        && this.services_ui.refresh_in_flight == 0
+                        && this
+                            .services_ui
+                            .last_refresh
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+                    {
+                        this.services_ui.refresh_in_flight += 1;
+                        Some(this.services_ui.refresh_seq)
+                    } else {
+                        None
+                    }
+                }) else {
+                    break;
+                };
+                let Some(seq) = poll_seq else {
+                    continue;
+                };
+                let c = svc_collector.clone();
+                let snap = cx
+                    .background_executor()
+                    .spawn(
+                        async move { c.lock().map(|mut g| g.collect(false)).unwrap_or_default() },
+                    )
+                    .await;
+                if view
+                    .update(cx, |this, cx| {
+                        this.services_ui.refresh_in_flight =
+                            this.services_ui.refresh_in_flight.saturating_sub(1);
+                        if this.services_ui.refresh_seq != seq
+                            || this.paused
+                            || this.services_ui.busy
+                        {
+                            return;
+                        }
+                        this.apply_service_snapshot(snap, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let mut services_ui = services_page::ServicesUi::new();
+        services_ui.refresh_in_flight = 1;
         Self {
             memory_setup: crate::memory_setup::detect(),
             view: View {
@@ -275,14 +379,10 @@ impl Monitor {
             search: false,
             scroll: UniformListScrollHandle::new(),
             icons: Arc::default(),
-            empty: label(
-                &serde_json::from_str::<serde_json::Value>(include_str!(
-                    "../../../locales/zh-CN/processes.json"
-                ))
-                .unwrap()["noMatch"],
-            ),
+            empty,
             sample,
-            performance: false,
+            page: Page::Processes,
+            is_root: crate::services::is_root(),
             history: Vec::new(),
             disks: Default::default(),
             nics: Default::default(),
@@ -304,11 +404,12 @@ impl Monitor {
             interval: 1,
             config: serde_json::from_str(include_str!("../../../locales/zh-CN/details.json"))
                 .unwrap(),
-            columns: serde_json::from_str::<serde_json::Value>(include_str!(
-                "../../../locales/zh-CN/processes.json"
-            ))
-            .unwrap()["column"]
-                .take(),
+            columns,
+            services_l10n,
+            actions_l10n,
+            processes_l10n,
+            services_ui,
+            service_collector,
             sort: 3,
             descending: true,
             selected: None,
@@ -341,6 +442,7 @@ mod gpu_page;
 mod memory_page;
 mod network_page;
 mod performance;
+mod services_page;
 mod surface;
 const COLORS: [u32; 5] = [0x008ec6, 0x7251ff, 0xd58100, 0x0ba651, 0xe82f72];
 const MUTED: u32 = 0x5c6178;
@@ -696,8 +798,353 @@ impl Monitor {
 }
 
 impl Monitor {
+    fn switch_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.held = false;
+        self.revealed_disk = None;
+        self.network_hover = None;
+        self.gpu_ui.clear_transient();
+        self.cpu_ui.menu = None;
+        self.services_ui.clear_transient();
+        self.search = false;
+        self.menu = false;
+        if page == Page::Services
+            && self.services_ui.refresh_in_flight == 0
+            && (!self.services_ui.snapshot.loaded
+                || self
+                    .services_ui
+                    .last_refresh
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(3)))
+        {
+            self.refresh_services(false, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_service_snapshot(&mut self, snap: ServiceSnapshot, cx: &mut Context<Self>) {
+        if let Some(err) = snap.error.as_ref()
+            && snap.items.is_empty()
+            && self.services_ui.snapshot.loaded
+            && !self.services_ui.snapshot.items.is_empty()
+        {
+            let msg = err.clone();
+            self.services_ui.last_refresh = Some(Instant::now());
+            self.show_toast(msg, true, cx);
+            return;
+        }
+        self.services_ui.snapshot = Arc::new(snap);
+        self.services_ui.snapshot_rev = self.services_ui.snapshot_rev.wrapping_add(1);
+        self.services_ui.last_refresh = Some(Instant::now());
+        cx.notify();
+    }
+
+    fn refresh_services(&mut self, force_unit_files: bool, cx: &mut Context<Self>) {
+        if force_unit_files {
+            self.services_ui.refresh_seq += 1;
+        }
+        let seq = self.services_ui.refresh_seq;
+        self.services_ui.refresh_in_flight += 1;
+        let collector = self.service_collector.clone();
+        cx.spawn(async move |view, cx| {
+            let snap = cx
+                .background_executor()
+                .spawn(async move {
+                    collector
+                        .lock()
+                        .map(|mut g| g.collect(force_unit_files))
+                        .unwrap_or_default()
+                })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.services_ui.refresh_in_flight =
+                    this.services_ui.refresh_in_flight.saturating_sub(1);
+                if this.services_ui.refresh_seq != seq {
+                    return;
+                }
+                this.apply_service_snapshot(snap, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn show_toast(&mut self, text: String, is_error: bool, cx: &mut Context<Self>) {
+        let id = self.services_ui.next_toast_id();
+        self.services_ui.toast = Some(services_page::Toast { id, text, is_error });
+        cx.notify();
+        let secs = if is_error { 5 } else { 3 };
+        cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(secs))
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                if this.services_ui.toast.as_ref().is_some_and(|t| t.id == id) {
+                    this.services_ui.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn run_service_control(
+        &mut self,
+        scope: ServiceScope,
+        unit: String,
+        display_name: String,
+        action: ServiceAction,
+        cx: &mut Context<Self>,
+    ) {
+        if self.services_ui.busy {
+            return;
+        }
+        self.services_ui.busy = true;
+        self.services_ui.refresh_seq += 1;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { crate::services::control_service(scope, &unit, action) })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.services_ui.busy = false;
+                if let Err(err) = res {
+                    let key = match action {
+                        ServiceAction::Start => "start",
+                        ServiceAction::Stop => "stop",
+                        ServiceAction::Restart => "restart",
+                    };
+                    let msg = label(&this.services_l10n["failed"][key])
+                        .replace("{name}", &display_name)
+                        .replace("{error}", &err.message());
+                    this.show_toast(msg, true, cx);
+                }
+                this.refresh_services(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_service_start_type(
+        &mut self,
+        scope: ServiceScope,
+        unit: String,
+        display_name: String,
+        unit_file_state: String,
+        current: Option<StartType>,
+        target: StartTypeChoice,
+        cx: &mut Context<Self>,
+    ) {
+        if self.services_ui.busy {
+            return;
+        }
+        self.services_ui.busy = true;
+        self.services_ui.refresh_seq += 1;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::services::set_start_type(scope, &unit, &unit_file_state, current, target)
+                })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.services_ui.busy = false;
+                if let Err(err) = res {
+                    let msg = label(&this.services_l10n["failed"]["startType"])
+                        .replace("{name}", &display_name)
+                        .replace("{error}", &err.message());
+                    this.show_toast(msg, true, cx);
+                }
+                this.refresh_services(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_service_delete(
+        &mut self,
+        scope: ServiceScope,
+        unit: String,
+        display_name: String,
+        fragment_path: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.services_ui.busy {
+            return;
+        }
+        self.services_ui.busy = true;
+        self.services_ui.refresh_seq += 1;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let unit_for_exec = unit.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::services::delete_service(scope, &unit_for_exec, fragment_path.as_deref())
+                })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.services_ui.busy = false;
+                match res {
+                    Ok(()) => {
+                        if this.services_ui.selected.as_ref() == Some(&ServiceKey { scope, unit }) {
+                            this.services_ui.selected = None;
+                        }
+                        let msg = label(&this.services_l10n["delete"]["done"])
+                            .replace("{name}", &display_name);
+                        this.show_toast(msg, false, cx);
+                    }
+                    Err(err) => {
+                        let msg = match err {
+                            ActionError::AccessDenied(_) => {
+                                DELETE_ACCESS_DENIED_TMPL.replace("{name}", &display_name)
+                            }
+                            ActionError::NotFound => {
+                                label(&this.services_l10n["delete"]["error"]["notFound"])
+                                    .replace("{name}", &display_name)
+                            }
+                            _ => label(&this.services_l10n["delete"]["error"]["generic"])
+                                .replace("{name}", &display_name)
+                                .replace("{error}", &err.message()),
+                        };
+                        this.show_toast(msg, true, cx);
+                    }
+                }
+                this.refresh_services(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_open_file_location(&mut self, path: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { crate::services::open_file_location(&path) })
+                .await;
+            if let Err(err) = res {
+                let _ = view.update(cx, |this, cx| {
+                    let msg =
+                        label(&this.common["openFileLocationFailed"]).replace("{error}", &err);
+                    this.show_toast(msg, true, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn reveal_process(&mut self, pid: u32, cx: &mut Context<Self>) {
+        let Some((name, start, rss_kib)) = self
+            .sample
+            .rows
+            .iter()
+            .find(|r| r.pid == pid)
+            .map(|r| (r.name.clone(), r.start, r.rss_kib))
+        else {
+            let msg = label(&self.processes_l10n["pidExited"]).replace("{pid}", &pid.to_string());
+            self.show_toast(msg, true, cx);
+            return;
+        };
+
+        self.page = Page::Processes;
+        self.services_ui.clear_transient();
+        self.revealed_disk = None;
+        self.network_hover = None;
+        self.gpu_ui.clear_transient();
+        self.cpu_ui.menu = None;
+        self.menu = false;
+        self.search = false;
+        self.held = false;
+        self.view.query.clear();
+        if rss_kib.is_none() {
+            self.view.hide_idle = false;
+        }
+        if self.view.apps {
+            self.view.expanded.insert(name);
+        }
+        if self.view.tree {
+            self.view.collapsed.clear();
+        }
+        self.selected = Some((pid, start));
+        self.trace.clear();
+
+        let mut sorted = order(&self.sample.rows, self.sort, self.descending);
+        let key = |i: usize| (self.sample.rows[i].pid, self.sample.rows[i].start);
+        sorted.sort_by_key(|&i| !self.view.favorites.contains(&key(i)));
+        if self.view.hide_idle {
+            sorted.retain(|&i| self.sample.rows[i].rss_kib.is_some());
+        }
+        let entries = self.view.entries(&self.sample.rows, sorted);
+        if let Some(idx) = entries.iter().position(|e| {
+            let r = &self.sample.rows[e.index];
+            r.pid == pid && r.start == start
+        }) {
+            self.scroll.scroll_to_item(idx, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
     fn keys(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        if let Some(modal) = &mut self.services_ui.note_modal {
+            match k.key.as_str() {
+                "escape" => {
+                    self.services_ui.note_modal = None;
+                    cx.notify();
+                }
+                "enter" => {
+                    let key = modal.key.mark_key();
+                    let draft = modal.draft.clone();
+                    self.services_ui.note_modal = None;
+                    if let Err(err) = self.services_ui.marks.set_note(&key, &draft) {
+                        self.show_toast(err, true, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+                "backspace" => {
+                    modal.draft.pop();
+                    cx.notify();
+                }
+                "u" if k.modifiers.control => {
+                    modal.draft.clear();
+                    cx.notify();
+                }
+                "v" if k.modifiers.control => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        let line = text.lines().next().unwrap_or_default();
+                        if services_page::push_sanitized(&mut modal.draft, line, Some(80)) {
+                            cx.notify();
+                        }
+                    }
+                }
+                "space" if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform => {
+                    if services_page::push_sanitized(&mut modal.draft, " ", Some(80)) {
+                        cx.notify();
+                    }
+                }
+                _ => {
+                    if !k.modifiers.control
+                        && !k.modifiers.alt
+                        && !k.modifiers.platform
+                        && let Some(text) = &k.key_char
+                        && services_page::push_sanitized(&mut modal.draft, text, Some(80))
+                    {
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
+
+        if self.services_ui.delete_modal.is_some() {
+            if k.key == "escape" && !self.services_ui.busy {
+                self.services_ui.delete_modal = None;
+                cx.notify();
+            }
+            return;
+        }
+
         if k.key == "escape"
             && (self.cpu_ui.menu.take().is_some() || self.gpu_ui.menu.take().is_some())
         {
@@ -709,18 +1156,156 @@ impl Monitor {
             cx.notify();
             return;
         }
+
+        if k.modifiers.control && !k.modifiers.shift && !k.modifiers.alt {
+            match k.key.as_str() {
+                "1" => {
+                    self.switch_page(Page::Processes, cx);
+                    return;
+                }
+                "2" => {
+                    self.switch_page(Page::Performance, cx);
+                    return;
+                }
+                "3" => {
+                    self.switch_page(Page::Services, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        if self.page == Page::Services {
+            if k.key == "escape" {
+                if self.services_ui.context_menu.take().is_some()
+                    || self.services_ui.filter_menu_open
+                {
+                    self.services_ui.filter_menu_open = false;
+                    cx.notify();
+                    return;
+                }
+                if self.search || !self.services_ui.query.is_empty() {
+                    self.services_ui.query.clear();
+                    self.search = false;
+                    self.services_ui
+                        .scroll
+                        .scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                    return;
+                }
+                if self.services_ui.selected.take().is_some() {
+                    cx.notify();
+                }
+                return;
+            }
+
+            if (k.modifiers.control && k.key == "f")
+                || (!self.search
+                    && !k.modifiers.control
+                    && !k.modifiers.alt
+                    && !k.modifiers.platform
+                    && k.key == "/")
+            {
+                self.search = true;
+                self.services_ui.context_menu = None;
+                self.services_ui.filter_menu_open = false;
+                cx.notify();
+                return;
+            }
+
+            if self.search {
+                if k.modifiers.control {
+                    match k.key.as_str() {
+                        "v" => {
+                            if let Some(text) =
+                                cx.read_from_clipboard().and_then(|item| item.text())
+                            {
+                                let line = text.lines().next().unwrap_or_default();
+                                services_page::push_sanitized(
+                                    &mut self.services_ui.query,
+                                    line,
+                                    None,
+                                );
+                            }
+                        }
+                        "u" => self.services_ui.query.clear(),
+                        _ => return,
+                    }
+                } else {
+                    match k.key.as_str() {
+                        "enter" => self.search = false,
+                        "backspace" => {
+                            self.services_ui.query.pop();
+                        }
+                        "space" => self.services_ui.query.push(' '),
+                        _ => {
+                            if !k.modifiers.alt
+                                && !k.modifiers.platform
+                                && let Some(text) = &k.key_char
+                                && services_page::push_sanitized(
+                                    &mut self.services_ui.query,
+                                    text,
+                                    None,
+                                )
+                            {
+                            } else {
+                                return;
+                            }
+                        }
+                    }
+                }
+                self.services_ui
+                    .scroll
+                    .scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+                return;
+            }
+
+            if self.services_ui.context_menu.is_some() || self.services_ui.filter_menu_open {
+                return;
+            }
+
+            if k.modifiers.control && k.key.eq_ignore_ascii_case("c") {
+                if let Some(item) = self.selected_visible_service().cloned() {
+                    if k.modifiers.shift {
+                        self.copy_service_details(&item, cx);
+                    } else {
+                        self.copy_service_display_name(&item, cx);
+                    }
+                }
+                return;
+            }
+
+            match k.key.as_str() {
+                "up" => self.move_service_selection(-1, None, cx),
+                "down" => self.move_service_selection(1, None, cx),
+                "home" => self.move_service_selection(0, Some(false), cx),
+                "end" => self.move_service_selection(0, Some(true), cx),
+                "pageup" => self.move_service_selection(-10, None, cx),
+                "pagedown" => self.move_service_selection(10, None, cx),
+                "enter" => {
+                    if let Some(pid) = self.selected_visible_service().map(|s| s.pid)
+                        && pid > 0
+                    {
+                        self.reveal_process(pid, cx);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
         if k.modifiers.control && k.key == "f" {
-            self.performance = false;
+            self.page = Page::Processes;
             self.search = true;
-        } else if self.performance || !self.search {
+        } else if self.page == Page::Performance || !self.search {
             return;
         } else if k.modifiers.control {
             match k.key.as_str() {
                 "v" => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.view
-                            .query
-                            .push_str(text.lines().next().unwrap_or_default());
+                        let line = text.lines().next().unwrap_or_default();
+                        services_page::push_sanitized(&mut self.view.query, line, None);
                     }
                 }
                 "u" => self.view.query.clear(),
@@ -738,8 +1323,9 @@ impl Monitor {
                 }
                 "space" => self.view.query.push(' '),
                 _ => {
-                    if let Some(text) = &k.key_char {
-                        self.view.query.push_str(text);
+                    if let Some(text) = &k.key_char
+                        && services_page::push_sanitized(&mut self.view.query, text, None)
+                    {
                     } else {
                         return;
                     }
