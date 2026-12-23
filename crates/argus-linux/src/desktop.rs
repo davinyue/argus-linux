@@ -33,6 +33,7 @@ enum Page {
     Services,
     Startup,
     Connections,
+    History,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -63,11 +64,15 @@ struct Monitor {
     focus: FocusHandle,
     search: bool,
     search_caret: SearchCaret,
+    text_input: text_input::TextState,
+    input_layout: std::rc::Rc<std::cell::RefCell<text_input::InputLayout>>,
     scroll: UniformListScrollHandle,
     icons: Arc<icons::Icons>,
     empty: String,
     sample: Arc<Sample>,
     history: Vec<[Option<f64>; 6]>,
+    history_store: crate::history::History,
+    history_ui: history_page::HistoryUi,
     disks: std::collections::BTreeMap<String, (String, Vec<crate::disk::Point>)>,
     nics: std::collections::BTreeMap<String, (u32, Vec<crate::network::Point>)>,
     network_hover: Option<usize>,
@@ -261,14 +266,21 @@ impl Monitor {
                 let old = previous.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move { Sample::read(&old) })
+                    .spawn(async move {
+                        Sample::read(&old).map(|sample| {
+                            let record =
+                                crate::history::Record::from_sample(&sample, crate::history::now());
+                            (sample, record)
+                        })
+                    })
                     .await;
-                if let Ok(current) = result {
+                if let Ok((current, record)) = result {
                     previous = Arc::new(current);
                     if view
                         .update(cx, |this, cx| {
                             if !this.paused {
                                 this.sample = previous.clone();
+                                this.history_store.record(record);
                                 let s = &this.sample;
                                 let mem_pct = (s.capacity > 0)
                                     .then(|| s.memory_kib as f64 * 100. / s.capacity as f64);
@@ -585,6 +597,8 @@ impl Monitor {
             focus: cx.focus_handle(),
             search: false,
             search_caret: SearchCaret::default(),
+            text_input: Default::default(),
+            input_layout: Default::default(),
             scroll: UniformListScrollHandle::new(),
             icons: Arc::default(),
             empty,
@@ -592,6 +606,8 @@ impl Monitor {
             page: Page::Processes,
             is_root: crate::services::is_root(),
             history: Vec::new(),
+            history_store: crate::history::History::new(),
+            history_ui: Default::default(),
             disks: Default::default(),
             nics: Default::default(),
             network_hover: None,
@@ -727,12 +743,14 @@ mod cpu_page;
 mod disk_health;
 mod disk_page;
 mod gpu_page;
+mod history_page;
 mod memory_page;
 mod network_page;
 mod performance;
 mod services_page;
 mod startup_page;
 mod surface;
+mod text_input;
 const COLORS: [u32; 5] = [0x008ec6, 0x7251ff, 0xd58100, 0x0ba651, 0xe82f72];
 const MUTED: u32 = 0x5c6178;
 const PANEL: u32 = 0xf7fafc;
@@ -824,6 +842,10 @@ fn order(rows: &[Row], sort: usize, descending: bool) -> Vec<usize> {
             5..=7 => a.io[sort - 5]
                 .partial_cmp(&b.io[sort - 5])
                 .unwrap_or(std::cmp::Ordering::Equal),
+            8 => a
+                .gpu
+                .partial_cmp(&b.gpu)
+                .unwrap_or(std::cmp::Ordering::Equal),
             10 => a.fds.cmp(&b.fds),
             3 => a
                 .cpu
@@ -904,6 +926,7 @@ impl Monitor {
             for (key, value, color) in [
                 ("CPU".to_string(), percent(r.cpu), COLORS[0]),
                 (mem, memory(r), COLORS[1]),
+                ("GPU".to_string(), percent(r.gpu), COLORS[4]),
                 (threads, number(r.threads), INK),
                 (self.parent.clone(), number(r.parent), INK),
             ] {
@@ -916,7 +939,7 @@ impl Monitor {
                         .child(div().text_color(rgb(MUTED)).child(key))
                         .child(div().text_color(rgb(color)).child(value)),
                 );
-                if color != INK {
+                if color == COLORS[0] || color == COLORS[1] {
                     let index = usize::from(color == COLORS[1]);
                     let samples: Vec<_> = self.trace.iter().map(|v| v[index]).collect();
                     let limit = samples.iter().flatten().copied().fold(1., f64::max) * 1.1;
@@ -1139,6 +1162,9 @@ impl Monitor {
 
 impl Monitor {
     pub(super) fn focus_search(&mut self, cx: &mut Context<Self>) {
+        if !self.search {
+            self.text_input = Default::default();
+        }
         self.search = true;
         let generation = self.search_caret.focus();
         self.spawn_search_caret_blink(generation, cx);
@@ -1179,6 +1205,7 @@ impl Monitor {
 
     fn switch_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        self.history_ui.close_menu();
         self.held = false;
         self.scrollbar_held.set(false);
         self.revealed_disk = None;
@@ -1811,8 +1838,17 @@ impl Monitor {
         cx.notify();
     }
 
-    fn keys(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        if self.native_text_keys(k, cx) {
+            if matches!(k.key.as_str(), "left" | "right" | "home" | "end") {
+                window.invalidate_character_coordinates();
+            }
+            return;
+        }
+        if self.page == Page::History && self.history_keys(k, cx) {
+            return;
+        }
         if let Some(modal) = &mut self.connections_ui.note_modal {
             match k.key.as_str() {
                 "escape" => {
@@ -2022,6 +2058,10 @@ impl Monitor {
                 }
                 "5" => {
                     self.switch_page(Page::Connections, cx);
+                    return;
+                }
+                "6" => {
+                    self.switch_page(Page::History, cx);
                     return;
                 }
                 _ => {}
@@ -2455,6 +2495,7 @@ mod tests {
             pid,
             start: 1,
             cpu,
+            gpu: None,
             name: pid.to_string(),
             parent: None,
             threads: None,
@@ -2463,7 +2504,11 @@ mod tests {
         let rows = [row(9, None), row(3, Some(1.)), row(7, Some(5.))];
         assert_eq!(order(&rows, 3, true), [2, 1, 0]);
         assert_eq!(order(&rows, 4, true), [1, 2, 0]);
-        assert_eq!(order(&rows, 1, false), [1, 2, 0]);
+        let mut gpu_rows = rows;
+        gpu_rows[0].gpu = Some(40.);
+        gpu_rows[2].gpu = Some(10.);
+        assert_eq!(order(&gpu_rows, 8, true), [0, 2, 1]);
+        assert_eq!(order(&gpu_rows, 1, false), [1, 2, 0]);
     }
 
     #[test]

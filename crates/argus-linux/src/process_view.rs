@@ -137,6 +137,7 @@ mod tests {
             start: 1,
             name: format!("App{pid}"),
             cpu: None,
+            gpu: None,
             rss_kib: None,
             threads: None,
         }

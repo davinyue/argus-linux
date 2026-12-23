@@ -9,6 +9,7 @@
 ### 本地数据读取与权限控制
 
 - **普通用户只读监控**：默认仅读取 `/proc`、`/sys`、`hwmon`、`udev`、`UDisks2`（通过 `busctl` 只读查询缓存的 SMART 信息）等系统公开接口，不写入硬件寄存器或内存 EEPROM。
+- **本地历史记录**：程序将系统指标、进程名称、PID、启动标识和可读取的资源使用数据写入当前用户的 `XDG_STATE_HOME/argus-linux/history`（默认 `~/.local/state/argus-linux/history`）。记录保留约 24 小时并定期清理，关闭程序后仍可读取。历史数据不会上传。
 - **可选的提权操作（由用户主动触发）**：
   - 通过 `pkexec` 弹出系统授权框执行高权限管理动作，包括安装只读 DKMS 内存采集模块（`crates/argus-linux/src/memory_setup.rs`）、控制 `systemd` 服务与启动项，以及终止其他用户进程或关闭网络连接。若未确认授权，相关只读监控功能仍可正常使用。
   - 若需读取受限的 Intel RAPL 功耗计数器或已加载的 `ryzen_smu` / SPD 内存时序接口，用户可在普通终端预先缓存 `sudo` 凭证并显式设置环境变量 `ARGUS_RAPL_SUDO=1` 或 `ARGUS_MEMORY_SUDO=1` 后以普通用户启动界面；程序仅以非交互式 `sudo -n` 执行固定只读查询，不会以 root 运行图形界面。
@@ -28,6 +29,7 @@
 ### Local data collection and privilege controls
 
 - **Standard-user read-only monitoring**: By default, `argus-linux` reads only local system interfaces such as `/proc`, `/sys`, `hwmon`, `udev`, and `UDisks2` (read-only queries of cached SMART data via `busctl`), without writing to hardware registers or memory EEPROMs.
+- **Local history**: System metrics, process names, PIDs, start identifiers and available resource usage are saved under the current user’s `XDG_STATE_HOME/argus-linux/history` (default `~/.local/state/argus-linux/history`). Records are retained for approximately 24 hours and periodically removed. History remains available after restart and is never uploaded.
 - **Optional user-authorized privilege escalation**:
   - System authorization via `pkexec` is requested only when the user explicitly initiates privileged actions, such as installing the read-only DKMS memory module (`crates/argus-linux/src/memory_setup.rs`), managing systemd services/startup units, or terminating processes / closing network connections owned by other users. Dismissing authorization leaves standard monitoring unaffected.
   - When Intel RAPL energy counters or `ryzen_smu` / SPD interfaces are restricted to root, users may cache `sudo` credentials in a terminal (`sudo -v`) and explicitly launch the GUI as a standard user with `ARGUS_RAPL_SUDO=1` or `ARGUS_MEMORY_SUDO=1`. Only fixed non-interactive `sudo -n` read queries are executed; the GUI itself never needs to run as root.

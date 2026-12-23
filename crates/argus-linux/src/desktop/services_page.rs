@@ -1391,8 +1391,10 @@ impl Monitor {
                     &self.common["marks"][if has_note { "editNote" } else { "addNote" }],
                 )))
                 .on_hover(close_copy_hover(cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, w, cx| {
                     this.services_ui.context_menu = None;
+                    this.focus.focus(w, cx);
+                    this.text_input = Default::default();
                     this.services_ui.note_modal = Some(NoteModal {
                         key: note_key.clone(),
                         display_name: note_disp.clone(),
@@ -1743,6 +1745,14 @@ impl Monitor {
                     )
                     .child(
                         horizontal()
+                            .relative()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _, w, cx| {
+                                    this.focus.focus(w, cx);
+                                    cx.notify();
+                                }),
+                            )
                             .min_h(px(64.))
                             .items_start()
                             .py_2()
@@ -1752,32 +1762,38 @@ impl Monitor {
                             .border_color(rgb(BLUE))
                             .bg(rgb(0xffffff))
                             .text_size(px(13.))
-                            .when(modal.draft.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .w(px(1.5))
-                                        .h(px(16.))
-                                        .mt(px(1.))
-                                        .mr(px(2.))
-                                        .bg(rgb(BLUE)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_color(rgb(0x858aa2))
-                                        .child(placeholder),
-                                )
-                            })
-                            .when(!modal.draft.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_color(rgb(INK))
-                                        .child(format!("{}|", modal.draft)),
-                                )
-                            }),
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .items_start()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.text_input_surface(
+                                        cx,
+                                        super::text_input::Target::ServiceNote,
+                                    ))
+                                    .when(modal.draft.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .w(px(1.5))
+                                                .h(px(16.))
+                                                .mt(px(1.))
+                                                .mr(px(2.))
+                                                .bg(rgb(BLUE)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_color(rgb(0x858aa2))
+                                                .child(placeholder),
+                                        )
+                                    })
+                                    .when(!modal.draft.is_empty(), |d| {
+                                        d.child(self.input_text(&modal.draft, true))
+                                    }),
+                            ),
                     )
                     .child(
                         div()

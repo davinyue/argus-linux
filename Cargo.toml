@@ -6,6 +6,7 @@ exclude = ["vendor/gpui"]
 
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }
+gpui_platform_linux = { path = "vendor/gpui-platform-linux" }
 
 [workspace.package]
 edition = "2024"

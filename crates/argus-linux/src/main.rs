@@ -15,6 +15,8 @@ mod gpu;
 #[cfg(target_os = "linux")]
 mod hardware;
 #[cfg(target_os = "linux")]
+mod history;
+#[cfg(target_os = "linux")]
 mod icons;
 #[cfg(target_os = "linux")]
 mod memory;

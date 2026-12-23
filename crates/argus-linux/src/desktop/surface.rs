@@ -281,20 +281,20 @@ impl Monitor {
                 .child(img(self.logo.clone()).size(px(22.)))
                 .child("Argus"),
         );
-        if self.page != Page::Performance {
+        if self.page != Page::Performance && self.page != Page::History {
             let query = match self.page {
                 Page::Processes => &self.view.query,
                 Page::Services => &self.services_ui.query,
                 Page::Startup => &self.startup_ui.query,
                 Page::Connections => &self.connections_ui.query,
-                Page::Performance => unreachable!(),
+                Page::Performance | Page::History => unreachable!(),
             };
             let placeholder = match self.page {
                 Page::Processes => label(&self.shell["search"]["processes"]),
                 Page::Services => label(&self.services_l10n["search"]),
                 Page::Startup => label(&self.startup_l10n["search"]),
                 Page::Connections => label(&self.connections_l10n["search"]),
-                Page::Performance => unreachable!(),
+                Page::Performance | Page::History => unreachable!(),
             };
             let is_empty = query.is_empty();
             let focused = self.search;
@@ -311,6 +311,7 @@ impl Monitor {
             title = title.child(
                 horizontal()
                     .id("search")
+                    .relative()
                     .w(px((width * 0.30).clamp(240., 480.)))
                     .h(px(32.))
                     .px_2()
@@ -333,6 +334,7 @@ impl Monitor {
                     ))
                     .child(
                         horizontal()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
@@ -358,14 +360,7 @@ impl Monitor {
                                 )
                             })
                             .when(!is_empty && focused, |d| {
-                                d.child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(rgb(INK))
-                                        .child(query_owned.clone()),
-                                )
-                                .child(caret().ml(px(1.)))
+                                d.child(self.input_text(&query_owned, caret_lit))
                             })
                             .when(!is_empty && !focused, |d| {
                                 d.child(
@@ -376,6 +371,17 @@ impl Monitor {
                                         .text_color(rgb(INK))
                                         .child(query_owned),
                                 )
+                            })
+                            .when(focused, |d| {
+                                use super::text_input::Target;
+                                let target = match self.page {
+                                    Page::Processes => Target::Processes,
+                                    Page::Services => Target::Services,
+                                    Page::Startup => Target::Startup,
+                                    Page::Connections => Target::Connections,
+                                    Page::Performance | Page::History => unreachable!(),
+                                };
+                                d.child(self.text_input_surface(cx, target))
                             }),
                     )
                     .when(is_empty && !focused, |d| {
@@ -429,7 +435,7 @@ impl Monitor {
                                                     .scroll
                                                     .scroll_to_item(0, ScrollStrategy::Top);
                                             }
-                                            Page::Performance => {}
+                                            Page::Performance | Page::History => {}
                                         }
                                         if this.search {
                                             this.reset_search_caret(cx);
@@ -493,6 +499,7 @@ impl Monitor {
             Page::Services => 2,
             Page::Startup => 3,
             Page::Connections => 4,
+            Page::History => 5,
         };
         for (i, key) in [
             "processes",
@@ -518,7 +525,7 @@ impl Monitor {
                     .pt_1()
                     .text_color(rgb(if active {
                         INK
-                    } else if i < 5 {
+                    } else if i < 6 {
                         MUTED
                     } else {
                         0x858998
@@ -531,13 +538,14 @@ impl Monitor {
                             .rounded_full()
                             .when(active, |d| d.bg(rgb(BLUE))),
                     )
-                    .when(i < 5, |d| {
+                    .when(i < 6, |d| {
                         let target = match i {
                             0 => Page::Processes,
                             1 => Page::Performance,
                             2 => Page::Services,
                             3 => Page::Startup,
-                            _ => Page::Connections,
+                            4 => Page::Connections,
+                            _ => Page::History,
                         };
                         d.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -878,6 +886,9 @@ impl Monitor {
 }
 impl Render for Monitor {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.text_target().is_none() {
+            self.input_layout.borrow_mut().clear_surface();
+        }
         self.remember_window_size(w);
         let viewport = w.viewport_size();
         let wide = self.panel && viewport.width >= px(880.);
@@ -908,12 +919,26 @@ impl Render for Monitor {
             Page::Services => root.child(self.services_page(cx, width)),
             Page::Startup => root.child(self.startup_page(cx, width)),
             Page::Connections => root.child(self.connections_page(cx, width)),
+            Page::History => root.child(self.history_page(cx, width)),
         };
         let mut root = root
             .child(self.footer(cx))
             .relative()
-            .when(self.gpu_ui.dragging.is_some(), |d| d.cursor_row_resize())
+            .when(
+                self.gpu_ui.dragging.is_some() || self.history_ui.split_dragging(),
+                |d| d.cursor_row_resize(),
+            )
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if this.history_ui.split_dragging() {
+                    if this.page == Page::History && event.pressed_button == Some(MouseButton::Left)
+                    {
+                        this.history_ui.split_drag_to(event.position.y);
+                    } else {
+                        this.history_ui.end_split_drag();
+                    }
+                    cx.notify();
+                    return;
+                }
                 if this.gpu_ui.dragging.is_none() {
                     return;
                 }
@@ -932,6 +957,10 @@ impl Render for Monitor {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    if this.history_ui.split_dragging() {
+                        this.history_ui.end_split_drag();
+                        cx.notify();
+                    }
                     if this.gpu_ui.dragging.is_some() {
                         this.gpu_ui.end_drag();
                         cx.notify();
@@ -941,6 +970,10 @@ impl Render for Monitor {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    if this.history_ui.split_dragging() {
+                        this.history_ui.end_split_drag();
+                        cx.notify();
+                    }
                     if this.gpu_ui.dragging.is_some() {
                         this.gpu_ui.end_drag();
                         cx.notify();

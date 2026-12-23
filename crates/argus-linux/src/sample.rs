@@ -32,6 +32,7 @@ pub struct Row {
     pub pid: u32,
     pub name: String,
     pub cpu: Option<f64>,
+    pub gpu: Option<f64>,
     pub rss_kib: Option<u64>,
 }
 
@@ -177,6 +178,15 @@ impl Sample {
             };
             next.add(pid, &dir.path(), previous, elapsed);
         }
+        let gpu = crate::gpu::process_utils(&previous.hw.gpu_state, &next.hw.gpu_state, seconds);
+        for row in &mut next.rows {
+            let key = (row.pid, row.start);
+            if previous.ticks.contains_key(&key)
+                && let Some(value) = gpu.get(&row.pid)
+            {
+                row.gpu = Some(*value);
+            }
+        }
         Ok(next)
     }
 
@@ -232,6 +242,7 @@ impl Sample {
             pid,
             name,
             cpu,
+            gpu: None,
             rss_kib: field(&status, "VmRSS:"),
         });
     }

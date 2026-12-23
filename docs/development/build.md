@@ -105,3 +105,11 @@ node packaging/linux/build-deb.mjs --tarball --checksums
 - 在原生 `ubuntu-24.04`（`x86_64` / `amd64`）与 `ubuntu-24.04-arm`（`arm64`）运行器上执行 `cargo fmt -p argus-linux -- --check`、`cargo test --locked -p argus-linux`、`cargo build --release --locked -p argus-linux` 与 `node packaging/linux/build-deb.mjs --tarball --checksums`。
 - 可通过推送 `linux-v*` 标签、`workflow_dispatch` 手动触发或 `workflow_call` 复用触发。
 - 当由 `linux-v*` 标签触发或启用 `publish_release` 时，工作流会合并多架构校验文件 `SHA256SUMS.txt` 并创建或更新对应的 GitHub Release（默认标签为 `linux-v<Cargo.toml version>`）。
+
+### 历史与进程观察
+
+在**历史**页选择系统读数，单击读数可更换主轴，使用加号添加右轴或轨道。读数菜单支持分类和搜索。时间范围可选 5 分钟、15 分钟、1 小时、6 小时或 24 小时。拖动缩略时间轴定位历史窗口，单击曲线固定读数，右键或按 Esc 返回最新位置。
+
+拖动图表与进程表之间的分隔条可调整两者高度，双击恢复默认比例。下方进程表支持搜索、排序、列选择和区间平均值。选中进程后单击**观察进程**，或双击进程行查看其曲线。进程以 PID 和启动标识区分。GPU 进程读数依赖驱动提供的 DRM fdinfo，无法归属的共享客户端不会计入。
+
+程序将历史保存至当前用户的 `$XDG_STATE_HOME/argus-linux/history`，未设置时使用 `~/.local/state/argus-linux/history`。通常每 5 秒写入一次，运行期间最近 10 分钟保留每次采样。较早系统读数按 30 秒、进程快照按分钟保留，历史约 24 小时。暂停刷新会暂停记录。历史数据包含进程名称等本机信息，可在退出程序后手动删除该目录。

@@ -367,11 +367,19 @@ pub(super) fn scroll_indicator_with_id(
 
 pub(super) fn visible(space: f32) -> Vec<usize> {
     if space < 640. {
-        return vec![0, 1, 3];
+        return if space >= 540. {
+            vec![0, 1, 3, 4, 8]
+        } else if space >= 420. {
+            vec![0, 1, 3, 8]
+        } else if space >= 340. {
+            vec![0, 3, 8]
+        } else {
+            vec![0, 1, 3]
+        };
     }
     let mut left = space - 136.;
     let mut show = [false; 11];
-    for i in [4, 2, 5, 6, 7, 10, 8, 9] {
+    for i in [4, 8, 2, 5, 6, 7, 10, 9] {
         if left - WIDTH[i] >= 360. {
             show[i] = true;
             left -= WIDTH[i];
@@ -432,6 +440,13 @@ pub(super) fn reading(r: &Row, i: usize) -> gpui::Div {
             .rss_kib
             .map_or_else(|| "—".into(), |n| format!("{:.1} MB", n as f64 * 0.001024)),
         5..=7 => speed(r.io[i - 5]),
+        8 => {
+            if r.gpu == Some(0.) {
+                "0%".into()
+            } else {
+                percent(r.gpu)
+            }
+        }
         10 => r.fds.map_or_else(|| "—".into(), count),
         _ => "—".into(),
     };
@@ -440,6 +455,7 @@ pub(super) fn reading(r: &Row, i: usize) -> gpui::Div {
         3 => r.cpu.unwrap_or_default() / 100.,
         4 => r.rss_kib.unwrap_or_default() as f64 / 8_388_608.,
         5..=7 => r.io[i - 5].unwrap_or_default() / 100_000_000.,
+        8 => r.gpu.unwrap_or_default() / 100.,
         _ => 0.,
     };
     cell(i)
@@ -501,7 +517,7 @@ impl Monitor {
                     .flex_col()
                     .text_color(rgb(MUTED))
                     .text_size(px(12.))
-                    .when(!matches!(i, 8 | 9), |d| {
+                    .when(i != 9, |d| {
                         d.cursor_pointer()
                             .hover(|d| d.bg(rgb(0xebf1f6)))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -552,11 +568,11 @@ mod tests {
     #[test]
     fn widths_and_order() {
         assert_eq!(visible(2160.), ORDER);
-        assert_eq!(visible(612.), [0, 1, 3]);
+        assert_eq!(visible(612.), [0, 1, 3, 4, 8]);
         for width in [500., 620., 760., 920., 1110., 1350.] {
             let ids = visible(width);
             let used: f32 = ids.iter().skip(1).map(|&i| WIDTH[i]).sum();
-            assert!(width - used >= 300.);
+            assert!(width - used >= if width < 640. { 250. } else { 300. });
         }
         assert_eq!(count(176316), "176,316");
     }

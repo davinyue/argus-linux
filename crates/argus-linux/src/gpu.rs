@@ -126,6 +126,7 @@ pub struct ClientCounters {
 #[derive(Default, Clone, Debug)]
 pub struct State {
     pub clients: BTreeMap<(String, String), ClientCounters>,
+    owners: BTreeMap<(String, String), Option<u32>>,
 }
 
 pub fn watts(value: f64) -> String {
@@ -1794,10 +1795,14 @@ fn parse_fdinfo(text: &str) -> Option<(String, String, ClientCounters)> {
     Some((pdev?, client_id?, counters))
 }
 
-fn collect_fdinfo_clients() -> BTreeMap<(String, String), ClientCounters> {
+fn collect_fdinfo_clients() -> (
+    BTreeMap<(String, String), ClientCounters>,
+    BTreeMap<(String, String), Option<u32>>,
+) {
     let mut clients = BTreeMap::new();
+    let mut owners = BTreeMap::new();
     let Ok(proc_entries) = fs::read_dir("/proc") else {
-        return clients;
+        return (clients, owners);
     };
     for proc_entry in proc_entries.flatten() {
         let pid_name = proc_entry.file_name();
@@ -1805,6 +1810,9 @@ fn collect_fdinfo_clients() -> BTreeMap<(String, String), ClientCounters> {
         if pid_str.is_empty() || !pid_str.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
+        let Some(pid) = pid_str.parse::<u32>().ok() else {
+            continue;
+        };
         let fd_dir = proc_entry.path().join("fd");
         let Ok(fds) = fs::read_dir(&fd_dir) else {
             continue;
@@ -1821,11 +1829,20 @@ fn collect_fdinfo_clients() -> BTreeMap<(String, String), ClientCounters> {
                 continue;
             };
             if let Some((pdev, client_id, counters)) = parse_fdinfo(&text) {
-                clients.entry((pdev, client_id)).or_insert(counters);
+                let key = (pdev, client_id);
+                owners
+                    .entry(key.clone())
+                    .and_modify(|owner| {
+                        if *owner != Some(pid) {
+                            *owner = None;
+                        }
+                    })
+                    .or_insert(Some(pid));
+                clients.entry(key).or_insert(counters);
             }
         }
     }
-    clients
+    (clients, owners)
 }
 
 fn compute_fdinfo_engine_utils(
@@ -1881,6 +1898,32 @@ fn compute_fdinfo_engine_utils(
         }
     }
     per_gpu
+}
+
+/// Attribute only unshared DRM clients that existed in both samples.
+pub fn process_utils(old: &State, new: &State, seconds: f64) -> BTreeMap<u32, f64> {
+    let mut by_pid: BTreeMap<u32, BTreeMap<(String, String), ClientCounters>> = BTreeMap::new();
+    for (key, counters) in &new.clients {
+        if let Some(Some(pid)) = new.owners.get(key)
+            && old.owners.get(key) == Some(&Some(*pid))
+        {
+            by_pid
+                .entry(*pid)
+                .or_default()
+                .insert(key.clone(), counters.clone());
+        }
+    }
+    by_pid
+        .into_iter()
+        .filter_map(|(pid, clients)| {
+            let engines = compute_fdinfo_engine_utils(&old.clients, &clients, seconds);
+            engines
+                .values()
+                .flat_map(|m| m.values().copied())
+                .reduce(f64::max)
+                .map(|v| (pid, v))
+        })
+        .collect()
 }
 
 fn engine_order_key(name: &str) -> (u8, &str) {
@@ -2013,12 +2056,12 @@ pub fn collect(old: &[Gpu], old_state: &State, seconds: f64) -> (Vec<Gpu>, State
         HashMap::new()
     };
 
-    let (new_clients, fdinfo_utils) = if any_awake_non_nvidia {
-        let clients = collect_fdinfo_clients();
+    let (new_clients, owners, fdinfo_utils) = if any_awake_non_nvidia {
+        let (clients, owners) = collect_fdinfo_clients();
         let utils = compute_fdinfo_engine_utils(&old_state.clients, &clients, seconds);
-        (clients, utils)
+        (clients, owners, utils)
     } else {
-        (BTreeMap::new(), HashMap::new())
+        (BTreeMap::new(), BTreeMap::new(), HashMap::new())
     };
 
     let mut gpus = Vec::with_capacity(cards.len());
@@ -2136,6 +2179,7 @@ pub fn collect(old: &[Gpu], old_state: &State, seconds: f64) -> (Vec<Gpu>, State
         gpus,
         State {
             clients: new_clients,
+            owners,
         },
     )
 }
@@ -2477,6 +2521,36 @@ drm-total-cycles-bcs:\t4000
         let xe = &utils["0000:00:02.0"];
         assert!((xe["3D"] - 25.0).abs() < 1e-6);
         assert!((xe["Copy"] - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn process_utilization_excludes_shared_and_new_clients() {
+        let key = ("0000:01:00.0".to_owned(), "1".to_owned());
+        let shared = ("0000:01:00.0".to_owned(), "2".to_owned());
+        let new = ("0000:01:00.0".to_owned(), "3".to_owned());
+        let counter = |ns| ClientCounters {
+            engine_ns: BTreeMap::from([("3D".into(), ns)]),
+            ..Default::default()
+        };
+        let old = State {
+            clients: BTreeMap::from([
+                (key.clone(), counter(100_000_000)),
+                (shared.clone(), counter(0)),
+            ]),
+            owners: BTreeMap::from([(key.clone(), Some(12)), (shared.clone(), None)]),
+        };
+        let current = State {
+            clients: BTreeMap::from([
+                (key.clone(), counter(350_000_000)),
+                (shared.clone(), counter(500_000_000)),
+                (new.clone(), counter(500_000_000)),
+            ]),
+            owners: BTreeMap::from([(key, Some(12)), (shared, None), (new, Some(13))]),
+        };
+        assert_eq!(
+            process_utils(&old, &current, 1.),
+            BTreeMap::from([(12, 25.)])
+        );
     }
 
     #[test]
