@@ -15,7 +15,6 @@ const REPO_ROOT = path.resolve(__dirname, "../..");
 const PKG_NAME = "argus-linux";
 const APP_ID = "dev.argus.taskmanager";
 const ICON_SIZES = [16, 24, 32, 48, 64, 256];
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function parseArgs(argv) {
   const opts = {
@@ -88,38 +87,14 @@ function readCrateVersion() {
   return match[1];
 }
 
-function extractIcoPngs(icoPath, wantedSizes) {
-  const data = fs.readFileSync(icoPath);
-  if (data.length < 6) {
-    throw new Error(`Invalid ICO file (too short): ${icoPath}`);
-  }
-  const type = data.readUInt16LE(2);
-  const count = data.readUInt16LE(4);
-  if (type !== 1) {
-    throw new Error(`Unexpected ICO type ${type} in ${icoPath}`);
-  }
+function loadPngIcons(iconsDir, wantedSizes) {
   const found = new Map();
-  const wanted = new Set(wantedSizes);
-  for (let i = 0; i < count; i += 1) {
-    const entryOffset = 6 + i * 16;
-    const rawW = data.readUInt8(entryOffset);
-    const rawH = data.readUInt8(entryOffset + 1);
-    const size = data.readUInt32LE(entryOffset + 8);
-    const offset = data.readUInt32LE(entryOffset + 12);
-    const width = rawW === 0 ? 256 : rawW;
-    const height = rawH === 0 ? 256 : rawH;
-    if (width === height && wanted.has(width)) {
-      const frame = data.subarray(offset, offset + size);
-      if (!frame.subarray(0, 8).equals(PNG_MAGIC)) {
-        throw new Error(`ICO frame ${width}x${height} is not PNG-encoded`);
-      }
-      found.set(width, frame);
-    }
-  }
   for (const size of wantedSizes) {
-    if (!found.has(size)) {
-      throw new Error(`Missing ${size}x${size} PNG frame in ${icoPath}`);
+    const iconPath = path.join(iconsDir, `${size}x${size}.png`);
+    if (!fs.existsSync(iconPath)) {
+      throw new Error(`Missing ${size}x${size} PNG icon: ${iconPath}`);
     }
+    found.set(size, iconPath);
   }
   return found;
 }
@@ -236,8 +211,8 @@ function main() {
   }
   const version = opts.version || readCrateVersion();
   const { debArch, tarArch } = normalizeArch(opts.arch);
-  const icoPath = path.join(REPO_ROOT, "resources/icons/icon.ico");
-  const svgPath = path.join(REPO_ROOT, "resources/icons/logo-48.svg");
+  const iconsDir = path.join(REPO_ROOT, "resources/icons");
+  const svgPath = path.join(iconsDir, "logo-48.svg");
   const licensePath = path.join(REPO_ROOT, "LICENSE");
 
   fs.mkdirSync(opts.outDir, { recursive: true });
@@ -263,16 +238,16 @@ function main() {
     fs.symlinkSync("argus-linux", path.join(usrBin, "argus"));
 
     // 2. Multi-resolution PNG icons, pixmaps fallback, and scalable SVG
-    const icons = extractIcoPngs(icoPath, ICON_SIZES);
+    const icons = loadPngIcons(iconsDir, ICON_SIZES);
     for (const size of ICON_SIZES) {
       const iconDir = path.join(iconsRoot, `${size}x${size}`, "apps");
       fs.mkdirSync(iconDir, { recursive: true, mode: 0o755 });
       const iconFile = path.join(iconDir, `${APP_ID}.png`);
-      fs.writeFileSync(iconFile, icons.get(size));
+      fs.copyFileSync(icons.get(size), iconFile);
       fs.chmodSync(iconFile, 0o644);
     }
     const pixmapFile = path.join(usrPixmaps, `${APP_ID}.png`);
-    fs.writeFileSync(pixmapFile, icons.get(64));
+    fs.copyFileSync(icons.get(64), pixmapFile);
     fs.chmodSync(pixmapFile, 0o644);
 
     const svgDir = path.join(iconsRoot, "scalable/apps");
@@ -303,8 +278,8 @@ function main() {
         "Priority: optional",
         `Architecture: ${debArch}`,
         `Installed-Size: ${installedSize}`,
-        "Maintainer: Argus Linux Maintainers <argus@argustask.com>",
-        "Homepage: https://argustask.com",
+        "Maintainer: Argus Linux Maintainers <noreply@github.com>",
+        "Homepage: https://github.com/davinyue/argus-linux",
         `Depends: ${depends}`,
         "Recommends: iproute2, pkexec | policykit-1, libwayland-client0, systemd",
         "Description: Modern native Linux system and process monitor",

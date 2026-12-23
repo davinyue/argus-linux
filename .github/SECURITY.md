@@ -2,36 +2,34 @@
 
 ## 支持的版本
 
-安全修复只发布在最新的稳定版本中。测试版通道的预发布版本会同步收到修复，旧版本不再单独更新。
+安全修复将发布在 `argus-linux` 的最新稳定构建与主分支代码中，旧版本不再单独维护或向后移植补丁。
 
 ## 报告漏洞
 
-安全漏洞可通过以下任一渠道私下报告。
+请勿通过公开 Issue 披露安全漏洞。所有潜在漏洞请通过以下私密渠道提交：
 
-- [GitHub 私密漏洞报告](https://github.com/Ray-lea/Argus/security/advisories/new)
-- [security@argustask.com](mailto:security@argustask.com)
+- [GitHub 私密漏洞报告](https://github.com/davinyue/argus-linux/security/advisories/new)
 
-报告请尽量包含以下信息。
+提交报告时，请尽量附带以下信息以便复现与评估：
 
-- 受影响的 Argus 版本与 Windows 版本（`winver` 显示的版本号）；
-- 攻击者需要具备的条件，例如本机标准用户、另一个 Windows 账户、低完整性级别进程；
-- 复现步骤或概念验证代码；
-- 可能造成的影响。
+- 受影响的 `argus-linux` 版本、Linux 发行版与内核版本（`uname -r`）；
+- 触发条件与权限前提（例如同机普通用户、特定环境变量、polkit 策略状态、是否已安装 DKMS 模块等）；
+- 最小复现步骤或概念验证（PoC）说明；
+- 预期行为与实际造成的安全影响（权限提升、任意命令执行、文件篡改等）。
 
-收到报告后会尽快确认并评估。修复发布前请保持保密；修复发布后，会在安全公告中致谢报告者（如报告者希望署名）。
+收到报告后会尽快确认、评估并协调修复；在修复发布前请保持信息保密。
 
-## 重点关注的范围
+## 重点关注范围
 
-以下组件跨越权限边界，相关报告会优先处理：
+以下涉及 Linux 权限边界、外部命令执行或本机进程间通信的模块属于高优先级审计范围：
 
-- **特权服务**（`crates/argus-service`）：以 LocalSystem 身份运行，通过本机命名管道为一个已授权的 Windows 账户执行固定的管理操作。任何让未授权账户、低完整性级别进程或其他程序借此获得更高权限、执行任意代码或写入任意文件的问题都属于漏洞。
-- **系统任务管理器替换**（`crates/argus-service/src/taskmgr`）：通过映像劫持（IFEO）的 Debugger 值接管 `taskmgr.exe` 的启动入口，并在受保护目录中安装启动器与恢复程序。
-- **管理员维护助手**：特权服务与任务管理器替换在安装、更新、卸载时以管理员权限运行的助手程序。
-- **应用内更新**：安装包必须带有与内置公钥匹配的签名，并且签名中的版本号与更新清单一致。能够绕过这一校验的问题属于漏洞。
-- **安装与卸载程序**（`packaging/windows/installer-hooks.nsh`）。
+- **DKMS 内存采集模块安装器**（`crates/argus-linux/src/memory_setup.rs`）：通过 `/usr/bin/pkexec` 以 root 权限运行 `argus-linux --install-memory-support`，向 `/usr/src/argus-memory-1.0` 和 `/etc/modules-load.d/argus-memory.conf` 写入受限文件并调用 `apt-get` / `dkms` / `modprobe`。任何绕过符号链接检查、环境清理、硬件校验或借此实现任意文件写入/命令执行的问题均属于漏洞。
+- **按需 `sudo` 只读采集路径**：`cpu.rs`（`ARGUS_RAPL_SUDO=1`）与 `dram.rs`（`ARGUS_MEMORY_SUDO=1`）在用户显式开启环境变量后，通过非交互式 `sudo -n` 执行固定只读查询。任何参数注入或非预期提权执行问题均属于漏洞。
+- **特权控制操作**：`connections.rs`、`services.rs` 与 `startup.rs` 中通过 `/usr/bin/pkexec` 执行的结束进程、关闭连接与 `systemd` 单元控制动作（参数校验、脚本注入、TOCTOU 等边界问题）。
+- **单实例与桌面托盘 IPC**（`crates/argus-linux/src/tray.rs`）：用户运行时目录下的单实例锁文件、`argus-linux.sock` Unix 域套接字，以及会话总线上的 D-Bus 接口（`dev.argus.TaskManager`、`StatusNotifierItem`、`com.canonical.dbusmenu`）。任何导致非预期目录占用、符号链接劫持、拒绝服务或未授权控制的问题均在关注范围内。
 
 ## 不在范围内
 
-- 需要已经拥有管理员权限或物理访问权限才能实施的攻击。
-- 已授权账户通过特权服务执行设计范围内的管理操作（例如结束进程、控制服务）。授权的范围与边界见[特权服务](/docs/architecture/privileged-service.md)。
-- 第三方 GitHub 加速代理的可用性与隐私问题；代理无法篡改经签名校验的更新，相关说明见[加速代理与签名校验](/docs/guide/settings/updates.md#加速代理与签名校验)。
+- 需要攻击者已具备 root 权限或物理访问权限才能实施的攻击。
+- 已通过系统 polkit（`pkexec`）或本地 `sudo` 交互授权执行的预期范围内管理操作（如终止选定进程、启停选定系统服务）。
+- 仅在用户主动手动以 `sudo` 直接运行整个图形界面时暴露出的桌面环境风险（官方文档已明确禁止使用 `sudo` 启动整个图形程序）。

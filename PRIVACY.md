@@ -4,52 +4,38 @@
 
 ## 简体中文
 
-Argus 在本机处理进程、硬件、网络连接与资源占用数据，设置、历史记录（默认保留 30 天）和诊断日志保存在本机。Argus 不内置使用行为遥测、广告追踪或自动崩溃上报，也不会自动上传进程列表、命令行、账户名、文件内容或历史记录。
+`argus-linux` 是运行在本地 Linux 桌面环境中的系统监控与任务管理器。程序默认以普通用户权限运行，在本机只读处理进程、CPU、内存、磁盘、网络、GPU、系统服务与启动项信息。`argus-linux` 不内置任何使用行为遥测、广告追踪、自动更新检查或自动崩溃上报功能，也不会向外部服务器上传进程列表、命令行、账户名、网络连接或本机硬件信息。
 
-### 联网功能与控制
+### 本地数据读取与权限控制
 
-| 功能 | 何时联网、访问对象与发送内容 | 控制方式 |
-| --- | --- | --- |
-| 检查与下载更新 | 自动检查默认开启：启动约 1 分钟后检查，此后每天检查，失败时约 6 小时后重试。通过 GitHub Releases 及其文件分发域名获取更新清单和安装包；安装版发现新版本后自动下载。支持官方镜像的版本默认先连接 GitHub，再尝试由 Cloudflare 托管的 `update.argustask.com` 和 `dl.argustask.com`，随后依次尝试配置的代理和内置代理 `gh-proxy.com`、`gh-proxy.org`、`ghfast.top`。接收请求的服务可获知 IP 地址、请求时间、资源地址和 `Argus/<版本>` User-Agent；资源地址包含更新通道、下载版本或更新内容的语言。 | 在“设置 → 更新”关闭“自动检查更新”后，仅手动检查触发新的检查；已有下载可能继续完成。选择“下载线路 → 仅连接 GitHub”可停用代理回退，也可指定代理。免安装版同样检查版本，下载由“前往下载”打开浏览器完成。 |
-| 安装或升级 PawnIO | 手动开启内核传感器并授权安装或升级驱动时，根据需要从 PawnIO 官方 GitHub Releases 及其文件分发域名下载安装包；接收请求的服务可获知 IP 地址、请求时间、文件地址和 Argus 版本。 | 内核传感器为可选功能；保持关闭即可避免此下载。恢复已保存的设置不会自动下载安装驱动。 |
-| 外部链接与反馈 | 单击项目主页、发布页、PawnIO 官网、QQ 群、Discord 服务器或 Telegram 频道链接时，由浏览器或相应应用访问该服务。提交 Issue、群消息、日志或截图时，接收方获得主动提交的内容及相应账号信息。 | 由用户打开链接、选择附件并提交。日志可能包含系统与硬件信息，以及与故障有关的实际路径（含用户目录名称）；提交前可检查并删去敏感内容。公开 Issue 及其附件可被其他人查看。 |
+- **普通用户只读监控**：默认仅读取 `/proc`、`/sys`、`hwmon`、`udev`、`UDisks2`（通过 `busctl` 只读查询缓存的 SMART 信息）等系统公开接口，不写入硬件寄存器或内存 EEPROM。
+- **可选的提权操作（由用户主动触发）**：
+  - 通过 `pkexec` 弹出系统授权框执行高权限管理动作，包括安装只读 DKMS 内存采集模块（`crates/argus-linux/src/memory_setup.rs`）、控制 `systemd` 服务与启动项，以及终止其他用户进程或关闭网络连接。若未确认授权，相关只读监控功能仍可正常使用。
+  - 若需读取受限的 Intel RAPL 功耗计数器或已加载的 `ryzen_smu` / SPD 内存时序接口，用户可在普通终端预先缓存 `sudo` 凭证并显式设置环境变量 `ARGUS_RAPL_SUDO=1` 或 `ARGUS_MEMORY_SUDO=1` 后以普通用户启动界面；程序仅以非交互式 `sudo -n` 执行固定只读查询，不会以 root 运行图形界面。
+- **单实例与系统托盘通信**：程序在当前用户的运行时目录（如 `XDG_RUNTIME_DIR`）建立单实例锁文件与 Unix 域套接字，并通过当前用户桌面会话 D-Bus 注册 `StatusNotifierItem` 托盘图标与菜单，仅用于本机桌面交互。
 
-AI 访问默认关闭。开启后，本机同一 Windows 用户的 AI 客户端可只读查询进程、性能、历史记录、服务与启动项数据；Argus 不提供命令行、账户名、网络连接与地址。AI 客户端可能把读取的数据发送给其使用的模型服务，适用该客户端的隐私规则。详见 [AI 访问](docs/guide/settings/ai-access.md)。
+### 联网与外部链接
 
-官网、文档和下载文件由 Cloudflare 提供静态托管。访问时，Cloudflare 可处理 IP 地址、请求时间、资源路径和浏览器或客户端标识。文档搜索在浏览器本地执行。通过域名邮箱发送的来信由 Cloudflare 转交维护者。详见 [Cloudflare 隐私政策](https://www.cloudflare.com/privacypolicy/)。
+- **无内置联网请求**：`argus-linux` 本身不发起版本更新检查、驱动下载或遥测请求。
+- **手动打开外部链接与提交反馈**：当用户主动在浏览器中打开项目主页、Release 页面、提交 Issue 或安全报告时，请求将由浏览器直接访问 GitHub；公开提交的 Issue、附件、截图或终端输出内容对他人可见，适用 [GitHub 隐私声明](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)。提交诊断输出前，请自行检查并删去用户名、主机名、路径或设备序列号等敏感信息。
 
-第三方服务按各自的隐私规则处理请求数据：
-
-- GitHub 的更新下载、PawnIO 安装包下载及 Issue 反馈：[GitHub 隐私声明](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)。
-- `gh-proxy.com` 与目前跳转至该站的 `gh-proxy.org`：[GH-Proxy 隐私政策](https://gh-proxy.com/privacy)。`ghfast.top` 的服务说明见[运营方网站](https://ghfast.top/)；其他自定义代理由其运营方公布隐私规则。代理服务由各自运营方管理，可通过“仅连接 GitHub”避免向更新代理发送请求。
-- QQ 群与 QQ 服务：[腾讯产品隐私政策入口](https://www.tencent.com/zh-cn/policies/)中的 QQ 隐私保护指引。
-- [Discord 隐私政策](https://discord.com/privacy)。
-- Telegram 频道：[Telegram 隐私政策](https://telegram.org/privacy)。手动访问其他网站时，适用该网站公布的隐私政策。
-
-操作说明见[更新设置](docs/guide/settings/updates.md)和[内核传感器](docs/guide/settings/kernel-sensors.md)。隐私问题可通过 [GitHub Issues](https://github.com/Ray-lea/Argus/issues) 联系维护者；涉及漏洞或敏感材料时使用[私密安全报告](https://github.com/Ray-lea/Argus/security/advisories/new)。
+隐私相关问题可通过 [GitHub Issues](https://github.com/davinyue/argus-linux/issues) 联系维护者；涉及安全漏洞或敏感材料时，请使用[私密安全报告](https://github.com/davinyue/argus-linux/security/advisories/new)。
 
 ## English
 
-Argus processes information about processes, hardware, network connections, and resource usage locally. Settings, history (kept for 30 days by default), and diagnostic logs stay on the device. Argus includes no usage telemetry, advertising trackers, or automatic crash reporting, and does not automatically upload process lists, command lines, account names, file contents, or history.
+`argus-linux` is a local system monitor and task manager for Linux desktops. By default, it runs with standard user privileges and processes information about processes, CPU, memory, disks, networks, GPUs, systemd services, and startup entries locally in read-only mode. `argus-linux` contains no usage telemetry, advertising trackers, automatic update checks, or automatic crash reporting, and never uploads process lists, command lines, account names, network connections, or hardware details.
 
-### Network features and controls
+### Local data collection and privilege controls
 
-| Feature | When it connects, recipients, and data sent | Controls |
-| --- | --- | --- |
-| Update checks and downloads | Automatic checks are enabled by default: about 1 minute after launch, then daily, with a retry after about 6 hours on failure. Argus requests manifests and installers from GitHub Releases and its asset delivery domains; installed copies download new versions automatically. In versions supporting the official mirror, the default route tries GitHub, the Cloudflare-hosted update.argustask.com and dl.argustask.com, then the configured proxy and built-in proxies `gh-proxy.com`, `gh-proxy.org`, and `ghfast.top`. Services receiving requests can see the IP address, request time, resource URL, and `Argus/<version>` User-Agent; URLs identify the update channel, download version, or language of the release notes. | Turn off Settings → Updates → Check for updates automatically to make subsequent checks manual; downloads already in progress may finish. Select Download source → GitHub only to disable proxy fallback, or choose a proxy. Portable copies also check for updates and open the browser for downloads. |
-| PawnIO installation or upgrade | When kernel sensors are manually enabled and driver installation or upgrade is authorized, Argus downloads required installers from PawnIO's official GitHub Releases and asset delivery domains. Services receiving requests can see the IP address, request time, file URL, and Argus version. | Kernel sensors are optional; leaving them off avoids this download. Restoring saved settings does not automatically download or install drivers. |
-| External links and feedback | Clicking the project, release, PawnIO, QQ group, Discord server, or Telegram channel links opens the browser or associated application. Submitting issues, group messages, logs, or screenshots shares the submitted content and associated account information with the recipient. | The user opens links, selects attachments, and submits content. Logs may contain system and hardware information and paths involved in failures, including user directory names; sensitive content can be reviewed and removed before submission. Public issues and their attachments are visible to others. |
+- **Standard-user read-only monitoring**: By default, `argus-linux` reads only local system interfaces such as `/proc`, `/sys`, `hwmon`, `udev`, and `UDisks2` (read-only queries of cached SMART data via `busctl`), without writing to hardware registers or memory EEPROMs.
+- **Optional user-authorized privilege escalation**:
+  - System authorization via `pkexec` is requested only when the user explicitly initiates privileged actions, such as installing the read-only DKMS memory module (`crates/argus-linux/src/memory_setup.rs`), managing systemd services/startup units, or terminating processes / closing network connections owned by other users. Dismissing authorization leaves standard monitoring unaffected.
+  - When Intel RAPL energy counters or `ryzen_smu` / SPD interfaces are restricted to root, users may cache `sudo` credentials in a terminal (`sudo -v`) and explicitly launch the GUI as a standard user with `ARGUS_RAPL_SUDO=1` or `ARGUS_MEMORY_SUDO=1`. Only fixed non-interactive `sudo -n` read queries are executed; the GUI itself never needs to run as root.
+- **Single-instance and system tray IPC**: The application creates a lock file and Unix domain socket in the user's runtime directory (such as `XDG_RUNTIME_DIR`) and registers a `StatusNotifierItem` tray icon over the user's session D-Bus strictly for local desktop integration.
 
-AI access is off by default. When it is on, AI clients run by the same Windows user on this computer can read process, performance, history, service, and startup item data. Argus does not provide command lines, account names, network connections, or addresses. AI clients may send what they read to the model services they use, under those clients' privacy policies. See [AI access](docs/guide/settings/ai-access.md) (in Chinese).
+### Networking and external links
 
-Cloudflare serves the official website, documentation and downloads. It can process the IP address, request time, resource path and browser or client identifier. Documentation search runs in the browser. Cloudflare forwards mail addressed to the project to its maintainer. See the [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/).
+- **No built-in network calls**: `argus-linux` does not perform automatic update checks, driver downloads, or telemetry requests.
+- **User-initiated links and feedback**: Opening the project repository, releases, issues, or security advisories in a web browser connects directly to GitHub under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). Public issues, attachments, screenshots, and terminal logs are visible to others; please review and redact sensitive usernames, hostnames, paths, or hardware identifiers before submitting.
 
-Third-party services handle request data under their own privacy rules:
-
-- GitHub update downloads, PawnIO installer downloads, and issue reports: [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
-- `gh-proxy.com` and `gh-proxy.org`, which currently redirects there: [GH-Proxy Privacy Policy](https://gh-proxy.com/privacy). See the [operator's website](https://ghfast.top/) for `ghfast.top` service information; custom proxy operators publish their own privacy rules. Each operator manages its proxy service. Selecting GitHub only avoids sending update requests to proxies.
-- QQ groups and QQ services: the QQ Privacy Protection Guidelines linked from [Tencent's product policies](https://www.tencent.com/zh-cn/policies/).
-- [Discord Privacy Policy](https://discord.com/privacy).
-- Telegram channel: [Telegram Privacy Policy](https://telegram.org/privacy). Other websites opened manually apply their own published privacy policies.
-
-See [update settings](docs/guide/settings/updates.md) and [kernel sensors](docs/guide/settings/kernel-sensors.md) for instructions (in Chinese). Contact the maintainer through [GitHub Issues](https://github.com/Ray-lea/Argus/issues) about privacy, or use a [private security report](https://github.com/Ray-lea/Argus/security/advisories/new) for vulnerabilities or sensitive material.
+For privacy questions, contact the maintainers via [GitHub Issues](https://github.com/davinyue/argus-linux/issues). For security vulnerabilities or sensitive reports, use a [private security advisory](https://github.com/davinyue/argus-linux/security/advisories/new).

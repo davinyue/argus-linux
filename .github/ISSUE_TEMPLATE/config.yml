@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: 使用问题 / Questions
-    url: https://github.com/Ray-lea/Argus/discussions/categories/q-a
-    about: 使用方法、兼容性和开发计划等问题请在讨论区提问。/ Ask about usage, compatibility and plans in Discussions.
-  - name: 使用指南 / User guide
-    url: https://argustask.com/docs/guide/
-    about: 界面与操作、设置、硬件数据的来源与限制（中文）。/ The interface, the settings, and the sources and limits of hardware data (in Chinese).
+  - name: 构建与使用说明 / Build & usage guide
+    url: https://github.com/davinyue/argus-linux/blob/main/docs/development/build.md
+    about: 查看 Linux 构建依赖、功能说明、硬件采集口径、DKMS 模块与权限边界。/ See Linux build dependencies, features, hardware reading notes, DKMS module, and privilege boundaries.
+  - name: 隐私政策 / Privacy policy
+    url: https://github.com/davinyue/argus-linux/blob/main/PRIVACY.md
+    about: 查看本地数据处理与权限说明。/ Read how argus-linux handles local data and privileges.
   - name: 报告安全漏洞 / Report a security vulnerability
-    url: https://github.com/Ray-lea/Argus/security/advisories/new
+    url: https://github.com/davinyue/argus-linux/security/advisories/new
     about: 请私下报告安全漏洞，不要创建公开的 Issue。/ Report vulnerabilities privately. Do not open a public issue.

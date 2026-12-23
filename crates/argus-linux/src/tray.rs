@@ -44,11 +44,19 @@ const SERVICE_DBUS_TIMEOUT: Duration = Duration::from_millis(1500);
 const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_millis(400);
 const MAX_ICON_DIMENSION: u32 = 512;
 const MAX_ICON_DECODE_BYTES: usize = 4 * 1024 * 1024;
-const WANT_ICON_SIZES: &[u32] = &[16, 24, 32, 48, 64];
-const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
-const APP_ICON_ICO: &[u8] = include_bytes!("../../../resources/icons/icon.ico");
-const FALLBACK_ICON_PNG: &[u8] = include_bytes!("../../../resources/icons/32x32.png");
+const TRAY_ICON_PNGS: &[&[u8]] = &[
+    include_bytes!("../../../resources/icons/16x16.png"),
+    include_bytes!("../../../resources/icons/24x24.png"),
+    include_bytes!("../../../resources/icons/32x32.png"),
+    include_bytes!("../../../resources/icons/48x48.png"),
+    include_bytes!("../../../resources/icons/64x64.png"),
+];
+const WINDOW_ICON_PNGS: &[&[u8]] = &[
+    include_bytes!("../../../resources/icons/64x64.png"),
+    include_bytes!("../../../resources/icons/48x48.png"),
+    include_bytes!("../../../resources/icons/32x32.png"),
+];
 const NATIVE_LOCALE_JSON: &str = include_str!("../../../locales/zh-CN/native.json");
 
 /// Icon bitmap entry in KDE StatusNotifierItem ARGB32 network byte order: `(width, height, bytes)`.
@@ -123,64 +131,6 @@ fn tray_strings() -> &'static TrayStrings {
             tooltip: get_str("tooltip", "CPU {cpu}%  内存 {memory}%"),
         }
     })
-}
-
-/// Extract PNG frames matching `wanted_sizes` from an ICO container.
-pub fn extract_ico_png_frames(ico_bytes: &[u8], wanted_sizes: &[u32]) -> Vec<Vec<u8>> {
-    if ico_bytes.len() < 6 {
-        return Vec::new();
-    }
-    let reserved = u16::from_le_bytes([ico_bytes[0], ico_bytes[1]]);
-    let image_type = u16::from_le_bytes([ico_bytes[2], ico_bytes[3]]);
-    let count = u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]) as usize;
-    if reserved != 0 || image_type != 1 {
-        return Vec::new();
-    }
-    let Some(dir_end) = count.checked_mul(16).and_then(|n| n.checked_add(6)) else {
-        return Vec::new();
-    };
-    if dir_end > ico_bytes.len() {
-        return Vec::new();
-    }
-
-    let mut frames = Vec::new();
-    for i in 0..count {
-        let base = 6 + i * 16;
-        let width = match ico_bytes[base] {
-            0 => 256u32,
-            w => u32::from(w),
-        };
-        let height = match ico_bytes[base + 1] {
-            0 => 256u32,
-            h => u32::from(h),
-        };
-        if width != height || !wanted_sizes.contains(&width) {
-            continue;
-        }
-        let size = u32::from_le_bytes([
-            ico_bytes[base + 8],
-            ico_bytes[base + 9],
-            ico_bytes[base + 10],
-            ico_bytes[base + 11],
-        ]) as usize;
-        let offset = u32::from_le_bytes([
-            ico_bytes[base + 12],
-            ico_bytes[base + 13],
-            ico_bytes[base + 14],
-            ico_bytes[base + 15],
-        ]) as usize;
-        let Some(end) = offset.checked_add(size) else {
-            continue;
-        };
-        if end > ico_bytes.len() || size < PNG_MAGIC.len() {
-            continue;
-        }
-        let slice = &ico_bytes[offset..end];
-        if slice.starts_with(PNG_MAGIC) {
-            frames.push(slice.to_vec());
-        }
-    }
-    frames
 }
 
 /// Decode a PNG image into `(width, height, rgba_bytes)`.
@@ -263,31 +213,22 @@ pub fn decode_png_to_argb32(png_bytes: &[u8]) -> Option<IconPixmap> {
 
 /// Load a high-resolution RGBA icon for the X11 `_NET_WM_ICON` window property.
 pub fn load_window_icon() -> Option<Arc<image::RgbaImage>> {
-    for &wanted in &[64u32, 48, 32] {
-        for frame in extract_ico_png_frames(APP_ICON_ICO, &[wanted]) {
-            if let Some((w, h, rgba)) = decode_png_to_rgba(&frame)
-                && let Some(img) = image::RgbaImage::from_raw(w, h, rgba)
-            {
-                return Some(Arc::new(img));
-            }
+    for &png_bytes in WINDOW_ICON_PNGS {
+        if let Some((w, h, rgba)) = decode_png_to_rgba(png_bytes)
+            && let Some(img) = image::RgbaImage::from_raw(w, h, rgba)
+        {
+            return Some(Arc::new(img));
         }
     }
-    let (w, h, rgba) = decode_png_to_rgba(FALLBACK_ICON_PNG)?;
-    image::RgbaImage::from_raw(w, h, rgba).map(Arc::new)
+    None
 }
 
-/// Load multi-resolution tray icons from the embedded ICO, falling back to the 32x32 PNG.
+/// Load multi-resolution tray icons from the embedded PNG resources.
 pub fn load_tray_pixmaps() -> Vec<IconPixmap> {
-    let mut pixmaps: Vec<IconPixmap> = extract_ico_png_frames(APP_ICON_ICO, WANT_ICON_SIZES)
-        .into_iter()
-        .filter_map(|frame| decode_png_to_argb32(&frame))
-        .collect();
-    if pixmaps.is_empty()
-        && let Some(fallback) = decode_png_to_argb32(FALLBACK_ICON_PNG)
-    {
-        pixmaps.push(fallback);
-    }
-    pixmaps
+    TRAY_ICON_PNGS
+        .iter()
+        .filter_map(|png_bytes| decode_png_to_argb32(png_bytes))
+        .collect()
 }
 
 /// Format CPU and memory usage into a tray tooltip string.
@@ -1679,17 +1620,16 @@ mod tests {
     }
 
     #[test]
-    fn ico_extraction_and_argb32_conversion() {
+    fn embedded_png_icons_and_argb32_conversion() {
         let wanted = [16, 24, 32, 48, 64];
-        let frames = extract_ico_png_frames(APP_ICON_ICO, &wanted);
-        assert_eq!(frames.len(), 5);
+        let pixmaps = load_tray_pixmaps();
+        assert_eq!(pixmaps.len(), wanted.len());
 
         let mut decoded_sizes = Vec::new();
-        for frame in &frames {
-            let (w, h, bytes) = decode_png_to_argb32(frame).expect("decode embedded ICO PNG frame");
+        for (w, h, bytes) in &pixmaps {
             assert_eq!(w, h);
-            assert_eq!(bytes.len(), (w as usize) * (h as usize) * 4);
-            decoded_sizes.push(w as u32);
+            assert_eq!(bytes.len(), (*w as usize) * (*h as usize) * 4);
+            decoded_sizes.push(*w as u32);
         }
         assert_eq!(decoded_sizes, wanted);
 
@@ -1709,9 +1649,6 @@ mod tests {
         let (w, h, argb) = decode_png_to_argb32(&png_buf).expect("decode synthetic RGBA PNG");
         assert_eq!((w, h), (2, 1));
         assert_eq!(argb, vec![0x44, 0x11, 0x22, 0x33, 0xff, 0xaa, 0xbb, 0xcc]);
-
-        let pixmaps = load_tray_pixmaps();
-        assert_eq!(pixmaps.len(), 5);
     }
 
     #[test]
@@ -2014,28 +1951,7 @@ mod tests {
     }
 
     #[test]
-    fn ico_and_png_edge_cases() {
-        // Malformed ICOs.
-        assert!(extract_ico_png_frames(&[], &[16]).is_empty());
-        assert!(extract_ico_png_frames(&[0, 0, 1, 0, 1], &[16]).is_empty());
-        assert!(extract_ico_png_frames(&[0, 0, 2, 0, 0, 0], &[16]).is_empty());
-
-        // Overflowing count.
-        assert!(extract_ico_png_frames(&[0, 0, 1, 0, 0xff, 0xff], &[16]).is_empty());
-
-        // Out-of-bounds offset + size and non-PNG payload.
-        let mut bad_ico = vec![0, 0, 1, 0, 2, 0];
-        // Entry 0: 16x16, size=100, offset=1000 (out of bounds).
-        bad_ico.extend_from_slice(&[16, 16, 0, 0, 1, 0, 32, 0]);
-        bad_ico.extend_from_slice(&100u32.to_le_bytes());
-        bad_ico.extend_from_slice(&1000u32.to_le_bytes());
-        // Entry 1: 16x16, non-PNG payload.
-        bad_ico.extend_from_slice(&[16, 16, 0, 0, 1, 0, 32, 0]);
-        bad_ico.extend_from_slice(&8u32.to_le_bytes());
-        bad_ico.extend_from_slice(&38u32.to_le_bytes());
-        bad_ico.extend_from_slice(b"NOTAPNG!");
-        assert!(extract_ico_png_frames(&bad_ico, &[16]).is_empty());
-
+    fn png_decode_edge_cases() {
         // RGB -> ARGB32 (opaque 0xff alpha).
         let rgb_png = encode_test_png(1, 1, png::ColorType::Rgb, None, &[0x10, 0x20, 0x30]);
         assert_eq!(

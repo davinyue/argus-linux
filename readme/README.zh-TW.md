@@ -6,7 +6,7 @@
 
 **快速、現代、資訊豐富的 Linux 工作管理員**
 
-<!-- languages:start · node scripts/lang-bar.mjs -->
+<!-- languages:start -->
 <p align="center">
   <a href="../README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/zh-CN-inactive-dark.svg"><img src="../docs/images/languages/zh-CN-inactive-light.svg" alt="简体中文" height="32"></picture></a>
   <a href="#argus"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/zh-TW-active-dark.svg"><img src="../docs/images/languages/zh-TW-active-light.svg" alt="繁體中文" height="32"></picture></a>

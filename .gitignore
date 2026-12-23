@@ -14,14 +14,11 @@ target/
 Module.symvers
 modules.order
 
-# Linux packages & runtime dependencies / caches
-node_modules/
-.pnpm-store/
+# Python / local environment & package artifacts
 __pycache__/
 *.py[cod]
 .venv/
 venv/
-.wrangler/
 .env
 .env.*
 !.env.example
@@ -37,7 +34,6 @@ venv/
 !.vscode/settings.json
 .idea/
 .DS_Store
-Thumbs.db
 *.swp
 *.swo
 *~

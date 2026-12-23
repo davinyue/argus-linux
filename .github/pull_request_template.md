@@ -51,9 +51,9 @@ For performance work, give both revisions, the method, environment and measureme
 ## 影响与依赖 / Impact and dependencies
 
 <!--
-无相关影响或依赖时写“无”。涉及设置、历史格式、IPC 或权限时说明兼容性与升级影响；破坏性变更按贡献指南声明。
+无相关影响或依赖时写“无”。涉及配置、Unix socket / D-Bus IPC 或权限（pkexec / sudo / DKMS）时说明兼容性与影响。
 依赖其他 PR 时注明合并顺序，并提供本 PR 独立改动的比较链接。
-Write "None" where applicable. Explain compatibility and upgrade effects for settings, history formats, IPC or permissions; declare breaking changes as described in the contribution guide.
+Write "None" where applicable. Explain compatibility and impact for settings, Unix socket / D-Bus IPC, or privileges (pkexec / sudo / DKMS).
 For dependent PRs, give the merge order and a comparison link showing this PR's own changes.
 -->
 
@@ -79,12 +79,10 @@ For changes without UI impact, write "No UI changes" here.
 ## 验证 / Validation
 
 <!--
-按改动范围列出实际执行的检查、操作与结果。说明真实采集、模拟数据、命令替代（mock）或虚拟机等验证方式。
+按改动范围列出实际执行的检查（如 `cargo fmt --check`、`cargo test --locked`、`cargo build --release --locked`、`node packaging/linux/build-deb.mjs`）、操作与结果。说明真实采集、模拟数据或不同桌面/内核环境等验证方式。
 修复需覆盖原复现和相关边界；只运行部分检查时列出具体命令。主分支已有失败需附基线提交及同环境、同命令的对照结果。
-验证范围与方法见贡献指南；复用已有结果时说明覆盖范围。
-List the checks or steps actually performed and their results, appropriate to the change. Identify real collection, simulated data, mocked commands or VM testing.
+List the checks actually performed (e.g. `cargo fmt --check`, `cargo test --locked`, `cargo build --release --locked`, `node packaging/linux/build-deb.mjs`), steps, and results appropriate to the change. Identify real collection, simulated data, or desktop/kernel environments tested.
 For fixes, cover the original reproduction and relevant edge cases. If only part of the checks ran, list the exact commands. Support pre-existing main-branch failures with the baseline commit and the same command in the same environment.
-See the contribution guide for validation scope and methods. Explain the coverage of any reused results.
 -->
 
 - 验证提交或构建版本 / Tested commit or build:
@@ -101,11 +99,11 @@ See the contribution guide for validation scope and methods. Explain the coverag
 <!-- 按实际完成情况勾选，条件项不适用时标注 N/A。/ Check completed items and mark conditional items N/A when they do not apply. -->
 
 - [ ] 标题与提交信息符合 Conventional Commits / The title and commit messages follow Conventional Commits.
-- [ ] 已完成与改动范围相符的验证，并填写实际结果 / Validation appropriate to the change is complete and actual results are recorded.
+- [ ] 已完成与改动范围相符的验证（如 `cargo fmt --check`、`cargo test --locked`），并填写实际结果 / Validation appropriate to the change (e.g., `cargo fmt --check`, `cargo test --locked`) is complete and actual results are recorded.
 - [ ] 涉及 UI 的改动已附可直接查看的改后截图，交互与显示行为修复同样适用 / UI changes include viewable after screenshots, including interaction and visibility fixes.
 - [ ] 涉及持续开销的改动已附对照测量 / Changes affecting ongoing resource use include comparative measurements.
-- [ ] 新增或修改文案已同步全部支持的语言，遵循术语表，并通过 `pnpm i18n` / Added or changed UI text covers all supported locales, follows the glossary and passes `pnpm i18n`.
-- [ ] 行为变化已同步相关文档及受影响的官网演示 / Behavior changes are reflected in the relevant documentation and affected website demo.
+- [ ] 新增或修改界面文案已同步 `locales/zh-CN/` 并核对显示效果 / Added or changed UI text updates `locales/zh-CN/` and has been checked in the UI.
+- [ ] 行为变化已同步相关文档 / Behavior changes are reflected in the relevant documentation.
 - [ ] 依赖变化已更新 `THIRD-PARTY-NOTICES.txt` / Dependency changes include an updated `THIRD-PARTY-NOTICES.txt`.
 
-<!-- 填写与验证要求 / Description and validation guidance: https://github.com/Ray-lea/Argus/blob/main/.github/CONTRIBUTING.md -->
+<!-- 填写与验证要求 / Description and validation guidance: https://github.com/davinyue/argus-linux/blob/main/.github/CONTRIBUTING.md -->

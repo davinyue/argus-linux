@@ -1,14 +1,14 @@
 {
-  // rust-analyzer checks in target/rust-analyzer, the same directory `pnpm check`
-  // uses for clippy: no duplicate check artifacts, and it never holds the build
-  // lock while the native development launcher rebuilds.
+  // Keep rust-analyzer checks in target/rust-analyzer so they do not hold the
+  // default target/ build lock during cargo builds or tests.
   "rust-analyzer.cargo.targetDir": true,
   "rust-analyzer.check.command": "clippy",
   "rust-analyzer.check.allTargets": true,
-  "[rust]": { "editor.defaultFormatter": "rust-lang.rust-analyzer", "editor.formatOnSave": true },
-  "[json][jsonc]": {
-    "editor.defaultFormatter": "biomejs.biome",
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer",
     "editor.formatOnSave": true
   },
-  "files.watcherExclude": { "**/target/**": true }
+  "files.watcherExclude": {
+    "**/target/**": true
+  }
 }

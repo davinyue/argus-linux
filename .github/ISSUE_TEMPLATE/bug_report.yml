@@ -1,23 +1,21 @@
 name: 缺陷报告 / Bug report
-description: 功能失效、崩溃、卡死、显示异常或 Argus 资源占用过高 / A feature fails, Argus crashes or hangs, the display is wrong, or Argus uses too many resources
+description: 功能失效、崩溃、卡死、显示异常或 argus-linux 资源占用过高 / A feature fails, argus-linux crashes or hangs, the display is wrong, or resource usage is too high
 labels: ["bug", "needs-triage"]
 type: Bug
 body:
   - type: markdown
     attributes:
       value: |
-        **缺陷报告必须附上诊断日志，未提供日志的 Issue 将直接关闭。/ Diagnostic logs are required. Issues without logs will be closed directly.**
+        提交前请先搜索已有的 Issue（包括已关闭的）。每份报告只写一个问题。读数错误或缺失请使用“读数异常”。安全漏洞请按[安全策略](https://github.com/davinyue/argus-linux/blob/main/.github/SECURITY.md)私下报告。可使用中文或英文。
 
-        提交前请搜索已有的 Issue，包括已关闭的。每份报告只写一个问题。读数错误或缺失请使用“读数异常”。安全漏洞请按[安全策略](https://github.com/Ray-lea/Argus/security/policy)私下报告。可使用中文或英文。
-
-        Search the open and closed issues first. Write one problem in each report. For a wrong or missing value, use "Incorrect reading". Report security vulnerabilities privately as the [security policy](https://github.com/Ray-lea/Argus/security/policy) tells. Write in Chinese or English.
+        Search open and closed issues first. Describe one problem per report. For a wrong or missing metric, use "Incorrect reading". Report security vulnerabilities privately per the [security policy](https://github.com/davinyue/argus-linux/blob/main/.github/SECURITY.md). Write in Chinese or English.
   - type: textarea
     id: description
     attributes:
       label: 问题现象 / What happened
       description: |
-        写明实际结果和期望结果，保留完整的错误提示和错误码。崩溃或卡死时，注明是 Argus 退出、仅 Argus 无响应、整机冻结还是蓝屏，以及能否自行恢复。
-        Give the actual result and the expected result. Include the full error message and error code. For a crash or hang, tell if Argus closed, only Argus stopped responding, Windows froze or a blue screen occurred. Tell if the system recovered automatically.
+        写明实际结果和期望结果，保留完整的错误提示、退出码或终端输出。崩溃或卡死时，注明是 argus-linux 退出、窗口无响应、桌面会话冻结还是内核异常，以及能否自行恢复。
+        Give the actual result and the expected result, including full error messages, exit codes, or terminal output. For a crash or hang, clarify whether argus-linux exited, the window stopped responding, the desktop session froze, or a kernel panic occurred, and whether it recovered.
     validations:
       required: true
   - type: textarea
@@ -25,58 +23,46 @@ body:
     attributes:
       label: 发生经过 / Steps and frequency
       description: |
-        写明当时的页面、操作和发生频率。窗口问题请注明打开 Argus 的方式（程序、快捷键、托盘或任务栏图标）和此前的窗口状态。偶发、冻结或蓝屏问题请描述上一次的经过，不要为填写此表再次触发。
-        Give the page, the actions and the frequency. For a window problem, tell how Argus was opened (executable, shortcut, tray or taskbar icon) and the previous window state. For an intermittent problem, a freeze or a blue screen, describe the last occurrence. Do not cause the problem again to complete this form.
+        写明当时的页面、操作和发生频率。窗口或托盘问题请注明启动方式（桌面菜单、终端命令、单实例唤醒、托盘图标）及此前的窗口状态。偶发或冻结问题请描述上一次的经过，不要为填写此表再次触发。
+        Give the page, actions, and frequency. For window or tray issues, specify how argus-linux was launched (app launcher, terminal, single-instance activation, tray icon) and the previous window state. For intermittent issues or freezes, describe the last occurrence without triggering it again solely to fill this form.
       placeholder: |
         频率 / Frequency: 每次 / 偶发 / 仅一次 — Every time / Sometimes / Once
         窗口状态 / Window state: 显示 / 最小化 / 托盘 — Visible / Minimized / In tray
-        升级后出现时，此前正常的版本 / If it started after an update, last version that worked:
+        出现前正常版本（如有）/ Last version that worked (if regression):
         1.
         2.
     validations:
       required: true
   - type: textarea
-    id: diagnostics
+    id: environment
     attributes:
-      label: 诊断信息 / Diagnostic information
+      label: Linux 环境与安装方式 / Linux environment and installation
       description: |
-        在“关于”页单击“复制诊断信息”，然后粘贴到此处。旧版本没有此按钮；Argus 无法启动时，请按占位文字填写，未知项写“不确定”。版本可在 argus.exe 的“属性 → 详细信息”中查看；Windows 版本可运行 winver 查看。
-        On the About page, click "Copy diagnostic information" and paste the result here. Older versions do not have this button. If Argus cannot start, enter the items that the placeholder shows, and write "Not sure" for unknown items. Find the version in argus.exe → Properties → Details. Run winver to find the Windows version.
+        请填写以下 Linux 环境与构建/安装信息（可直接在终端运行 `uname -r`、`cat /etc/os-release`、`echo $XDG_SESSION_TYPE` 获取）。
+        Provide your Linux environment and installation details (`uname -r`, `/etc/os-release`, `$XDG_SESSION_TYPE`).
       placeholder: |
-        Argus 完整版本 / Full Argus version: 0.5.0+800.g123abcd
-        Windows 版本 / Windows version: Windows 11 24H2 (26100.4061)
-        安装方式 / Installation: 安装版 / 免安装版 / 从源码构建 — Installed / Portable / Built from source
+        argus-linux 版本或提交 / Version or commit: 0.0.1 / git SHA
+        安装方式 / Installation: .deb / .tar.gz / 从源码构建 (Built from source)
+        发行版 / Distro: Debian 13 (trixie) / Ubuntu 24.04
+        内核版本 / Kernel (`uname -r`): 6.12.x-amd64
+        桌面环境与会话类型 / Desktop & session: GNOME / KDE Plasma (Wayland / X11)
+        显卡与 Vulkan 驱动 / GPU & Vulkan driver: AMD / Intel / NVIDIA (Mesa RADV / NVIDIA proprietary)
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: 日志与附件 / Logs and attachments
+      label: 终端输出、系统日志与截图 / Terminal output, logs, and screenshots
       description: |
-        在“关于”页单击“打开日志文件夹”。Argus 无法启动时，在文件资源管理器地址栏输入 `%LOCALAPPDATA%\dev.argus.taskmanager\logs\diagnostics`。附上涵盖问题时间的 `argus.log` 和 `argus.1.log` 至 `argus.3.log`，注明问题时间和时区；未提供日志的 Issue 将直接关闭。替换系统任务管理器的问题另附 `taskmgr.log`；安装失败请附错误窗口给出的日志。
-        崩溃、冻结或蓝屏请附同一时间的可靠性监视器记录（Win+R → `perfmon /rel`）、事件来源与 ID、停止代码和驱动文件名。截图、录屏和日志可直接拖入此处。提交前请删除无关的账户名、设备标识和路径，保留错误码和时间。
+        从终端运行 `argus-linux` 并附上标准错误输出（stderr）；若涉及窗口渲染、Wayland/X11、Vulkan 或 DKMS 内核模块异常，请同时附上对应时间段的 `journalctl --user` 或 `dmesg` 片段，以及截图或录屏（可直接拖入）。提交前请删除无关的用户名、主机名、路径或设备序列号。
 
-        On the About page, click "Open log folder". If Argus cannot start, enter `%LOCALAPPDATA%\dev.argus.taskmanager\logs\diagnostics` in the File Explorer address bar. Attach `argus.log` and the `argus.1.log` to `argus.3.log` files that include the time of the problem, and give the time and the time zone. Issues without logs will be closed directly. For a Replace Task Manager problem, also attach `taskmgr.log`. For an installation failure, attach the log that the error window shows.
-        For a crash, a freeze or a blue screen, attach the Reliability Monitor records from the same time (Win+R → `perfmon /rel`). Include the event sources and IDs, the stop code and the driver file names. Drag screenshots, recordings and logs here. Before you submit, remove unrelated account names, device identifiers and paths. Keep the error codes and times.
+        Run `argus-linux` from a terminal and attach stderr output. For rendering, Wayland/X11, Vulkan, or DKMS kernel module issues, include relevant `journalctl --user` or `dmesg` excerpts from that time, along with screenshots or recordings (drag and drop here). Redact unrelated usernames, hostnames, paths, or serial numbers before submitting.
     validations:
       required: true
   - type: textarea
-    id: environment
+    id: additional
     attributes:
-      label: 补充环境（选填）/ Additional environment (optional)
+      label: 补充信息（选填）/ Additional context (optional)
       description: |
-        补充诊断信息以外的相关内容：
-
-        - 显示：多显示器、远程桌面、HDR 或显卡控制面板的设置。
-        - 资源占用：进程名称、指标、测量工具、读数和持续时间。
-        - 其他软件或设备：名称、版本或型号，例如安全软件或 USB 设备。
-
-        旧版本可在“进程”页取消选中，在详细信息面板单击“复制配置为文字”，粘贴硬件配置。
-
-        Add related information that the diagnostic information does not include:
-
-        - Display: multiple monitors, Remote Desktop, HDR or graphics control panel settings.
-        - Resource use: process name, metric, measurement tool, value and duration.
-        - Other software or devices: name, version or model, for example security software or USB devices.
-
-        In older versions, clear the selection on the Processes page. Then click "Copy PC specifications as text" in the details pane and paste the hardware details.
+        补充多显示器配置、DPI 缩放、是否启用 `ARGUS_RAPL_SUDO=1` / `ARGUS_MEMORY_SUDO=1`、是否安装 `argus_memory` DKMS 模块，或高资源占用时的测量数据。
+        Add multi-monitor layout, DPI scaling, whether `ARGUS_RAPL_SUDO=1` / `ARGUS_MEMORY_SUDO=1` or the `argus_memory` DKMS module is active, or measurements if reporting high resource usage.

@@ -6,7 +6,7 @@
 
 **빠르고 현대적이며 다양한 정보를 한눈에 보여 주는 Linux 작업 관리자**
 
-<!-- languages:start · node scripts/lang-bar.mjs -->
+<!-- languages:start -->
 <p align="center">
   <a href="../README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/zh-CN-inactive-dark.svg"><img src="../docs/images/languages/zh-CN-inactive-light.svg" alt="简体中文" height="32"></picture></a>
   <a href="README.zh-TW.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/zh-TW-inactive-dark.svg"><img src="../docs/images/languages/zh-TW-inactive-light.svg" alt="繁體中文" height="32"></picture></a>

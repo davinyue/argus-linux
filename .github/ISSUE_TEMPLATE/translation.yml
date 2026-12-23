@@ -1,18 +1,20 @@
 name: 翻译问题 / Translation issue
-description: 译文错误、未翻译、文字截断，或请求新增语言 / Text is translated wrongly, not translated or cut off, or a new language is necessary
+description: 译文错误、未翻译、文字截断，或文档/界面语言改进建议 / Text is translated wrongly, not translated, cut off, or needs wording improvement
 labels: ["translation", "needs-triage"]
+type: Feature
 body:
   - type: markdown
     attributes:
       value: |
-        用于应用界面、安装程序、更新日志和官网的译文，简体中文为源文案。也可直接提交拉取请求修改 `locales/`，规则见[多语言说明](https://github.com/Ray-lea/Argus/blob/main/docs/development/i18n.md)。可使用中文或英文。
+        用于报告 `locales/zh-CN/` 界面文案、`README.md` 或 `readme/README.*.md` 中的用词错误、漏译或排版截断问题。也可直接提交拉取请求修改对应文件，贡献规范见[贡献指南](https://github.com/davinyue/argus-linux/blob/main/.github/CONTRIBUTING.md)。可使用中文或英文。
 
-        Use this form for the text in the app, the installer, the changelog and the website. Simplified Chinese is the source text. You can also send a pull request that changes `locales/`. Refer to the [localization guide](https://github.com/Ray-lea/Argus/blob/main/docs/development/i18n.md) (in Chinese). Write in Chinese or English.
+        Use this form for wording errors, missing translations, or text truncation in `locales/zh-CN/`, `README.md`, or `readme/README.*.md`. You can also submit a pull request directly per the [contributing guide](https://github.com/davinyue/argus-linux/blob/main/.github/CONTRIBUTING.md). Write in Chinese or English.
   - type: dropdown
     id: language
     attributes:
       label: 语言 / Language
       options:
+        - 简体中文 (zh-CN)
         - 繁體中文 (zh-TW)
         - English (en-US)
         - Español (es-ES)
@@ -23,10 +25,8 @@ body:
         - Русский (ru-RU)
         - Türkçe (tr-TR)
         - Português (Brasil) (pt-BR)
-        - עברית (he-IL)
         - Українська (uk-UA)
         - العربية (ar-SA)
-        - 简体中文 (zh-CN)
         - 新语言 / New language
     validations:
       required: true
@@ -34,8 +34,8 @@ body:
     id: location
     attributes:
       label: 位置 / Location
-      description: 页面、对话框或设置项；官网请给出网址。/ Give the page, the dialog or the setting. For the website, give the URL.
-      placeholder: 设置 → 权限 → 内核传感器 / Settings → Permissions → Kernel sensors
+      description: 界面页面/对话框，或对应的文案/README 文件路径。/ Specify the UI page/dialog, or the locale/README file path.
+      placeholder: 性能 → 内存 → 详情 (`locales/zh-CN/performance.json`) / Performance → Memory → Details
     validations:
       required: true
   - type: textarea
@@ -43,8 +43,8 @@ body:
     attributes:
       label: 当前文字与建议 / Current text and suggestion
       description: |
-        复制当前文字，写出建议的译文，并说明原因。请求新增语言时，写明语言名称，并说明能否协助翻译或校对。
-        Copy the current text, write the suggested translation and give the reason. For a new language, give the language name. Tell if you can help to translate or review.
+        复制当前文字，写出建议的修改文本，并说明原因。请求新增语言时，写明语言名称并说明是否愿意协助翻译或校对。
+        Copy the current text, write the suggested text, and give the reason. For a new language, specify the language name and whether you can help translate or review.
       placeholder: |
         当前 / Current:
         建议 / Suggested:
@@ -55,4 +55,4 @@ body:
     id: screenshot
     attributes:
       label: 截图与版本（选填）/ Screenshot and version (optional)
-      description: 附上截图，注明 Argus 版本。文字截断或重叠时请一并注明界面缩放和字号。/ Attach a screenshot and give the Argus version. For cut-off or overlapping text, also give the UI scale and the font size.
+      description: 附上截图，注明 `argus-linux` 版本、桌面缩放比例与窗口尺寸（文字截断或重叠时尤为重要）。/ Attach a screenshot and give the `argus-linux` version, desktop scale, and window size (especially for cut-off or overlapping text).
