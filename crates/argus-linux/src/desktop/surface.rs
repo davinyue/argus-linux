@@ -281,20 +281,23 @@ impl Monitor {
                 .child(img(self.logo.clone()).size(px(22.)))
                 .child("Argus"),
         );
-        if self.page != Page::Performance && self.page != Page::History {
+        if !matches!(
+            self.page,
+            Page::Performance | Page::History | Page::Components
+        ) {
             let query = match self.page {
                 Page::Processes => &self.view.query,
                 Page::Services => &self.services_ui.query,
                 Page::Startup => &self.startup_ui.query,
                 Page::Connections => &self.connections_ui.query,
-                Page::Performance | Page::History => unreachable!(),
+                Page::Performance | Page::History | Page::Components => unreachable!(),
             };
             let placeholder = match self.page {
                 Page::Processes => label(&self.shell["search"]["processes"]),
                 Page::Services => label(&self.services_l10n["search"]),
                 Page::Startup => label(&self.startup_l10n["search"]),
                 Page::Connections => label(&self.connections_l10n["search"]),
-                Page::Performance | Page::History => unreachable!(),
+                Page::Performance | Page::History | Page::Components => unreachable!(),
             };
             let is_empty = query.is_empty();
             let focused = self.search;
@@ -379,7 +382,9 @@ impl Monitor {
                                     Page::Services => Target::Services,
                                     Page::Startup => Target::Startup,
                                     Page::Connections => Target::Connections,
-                                    Page::Performance | Page::History => unreachable!(),
+                                    Page::Performance | Page::History | Page::Components => {
+                                        unreachable!()
+                                    }
                                 };
                                 d.child(self.text_input_surface(cx, target))
                             }),
@@ -435,7 +440,9 @@ impl Monitor {
                                                     .scroll
                                                     .scroll_to_item(0, ScrollStrategy::Top);
                                             }
-                                            Page::Performance | Page::History => {}
+                                            Page::Performance
+                                            | Page::History
+                                            | Page::Components => {}
                                         }
                                         if this.search {
                                             this.reset_search_caret(cx);
@@ -500,6 +507,7 @@ impl Monitor {
             Page::Startup => 3,
             Page::Connections => 4,
             Page::History => 5,
+            Page::Components => 6,
         };
         for (i, key) in [
             "processes",
@@ -525,7 +533,7 @@ impl Monitor {
                     .pt_1()
                     .text_color(rgb(if active {
                         INK
-                    } else if i < 6 {
+                    } else if i < 7 {
                         MUTED
                     } else {
                         0x858998
@@ -538,14 +546,15 @@ impl Monitor {
                             .rounded_full()
                             .when(active, |d| d.bg(rgb(BLUE))),
                     )
-                    .when(i < 6, |d| {
+                    .when(i < 7, |d| {
                         let target = match i {
                             0 => Page::Processes,
                             1 => Page::Performance,
                             2 => Page::Services,
                             3 => Page::Startup,
                             4 => Page::Connections,
-                            _ => Page::History,
+                            5 => Page::History,
+                            _ => Page::Components,
                         };
                         d.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -920,6 +929,7 @@ impl Render for Monitor {
             Page::Startup => root.child(self.startup_page(cx, width)),
             Page::Connections => root.child(self.connections_page(cx, width)),
             Page::History => root.child(self.history_page(cx, width)),
+            Page::Components => root.child(self.components_page(cx)),
         };
         let mut root = root
             .child(self.footer(cx))

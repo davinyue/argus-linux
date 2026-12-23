@@ -34,6 +34,7 @@ enum Page {
     Startup,
     Connections,
     History,
+    Components,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -117,6 +118,16 @@ struct Monitor {
     connections_ui: connections_page::ConnectionsUi,
     connection_collector: Arc<Mutex<ConnectionCollector>>,
     tray: crate::tray::TrayHandle,
+    component_settings: crate::components::Settings,
+    components_ui: components_page::ComponentsUi,
+    overlay: Option<WindowHandle<components_page::Overlay>>,
+    overlay_generation: u64,
+    overlay_fallback: bool,
+    overlay_signature: String,
+    overlay_position_pending: bool,
+    overlay_area: Option<(Option<gpui::DisplayId>, gpui::Bounds<gpui::Pixels>)>,
+    component_history:
+        std::collections::VecDeque<std::collections::BTreeMap<crate::components::Metric, f64>>,
     window_open: bool,
     window_size: Size<gpui::Pixels>,
 }
@@ -281,10 +292,12 @@ impl Monitor {
                             if !this.paused {
                                 this.sample = previous.clone();
                                 this.history_store.record(record);
-                                let s = &this.sample;
+                                let s = this.sample.clone();
                                 let mem_pct = (s.capacity > 0)
                                     .then(|| s.memory_kib as f64 * 100. / s.capacity as f64);
                                 this.tray.update_tooltip(s.cpu, mem_pct);
+                                this.record_components();
+                                this.update_overlay(cx);
                                 let sum = |i: usize| Some(s.rates[i]? + s.rates[i + 1]?);
                                 this.cpu_ui.record(&s.hw);
                                 this.history.push([
@@ -359,10 +372,12 @@ impl Monitor {
                     }
                 }
                 let Ok(delay) = view.update(cx, |this, _| {
-                    if this.window_open {
+                    if this.component_settings.desktop {
+                        1
+                    } else if this.window_open {
                         this.interval
                     } else {
-                        this.interval.max(3)
+                        this.component_settings.background_seconds
                     }
                 }) else {
                     break;
@@ -661,6 +676,15 @@ impl Monitor {
                 .unwrap()
                 .to_owned(),
             tray,
+            component_settings: crate::components::Settings::load(),
+            components_ui: Default::default(),
+            overlay: None,
+            overlay_generation: 0,
+            overlay_fallback: false,
+            overlay_signature: String::new(),
+            overlay_position_pending: true,
+            overlay_area: None,
+            component_history: Default::default(),
             window_open: false,
             window_size: size(px(1000.), px(678.)),
         }
@@ -737,6 +761,7 @@ impl Monitor {
     }
 }
 
+mod components_page;
 mod connections_page;
 mod cpu_details;
 mod cpu_page;
@@ -2485,6 +2510,38 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CloseProbe;
+
+    impl Render for CloseProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn closing_window_during_entity_update_defers_observer(cx: &mut gpui::TestAppContext) {
+        let counter = cx.update(|cx| cx.new(|_| 0usize));
+        let window = cx.add_window(|_, _| CloseProbe);
+        let observed = counter.clone();
+        let _subscription = cx.update(|cx| {
+            on_window_closed_deferred(cx, move |cx, id| {
+                if id == window.window_id() {
+                    observed.update(cx, |count, _| *count += 1);
+                }
+            })
+        });
+
+        counter.update(cx, |count, cx| {
+            *count += 1;
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(counter.read_with(cx, |count, _| *count), 2);
+    }
+
     #[test]
     fn sorting_preserves_identity_and_breaks_ties_by_pid() {
         let row = |pid, cpu| Row {
@@ -2694,6 +2751,19 @@ fn show_or_open_main_window(
     .detach();
 }
 
+// Window removal may happen while a view is leased by an update. Dispatch
+// observers after the current effect cycle returns those leases to the app.
+fn on_window_closed_deferred(
+    cx: &App,
+    callback: impl Fn(&mut App, gpui::WindowId) + 'static,
+) -> gpui::Subscription {
+    let callback = Rc::new(callback);
+    cx.on_window_closed(move |cx, id| {
+        let callback = callback.clone();
+        cx.defer(move |cx| callback(cx, id));
+    })
+}
+
 pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::InstanceLock) {
     Application::with_platform(gpui_platform_linux::current_platform(false))
         .with_quit_mode(QuitMode::Explicit)
@@ -2726,15 +2796,30 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
             let state_closed = state.clone();
             let monitor_closed = monitor.clone();
             let tray_closed = tray_runtime.handle.clone();
-            cx.on_window_closed(move |cx, closed_id| {
+            on_window_closed_deferred(cx, move |cx, closed_id| {
+                let overlay_closed = monitor_closed
+                    .read(cx)
+                    .overlay
+                    .is_some_and(|h| h.window_id() == closed_id);
+                if overlay_closed {
+                    monitor_closed.update(cx, |m, cx| {
+                        m.overlay = None;
+                        m.change_components(|s| s.desktop = false, cx);
+                    });
+                    return;
+                }
                 let mut st = state_closed.borrow_mut();
-                let is_main = st.handle.is_some_and(|h| h.window_id() == closed_id)
-                    || cx.windows().is_empty();
+                let is_main = st.handle.is_some_and(|h| h.window_id() == closed_id);
                 if is_main {
                     st.handle = None;
                     let reopening = st.reopening;
                     st.reopening = false;
-                    let should_quit = !reopening && (st.quitting || !tray_closed.is_active());
+                    let keep_running = monitor_closed.read(cx).component_settings.keep_running;
+                    let tray_requested = monitor_closed.read(cx).component_settings.tray;
+                    let should_quit = !reopening
+                        && (st.quitting
+                            || !keep_running
+                            || (tray_requested && !tray_closed.is_active()));
                     if should_quit {
                         st.quitting = true;
                     }
@@ -2755,8 +2840,29 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
             cx.spawn(async move |cx| {
                 while let Some(cmd) = receiver.recv().await {
                     match cmd {
-                        crate::tray::TrayCommand::OpenMain => {
+                        crate::tray::TrayCommand::OpenMain
+                        | crate::tray::TrayCommand::OpenComponents => {
+                            let components = cmd == crate::tray::TrayCommand::OpenComponents;
                             let _ = cx.update(|cx| {
+                                monitor_cmd.update(cx, |m, cx| {
+                                    if components {
+                                        m.switch_page(Page::Components, cx);
+                                    } else {
+                                        let page = match m.component_settings.reopen {
+                                            crate::components::Reopen::Current => m.page,
+                                            crate::components::Reopen::Processes => Page::Processes,
+                                            crate::components::Reopen::Performance => {
+                                                Page::Performance
+                                            }
+                                            crate::components::Reopen::Components => {
+                                                Page::Components
+                                            }
+                                        };
+                                        if page != m.page {
+                                            m.switch_page(page, cx);
+                                        }
+                                    }
+                                });
                                 show_or_open_main_window(&state_cmd, &monitor_cmd, &tray_cmd, cx);
                             });
                         }

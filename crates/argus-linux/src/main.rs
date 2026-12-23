@@ -1,6 +1,8 @@
 #[cfg(target_os = "linux")]
 mod chart;
 #[cfg(target_os = "linux")]
+mod components;
+#[cfg(target_os = "linux")]
 mod connections;
 #[cfg(target_os = "linux")]
 mod cpu;
@@ -46,7 +48,8 @@ fn main() {
         }
         return;
     }
-    let options = tray::LaunchOptions::from_env_and_args();
+    let mut options = tray::LaunchOptions::from_env_and_args();
+    options.enable_tray &= components::Settings::load().tray;
     let instance_lock = match tray::acquire_single_instance(options.hidden) {
         tray::SingleInstanceResult::Primary(lock) => lock,
         tray::SingleInstanceResult::Secondary => return,

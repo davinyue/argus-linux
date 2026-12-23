@@ -11,6 +11,7 @@ pub(super) enum Target {
     Services,
     Startup,
     Connections,
+    Components,
     HistoryMetric,
     HistoryProcess,
     ServiceNote,
@@ -248,6 +249,7 @@ impl Monitor {
             Page::Services => Some(Target::Services),
             Page::Startup => Some(Target::Startup),
             Page::Connections => Some(Target::Connections),
+            Page::Components => Some(Target::Components),
             _ => None,
         }
     }
@@ -258,6 +260,7 @@ impl Monitor {
             Target::Services => Some(&self.services_ui.query),
             Target::Startup => Some(&self.startup_ui.query),
             Target::Connections => Some(&self.connections_ui.query),
+            Target::Components => Some(&self.components_ui.query),
             Target::HistoryMetric | Target::HistoryProcess => self.history_ui.text(target),
             Target::ServiceNote => self
                 .services_ui
@@ -283,6 +286,7 @@ impl Monitor {
             Target::Services => Some(&mut self.services_ui.query),
             Target::Startup => Some(&mut self.startup_ui.query),
             Target::Connections => Some(&mut self.connections_ui.query),
+            Target::Components => Some(&mut self.components_ui.query),
             Target::HistoryMetric | Target::HistoryProcess => self.history_ui.text_mut(target),
             Target::ServiceNote => self.services_ui.note_modal.as_mut().map(|m| &mut m.draft),
             Target::StartupNote => self.startup_ui.note_modal.as_mut().map(|m| &mut m.draft),

@@ -1316,6 +1316,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     fn resize(&mut self, size: Size<Pixels>);
+    /// Move a top-left anchored layer surface. Returns false for other windows.
+    fn set_layer_shell_position(&self, _position: Point<Pixels>) -> bool {
+        false
+    }
     fn scale_factor(&self) -> f32;
     /// Multiplies the scale factor by `zoom` without changing the window's
     /// size on screen, as page zoom does in a browser: `scale_factor` grows

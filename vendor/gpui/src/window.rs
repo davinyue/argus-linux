@@ -3883,6 +3883,11 @@ impl Window {
         self.platform_window.start_window_move()
     }
 
+    /// Update the margin of a top-left anchored layer surface.
+    pub fn set_layer_shell_position(&self, position: Point<Pixels>) -> bool {
+        self.platform_window.set_layer_shell_position(position)
+    }
+
     /// When using client side decorations, set this to the width of the invisible decorations (Wayland and X11)
     pub fn set_client_inset(&mut self, inset: Pixels) {
         self.client_inset = Some(inset);

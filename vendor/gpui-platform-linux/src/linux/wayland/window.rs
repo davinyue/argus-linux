@@ -1754,6 +1754,21 @@ impl rwh::HasDisplayHandle for WaylandWindow {
 }
 
 impl PlatformWindow for WaylandWindow {
+    fn set_layer_shell_position(&self, position: gpui::Point<Pixels>) -> bool {
+        let state = self.borrow();
+        let Some(layer) = state.surface_state.layer_surface() else {
+            return false;
+        };
+        layer.set_margin(
+            f32::from(position.y).round() as i32,
+            0,
+            0,
+            f32::from(position.x).round() as i32,
+        );
+        state.surface.commit();
+        true
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
         self.borrow().bounds
     }
