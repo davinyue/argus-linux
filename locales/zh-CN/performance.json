@@ -72,7 +72,11 @@
       "power": "功耗限制",
       "current": "电流限制"
     },
-    "idlePerCore": "每核空闲状态"
+    "idlePerCore": "每核空闲状态",
+    "raplOffer": "读取 CPU 封装功耗需启用本地只读采集服务（按需运行并限频缓存）。授权后将自动开启并支持开机自启。",
+    "enableRapl": "授权启用",
+    "enablingRapl": "正在启用 CPU 功耗采集服务…",
+    "raplFailed": "启用未完成，请检查系统授权或 systemd 服务状态。"
   },
   "memory": {
     "usage": "内存使用量",

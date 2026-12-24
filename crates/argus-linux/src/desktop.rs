@@ -48,6 +48,7 @@ enum Device {
 
 struct Monitor {
     memory_setup: crate::memory_setup::Setup,
+    rapl_setup: crate::rapl::Setup,
     hex: bool,
     refreshing: bool,
     read_at: String,
@@ -310,6 +311,13 @@ impl Monitor {
                                 this.record_components();
                                 let sum = |i: usize| Some(s.rates[i]? + s.rates[i + 1]?);
                                 this.cpu_ui.record(&s.hw);
+                                if matches!(
+                                    this.rapl_setup,
+                                    crate::rapl::Setup::Offer | crate::rapl::Setup::Failed
+                                ) && s.hw.telemetry.power[0].is_some()
+                                {
+                                    this.rapl_setup = crate::rapl::Setup::Hidden;
+                                }
                                 this.history.push([
                                     s.cpu,
                                     mem_pct,
@@ -604,6 +612,7 @@ impl Monitor {
         let connections_ui = connections_page::ConnectionsUi::new();
         Self {
             memory_setup: crate::memory_setup::detect(),
+            rapl_setup: crate::rapl::detect(),
             view: View {
                 apps: true,
                 ..View::default()

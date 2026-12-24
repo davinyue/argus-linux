@@ -24,13 +24,22 @@ cargo run --locked -p argus-linux
 
 在**性能**页选择 CPU。右键单击概览图可切换整体视图和多核视图，也可切换内核时间曲线。将指针移到曲线上可查看历史读数。多核视图按逻辑处理器绘图，详情按插槽和物理核心分组，对同一核心的逻辑处理器取平均值。利用率来自 `/proc/stat`，空闲状态按 Linux 的 `cpuidle` 名称和驻留时间差显示。利用率与硬件 C0 驻留率口径不同。
 
-默认以普通用户权限采集。若本机 RAPL 能量计数器仅允许 root 读取，可在有 sudo 权限的普通终端中从仓库根目录启动：
+默认以普通用户权限只读采集。若本机 RAPL 能量计数器（`/sys/class/powercap/intel-rapl:0/energy_uj`）受限仅允许 root 读取，可在**性能 → CPU** 页面单击**授权启用**，通过 `pkexec` 启用按需激活的只读 systemd Socket 服务（`argus-rapl.socket` / `argus-rapl.service`，驱动独立极简进程 `argus-rapl-helper`）。该服务默认不自动开启，仅在客户端连接 `/run/argus-rapl.sock` 时唤醒，空闲 30 秒自动退出，内部强制 900 ms 限频缓存（缓解功耗侧信道），并以清空全部 Linux Capabilities、只读文件系统及 seccomp 过滤的强沙盒运行。
+
+安装 `.deb` 后也可在终端手动管理该服务：
+
+```bash
+sudo systemctl enable --now argus-rapl.socket
+sudo systemctl disable --now argus-rapl.socket
+```
+
+在开发或无 systemd 环境下，仍兼容旧的终端显式兜底方式（界面仍以普通用户运行，不要使用 sudo 启动整个图形程序）：
 
 ```bash
 sudo -v && ARGUS_RAPL_SUDO=1 ./target/debug/argus-linux
 ```
 
-界面仍以普通用户运行。启用该选项后，直接读取失败时，采集线程使用 `sudo -n` 调用固定路径的 `/usr/bin/cat`，读取 `intel-rapl:0` 的封装能量和可用的 `intel-rapl:0:0` 核心组能量。连续两次有效采样后显示平均功耗。实线表示封装，虚线表示核心组。授权不可用时保留其他监控功能，读取失败后间隔至少 60 秒再尝试。不要使用 sudo 启动整个图形程序。
+连续两次有效采样后显示平均功耗；实线表示封装，虚线表示核心组。授权不可用时保留其他监控功能。
 
 ### Linux 内存视图
 
@@ -92,13 +101,14 @@ node packaging/linux/build-deb.mjs --tarball --checksums
 | 参数 | 说明 |
 | --- | --- |
 | `--bin <路径>` | 指定可执行文件路径，默认为 `target/release/argus-linux` |
+| `--rapl-helper <路径>` | 指定只读 RAPL 采集辅助程序路径，默认为 `--bin` 同目录下的 `argus-rapl-helper` |
 | `--arch amd64\|arm64` | 指定目标 Debian 架构，默认自动检测当前主机架构 |
 | `--out-dir <目录>` | 指定输出目录，默认为 `target/debian` |
 | `--version <版本号>` | 覆盖包版本号；默认从 `crates/argus-linux/Cargo.toml` 读取 `version` |
 | `--tarball` | 额外生成便携包 `argus-linux-<version>-linux-<arch>.tar.gz` |
 | `--checksums` | 为生成产物写出 `SHA256SUMS.txt` |
 
-打包脚本会安装 `/usr/bin/argus-linux`（并创建 `/usr/bin/argus` 软链接）、`resources/icons/` 中的多分辨率图标、`dev.argus.taskmanager.desktop` 桌面入口文件及 `AGPL-3.0-or-later` 版权声明。
+打包脚本会安装 `/usr/bin/argus-linux`（并创建 `/usr/bin/argus` 软链接）、`/usr/libexec/argus-rapl-helper`、`/usr/lib/systemd/system/argus-rapl.{socket,service}`、`resources/icons/` 中的多分辨率图标、`dev.argus.taskmanager.desktop` 桌面入口文件及 `AGPL-3.0-or-later` 版权声明。
 
 `.github/workflows/linux-build.yml` 负责自动化构建与发布：
 

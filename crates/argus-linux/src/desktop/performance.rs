@@ -689,11 +689,15 @@ impl Monitor {
                 self.memory_overview(window, cx)
             });
         } else if current.kind == 0 {
-            body = body.child(if self.cpu_details {
-                self.cpu_details()
-            } else {
-                self.cpu_overview(cx, window)
-            });
+            body = body
+                .when(self.rapl_setup != crate::rapl::Setup::Hidden, |d| {
+                    d.child(self.rapl_setup_banner(cx))
+                })
+                .child(if self.cpu_details {
+                    self.cpu_details()
+                } else {
+                    self.cpu_overview(cx, window)
+                });
         } else {
             let m = &current.fallback;
             body = body

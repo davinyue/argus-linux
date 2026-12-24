@@ -1,0 +1,12 @@
+[Unit]
+Description=Argus Read-Only CPU RAPL Energy Socket
+Documentation=https://github.com/davinyue/argus-linux
+
+[Socket]
+ListenStream=/run/argus-rapl.sock
+SocketMode=0666
+Backlog=16
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

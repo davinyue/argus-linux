@@ -29,6 +29,10 @@ mod network;
 #[cfg(target_os = "linux")]
 mod process_view;
 #[cfg(target_os = "linux")]
+mod rapl;
+#[cfg(target_os = "linux")]
+mod rapl_proto;
+#[cfg(target_os = "linux")]
 mod sample;
 #[cfg(target_os = "linux")]
 mod services;
@@ -44,6 +48,13 @@ fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(memory_setup::INSTALL)) {
         if let Err(error) = memory_setup::install() {
             eprintln!("Memory setup failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(rapl::INSTALL)) {
+        if let Err(error) = rapl::install() {
+            eprintln!("RAPL setup failed: {error}");
             std::process::exit(1);
         }
         return;

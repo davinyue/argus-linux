@@ -19,6 +19,7 @@ const ICON_SIZES = [16, 24, 32, 48, 64, 256];
 function parseArgs(argv) {
   const opts = {
     bin: path.join(REPO_ROOT, "target/release/argus-linux"),
+    raplHelper: null,
     arch: null,
     outDir: path.join(REPO_ROOT, "target/debian"),
     version: null,
@@ -29,6 +30,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--bin") {
       opts.bin = path.resolve(argv[++i]);
+    } else if (arg === "--rapl-helper") {
+      opts.raplHelper = path.resolve(argv[++i]);
     } else if (arg === "--arch") {
       opts.arch = argv[++i];
     } else if (arg === "--out-dir") {
@@ -41,12 +44,15 @@ function parseArgs(argv) {
       opts.checksums = true;
     } else if (arg === "--help" || arg === "-h") {
       console.log(
-        "Usage: node packaging/linux/build-deb.mjs [--bin <path>] [--arch amd64|arm64] [--out-dir <dir>] [--version <ver>] [--tarball] [--checksums]",
+        "Usage: node packaging/linux/build-deb.mjs [--bin <path>] [--rapl-helper <path>] [--arch amd64|arm64] [--out-dir <dir>] [--version <ver>] [--tarball] [--checksums]",
       );
       process.exit(0);
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
+  }
+  if (!opts.raplHelper) {
+    opts.raplHelper = path.join(path.dirname(opts.bin), "argus-rapl-helper");
   }
   return opts;
 }
@@ -115,7 +121,7 @@ function computeDirSizeKiB(rootDir) {
   return Math.max(1, Math.ceil(total / 1024));
 }
 
-function computeDepends(binPath, tempRoot) {
+function computeDepends(binPaths, tempRoot) {
   // Always include dlopen runtime libraries not visible in DT_NEEDED.
   const dlopenDeps = ["libfontconfig1", "libvulkan1"];
   try {
@@ -126,7 +132,7 @@ function computeDepends(binPath, tempRoot) {
       `Source: ${PKG_NAME}\n\nPackage: ${PKG_NAME}\nArchitecture: any\n`,
       "utf8",
     );
-    const output = execFileSync("dpkg-shlibdeps", ["-O", binPath], {
+    const output = execFileSync("dpkg-shlibdeps", ["-O", ...binPaths], {
       cwd: path.join(tempRoot, "shlibs-probe"),
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -209,11 +215,22 @@ function main() {
   if (!fs.existsSync(opts.bin)) {
     throw new Error(`Release binary not found: ${opts.bin}`);
   }
+  if (!fs.existsSync(opts.raplHelper)) {
+    throw new Error(`RAPL helper binary not found: ${opts.raplHelper}`);
+  }
   const version = opts.version || readCrateVersion();
   const { debArch, tarArch } = normalizeArch(opts.arch);
   const iconsDir = path.join(REPO_ROOT, "resources/icons");
   const svgPath = path.join(iconsDir, "logo-48.svg");
   const licensePath = path.join(REPO_ROOT, "LICENSE");
+  const systemdSrcDir = path.join(REPO_ROOT, "packaging/linux/systemd");
+  const socketUnitSrc = path.join(systemdSrcDir, "argus-rapl.socket");
+  const serviceUnitSrc = path.join(systemdSrcDir, "argus-rapl.service");
+  for (const unitFile of [socketUnitSrc, serviceUnitSrc]) {
+    if (!fs.existsSync(unitFile)) {
+      throw new Error(`Missing systemd unit file: ${unitFile}`);
+    }
+  }
 
   fs.mkdirSync(opts.outDir, { recursive: true });
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "argus-linux-pkg-"));
@@ -222,20 +239,42 @@ function main() {
     const stage = path.join(tempRoot, `${PKG_NAME}_${version}_${debArch}`);
     const debianDir = path.join(stage, "DEBIAN");
     const usrBin = path.join(stage, "usr/bin");
+    const usrLibexec = path.join(stage, "usr/libexec");
+    const usrSystemd = path.join(stage, "usr/lib/systemd/system");
     const usrApps = path.join(stage, "usr/share/applications");
     const usrDoc = path.join(stage, "usr/share/doc", PKG_NAME);
     const usrPixmaps = path.join(stage, "usr/share/pixmaps");
     const iconsRoot = path.join(stage, "usr/share/icons/hicolor");
 
-    for (const dir of [debianDir, usrBin, usrApps, usrDoc, usrPixmaps]) {
+    for (const dir of [
+      debianDir,
+      usrBin,
+      usrLibexec,
+      usrSystemd,
+      usrApps,
+      usrDoc,
+      usrPixmaps,
+    ]) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
     }
 
-    // 1. Binary and convenience symlink
+    // 1. Main binary, convenience symlink, read-only RAPL helper, and systemd socket units
     const binDst = path.join(usrBin, "argus-linux");
     fs.copyFileSync(opts.bin, binDst);
     fs.chmodSync(binDst, 0o755);
     fs.symlinkSync("argus-linux", path.join(usrBin, "argus"));
+
+    const helperDst = path.join(usrLibexec, "argus-rapl-helper");
+    fs.copyFileSync(opts.raplHelper, helperDst);
+    fs.chmodSync(helperDst, 0o755);
+
+    const socketUnitDst = path.join(usrSystemd, "argus-rapl.socket");
+    fs.copyFileSync(socketUnitSrc, socketUnitDst);
+    fs.chmodSync(socketUnitDst, 0o644);
+
+    const serviceUnitDst = path.join(usrSystemd, "argus-rapl.service");
+    fs.copyFileSync(serviceUnitSrc, serviceUnitDst);
+    fs.chmodSync(serviceUnitDst, 0o644);
 
     // 2. Multi-resolution PNG icons, pixmaps fallback, and scalable SVG
     const icons = loadPngIcons(iconsDir, ICON_SIZES);
@@ -268,7 +307,7 @@ function main() {
     fs.chmodSync(copyrightFile, 0o644);
 
     // 5. DEBIAN/control and maintainer scripts
-    const depends = computeDepends(opts.bin, tempRoot);
+    const depends = computeDepends([opts.bin, opts.raplHelper], tempRoot);
     const installedSize = computeDirSizeKiB(stage);
     const controlText =
       [
@@ -292,7 +331,7 @@ function main() {
     fs.writeFileSync(controlFile, controlText, "utf8");
     fs.chmodSync(controlFile, 0o644);
 
-    const maintainerScript =
+    const postinstScript =
       [
         "#!/bin/sh",
         "set -e",
@@ -303,11 +342,51 @@ function main() {
         "if command -v gtk-update-icon-cache >/dev/null 2>&1; then",
         "    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true",
         "fi",
+        "if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then",
+        "    systemctl daemon-reload || true",
+        "    if systemctl is-active --quiet argus-rapl.service; then",
+        "        systemctl try-restart argus-rapl.service || true",
+        "    fi",
+        "fi",
         "exit 0",
       ].join("\n") + "\n";
-    for (const scriptName of ["postinst", "postrm"]) {
+    const prermScript =
+      [
+        "#!/bin/sh",
+        "set -e",
+        'case "$1" in',
+        "    remove|deconfigure)",
+        "        if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then",
+        "            systemctl disable --now argus-rapl.socket || true",
+        "            systemctl stop argus-rapl.service || true",
+        "        fi",
+        "        ;;",
+        "esac",
+        "exit 0",
+      ].join("\n") + "\n";
+    const postrmScript =
+      [
+        "#!/bin/sh",
+        "set -e",
+        "if command -v update-desktop-database >/dev/null 2>&1; then",
+        "    update-desktop-database -q /usr/share/applications || true",
+        "fi",
+        "touch -c /usr/share/icons/hicolor || true",
+        "if command -v gtk-update-icon-cache >/dev/null 2>&1; then",
+        "    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true",
+        "fi",
+        "if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then",
+        "    systemctl daemon-reload || true",
+        "fi",
+        "exit 0",
+      ].join("\n") + "\n";
+    for (const [scriptName, scriptBody] of [
+      ["postinst", postinstScript],
+      ["prerm", prermScript],
+      ["postrm", postrmScript],
+    ]) {
       const scriptPath = path.join(debianDir, scriptName);
-      fs.writeFileSync(scriptPath, maintainerScript, "utf8");
+      fs.writeFileSync(scriptPath, scriptBody, "utf8");
       fs.chmodSync(scriptPath, 0o755);
     }
 
@@ -327,7 +406,15 @@ function main() {
         recursive: true,
         verbatimSymlinks: true,
       });
+      fs.cpSync(path.join(stage, "usr/libexec"), path.join(tarStage, "libexec"), {
+        recursive: true,
+        verbatimSymlinks: true,
+      });
       fs.cpSync(path.join(stage, "usr/share"), path.join(tarStage, "share"), {
+        recursive: true,
+        verbatimSymlinks: true,
+      });
+      fs.cpSync(systemdSrcDir, path.join(tarStage, "share/argus-linux/systemd"), {
         recursive: true,
         verbatimSymlinks: true,
       });

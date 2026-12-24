@@ -1,11 +1,20 @@
 [package]
 name = "argus-linux"
 version = "0.0.2"
+default-run = "argus-linux"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+
+[[bin]]
+name = "argus-linux"
+path = "src/main.rs"
+
+[[bin]]
+name = "argus-rapl-helper"
+path = "src/bin/argus-rapl-helper.rs"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui = "=0.3.0"

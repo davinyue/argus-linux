@@ -1,3 +1,4 @@
+use crate::rapl_proto::RaplSnapshot;
 use std::{collections::BTreeMap, fs, process::Command, time::Instant};
 
 #[derive(Default)]
@@ -12,6 +13,8 @@ pub struct Cpu {
     pub power: [Option<f64>; 2],
     energy: [Option<u64>; 2],
     sampled: Option<Instant>,
+    rapl_stamp_ms: Option<u64>,
+    socket_retry: Option<Instant>,
     retry: Option<Instant>,
 }
 #[derive(Default)]
@@ -50,10 +53,48 @@ const ENERGY: [&str; 2] = [
     "/sys/class/powercap/intel-rapl:0/energy_uj",
     "/sys/class/powercap/intel-rapl:0:0/energy_uj",
 ];
+const SOCKET_RETRY_SECS: u64 = 15;
+
 fn read(path: &str) -> Option<u64> {
     fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 impl Cpu {
+    fn apply_socket_snapshot(&mut self, old: &Self, snap: RaplSnapshot, cores: bool, now: Instant) {
+        self.energy[0] = Some(snap.pkg_uj);
+        self.energy[1] = if cores { snap.core_uj } else { None };
+        self.rapl_stamp_ms = Some(snap.stamp_ms);
+
+        // Preserve previous power reading when hitting the same rate-limited helper frame.
+        if old.rapl_stamp_ms == Some(snap.stamp_ms) {
+            self.power = old.power;
+            self.sampled = old.sampled;
+            return;
+        }
+
+        self.sampled = Some(now);
+        let dt = match old.rapl_stamp_ms {
+            Some(prev_ms) if snap.stamp_ms > prev_ms => {
+                Some((snap.stamp_ms - prev_ms) as f64 / 1000.)
+            }
+            Some(_) => None,
+            None => old.sampled.map(|s| now.duration_since(s).as_secs_f64()),
+        };
+        let Some(seconds) = dt else {
+            return;
+        };
+        let ranges = [snap.pkg_max_uj, snap.core_max_uj];
+        for (i, path) in ENERGY.iter().enumerate() {
+            if let (Some(prev), Some(curr)) = (old.energy[i], self.energy[i]) {
+                let range = if curr < prev {
+                    ranges[i].or_else(|| read(&path.replace("energy_uj", "max_energy_range_uj")))
+                } else {
+                    None
+                };
+                self.power[i] = watts(prev, curr, range, seconds);
+            }
+        }
+    }
+
     fn energy(&mut self, old: &Self) {
         if !fs::read_to_string("/sys/class/powercap/intel-rapl:0/name")
             .is_ok_and(|v| v.trim() == "package-0")
@@ -66,8 +107,27 @@ impl Cpu {
         if cores {
             self.energy[1] = read(ENERGY[1]);
         }
+        self.socket_retry = if crate::rapl::take_retry_reset() {
+            None
+        } else {
+            old.socket_retry
+        };
         self.retry = old.retry;
-        // Only use a cached sudo grant. No shell, arbitrary path or GUI elevation.
+
+        if self.energy[0].is_none()
+            && self
+                .socket_retry
+                .is_none_or(|t| t.elapsed().as_secs() >= SOCKET_RETRY_SECS)
+        {
+            if let Some(snap) = crate::rapl::read_via_socket() {
+                self.socket_retry = None;
+                self.apply_socket_snapshot(old, snap, cores, Instant::now());
+                return;
+            }
+            self.socket_retry = Some(Instant::now());
+        }
+
+        // Fallback: only use a cached sudo grant when explicitly opted in via env var.
         if self.energy[0].is_none()
             && std::env::var_os("ARGUS_RAPL_SUDO").as_deref() == Some(std::ffi::OsStr::new("1"))
             && old.retry.is_none_or(|t| t.elapsed().as_secs() >= 60)
@@ -179,5 +239,71 @@ mod tests {
     #[test]
     fn cpu_fields() {
         assert_eq!(ticks("cpu3 10 1 2 30 1 2 3 1 9 0"), Some([50, 31, 7]));
+    }
+    #[test]
+    fn socket_snapshot_computes_power_handles_wrap_and_preserves_cached_frame() {
+        let t0 = Instant::now();
+        let mut first = Cpu::default();
+        first.apply_socket_snapshot(
+            &Cpu::default(),
+            RaplSnapshot {
+                stamp_ms: 10_000,
+                pkg_uj: 95_000_000,
+                pkg_max_uj: Some(100_000_000),
+                core_uj: Some(40_000_000),
+                core_max_uj: Some(100_000_000),
+            },
+            true,
+            t0,
+        );
+        assert_eq!(first.power, [None, None]);
+
+        let mut second = Cpu::default();
+        second.apply_socket_snapshot(
+            &first,
+            RaplSnapshot {
+                stamp_ms: 11_000,
+                pkg_uj: 5_000_000,
+                pkg_max_uj: Some(100_000_000),
+                core_uj: Some(46_000_000),
+                core_max_uj: Some(100_000_000),
+            },
+            true,
+            t0 + std::time::Duration::from_secs(1),
+        );
+        assert_eq!(second.power[0], Some(10.));
+        assert_eq!(second.power[1], Some(6.));
+
+        // Same helper timestamp must retain previous power instead of reporting 0 W.
+        let mut cached = Cpu::default();
+        cached.apply_socket_snapshot(
+            &second,
+            RaplSnapshot {
+                stamp_ms: 11_000,
+                pkg_uj: 5_000_000,
+                pkg_max_uj: Some(100_000_000),
+                core_uj: Some(46_000_000),
+                core_max_uj: Some(100_000_000),
+            },
+            true,
+            t0 + std::time::Duration::from_millis(1200),
+        );
+        assert_eq!(cached.power, [Some(10.), Some(6.)]);
+
+        // Without a core domain, only package power is populated.
+        let mut pkg_only = Cpu::default();
+        pkg_only.apply_socket_snapshot(
+            &cached,
+            RaplSnapshot {
+                stamp_ms: 12_000,
+                pkg_uj: 17_000_000,
+                pkg_max_uj: Some(100_000_000),
+                core_uj: Some(50_000_000),
+                core_max_uj: Some(100_000_000),
+            },
+            false,
+            t0 + std::time::Duration::from_secs(2),
+        );
+        assert_eq!(pkg_only.power, [Some(12.), None]);
     }
 }

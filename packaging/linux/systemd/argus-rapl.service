@@ -1,0 +1,36 @@
+[Unit]
+Description=Argus Read-Only CPU RAPL Energy Helper
+Documentation=https://github.com/davinyue/argus-linux
+Requires=argus-rapl.socket
+After=argus-rapl.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/argus-rapl-helper
+User=root
+Group=root
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @reboot @swap @raw-io @module @debug
+InaccessiblePaths=-/etc/shadow -/etc/gshadow -/etc/sudoers -/etc/sudoers.d -/etc/ssl/private -/etc/ssh -/var/lib -/var/log
+UMask=0077

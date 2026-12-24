@@ -147,6 +147,71 @@ impl Monitor {
                 )
             })
     }
+    pub(super) fn rapl_setup_banner(&self, cx: &mut Context<Self>) -> gpui::Div {
+        use crate::rapl::Setup;
+        let t = &self.perf["cpu"];
+        let key = match self.rapl_setup {
+            Setup::Failed => "raplFailed",
+            Setup::Enabling => "enablingRapl",
+            _ => "raplOffer",
+        };
+        horizontal()
+            .flex_shrink_0()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(EDGE))
+            .rounded_md()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .child(div().flex_1().text_size(px(12.)).child(label(&t[key])))
+            .when(self.rapl_setup != Setup::Enabling, |d| {
+                d.child(
+                    div()
+                        .id("enable-rapl")
+                        .cursor_pointer()
+                        .px_3()
+                        .py_1()
+                        .bg(rgb(BLUE))
+                        .text_color(rgb(0xffffff))
+                        .rounded_md()
+                        .child(label(&t["enableRapl"]))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.rapl_setup == Setup::Enabling {
+                                return;
+                            }
+                            this.rapl_setup = Setup::Enabling;
+                            cx.notify();
+                            cx.spawn(async move |view, cx| {
+                                let success = cx
+                                    .background_executor()
+                                    .spawn(async { crate::rapl::authorize() })
+                                    .await;
+                                let _ = view.update(cx, |this, cx| {
+                                    this.rapl_setup = if success {
+                                        Setup::Hidden
+                                    } else {
+                                        Setup::Failed
+                                    };
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("dismiss-rapl")
+                        .cursor_pointer()
+                        .px_2()
+                        .child("×")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.rapl_setup = Setup::Hidden;
+                            cx.notify();
+                        })),
+                )
+            })
+    }
     pub(super) fn overview(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let h = &self.sample.hw;
         let t = &self.config["overview"];
