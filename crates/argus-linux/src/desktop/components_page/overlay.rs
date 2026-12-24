@@ -165,7 +165,7 @@ pub(in crate::desktop) struct Overlay {
     _bounds_subscription: gpui::Subscription,
 }
 
-fn group_name(metric: &Metric, sample: &Sample) -> String {
+pub(super) fn group_name(metric: &Metric, sample: &Sample) -> String {
     match metric.group() {
         "cpu" => tr("cpu").into(),
         "memory" => tr("memory").into(),
@@ -1205,6 +1205,7 @@ mod tests {
                 value,
                 text: format!("{value:.0} KB/s"),
                 fraction,
+                rates: None,
             }),
             history: vec![10., 40.],
             color: 0x0088aa,

@@ -37,7 +37,7 @@ enum Page {
     Components,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Device {
     Cpu,
     Memory,
@@ -126,6 +126,17 @@ struct Monitor {
     overlay_signature: String,
     overlay_position_pending: bool,
     overlay_area: Option<(Option<gpui::DisplayId>, gpui::Bounds<gpui::Pixels>)>,
+    taskbar: Option<WindowHandle<components_page::Taskbar>>,
+    taskbar_popup: Option<WindowHandle<components_page::TaskbarPopup>>,
+    taskbar_generation: u64,
+    taskbar_popup_generation: u64,
+    taskbar_surface_key: String,
+    taskbar_opening: bool,
+    taskbar_hover: components_page::TaskbarHoverState,
+    taskbar_recent: std::collections::VecDeque<
+        std::collections::BTreeMap<crate::components::Metric, crate::components::Reading>,
+    >,
+    pub(super) taskbar_fallback_panel_height: Option<u32>,
     component_history:
         std::collections::VecDeque<std::collections::BTreeMap<crate::components::Metric, f64>>,
     window_open: bool,
@@ -297,7 +308,6 @@ impl Monitor {
                                     .then(|| s.memory_kib as f64 * 100. / s.capacity as f64);
                                 this.tray.update_tooltip(s.cpu, mem_pct);
                                 this.record_components();
-                                this.update_overlay(cx);
                                 let sum = |i: usize| Some(s.rates[i]? + s.rates[i + 1]?);
                                 this.cpu_ui.record(&s.hw);
                                 this.history.push([
@@ -346,6 +356,8 @@ impl Monitor {
                                 if this.history.len() > 60 {
                                     this.history.remove(0);
                                 }
+                                this.update_overlay(cx);
+                                this.update_taskbar(cx);
                                 let current = s
                                     .rows
                                     .iter()
@@ -372,7 +384,7 @@ impl Monitor {
                     }
                 }
                 let Ok(delay) = view.update(cx, |this, _| {
-                    if this.component_settings.desktop {
+                    if this.component_settings.desktop || this.component_settings.taskbar.enabled {
                         1
                     } else if this.window_open {
                         this.interval
@@ -684,6 +696,15 @@ impl Monitor {
             overlay_signature: String::new(),
             overlay_position_pending: true,
             overlay_area: None,
+            taskbar: None,
+            taskbar_popup: None,
+            taskbar_generation: 0,
+            taskbar_popup_generation: 0,
+            taskbar_surface_key: String::new(),
+            taskbar_opening: false,
+            taskbar_hover: Default::default(),
+            taskbar_recent: Default::default(),
+            taskbar_fallback_panel_height: None,
             component_history: Default::default(),
             window_open: false,
             window_size: size(px(1000.), px(678.)),
@@ -746,6 +767,7 @@ impl Monitor {
         self.services_ui.clear_transient();
         self.startup_ui.clear_transient();
         self.connections_ui.clear_transient();
+        self.components_ui.clear_transient();
     }
 
     pub(super) fn remember_window_size(&mut self, window: &Window) {
@@ -1230,6 +1252,7 @@ impl Monitor {
 
     fn switch_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        self.components_ui.clear_transient();
         self.history_ui.close_menu();
         self.held = false;
         self.scrollbar_held.set(false);
@@ -2479,6 +2502,12 @@ impl Monitor {
         } else {
             match k.key.as_str() {
                 "escape" => {
+                    if self.page == Page::Components && !self.components_ui.label_edit_focused {
+                        self.components_ui.query.clear();
+                        self.blur_search();
+                        cx.notify();
+                        return;
+                    }
                     self.view.query.clear();
                     self.blur_search();
                 }
@@ -2776,6 +2805,22 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
             }
 
             let monitor = cx.new(|cx| Monitor::new(tray_runtime.handle.clone(), cx));
+            let display_monitor = monitor.downgrade();
+            cx.observe_displays(move |_, cx| {
+                let monitor = display_monitor.clone();
+                cx.defer(move |cx| {
+                    if let Some(monitor) = monitor.upgrade() {
+                        monitor.update(cx, |m, cx| {
+                            m.components_ui.cached_screens = None;
+                            m.taskbar_surface_key.clear();
+                            if m.component_settings.taskbar.enabled {
+                                m.update_taskbar(cx);
+                            }
+                        });
+                    }
+                });
+            })
+            .detach();
             let state = Rc::new(RefCell::new(MainWindowState {
                 handle: None,
                 window_icon: crate::tray::load_window_icon(),
@@ -2797,6 +2842,28 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
             let monitor_closed = monitor.clone();
             let tray_closed = tray_runtime.handle.clone();
             on_window_closed_deferred(cx, move |cx, closed_id| {
+                let popup_closed = monitor_closed
+                    .read(cx)
+                    .taskbar_popup
+                    .is_some_and(|h| h.window_id() == closed_id);
+                if popup_closed {
+                    monitor_closed.update(cx, |m, cx| {
+                        m.on_taskbar_popup_closed(cx);
+                    });
+                    return;
+                }
+                let taskbar_closed = monitor_closed
+                    .read(cx)
+                    .taskbar
+                    .is_some_and(|h| h.window_id() == closed_id);
+                if taskbar_closed {
+                    monitor_closed.update(cx, |m, cx| {
+                        m.taskbar = None;
+                        m.taskbar_surface_key.clear();
+                        m.close_taskbar_popup(cx);
+                    });
+                    return;
+                }
                 let overlay_closed = monitor_closed
                     .read(cx)
                     .overlay
@@ -2863,6 +2930,11 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
                                         }
                                     }
                                 });
+                                show_or_open_main_window(&state_cmd, &monitor_cmd, &tray_cmd, cx);
+                            });
+                        }
+                        crate::tray::TrayCommand::ShowCurrent => {
+                            let _ = cx.update(|cx| {
                                 show_or_open_main_window(&state_cmd, &monitor_cmd, &tray_cmd, cx);
                             });
                         }

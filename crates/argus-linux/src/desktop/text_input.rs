@@ -12,6 +12,7 @@ pub(super) enum Target {
     Startup,
     Connections,
     Components,
+    TaskbarLabel,
     HistoryMetric,
     HistoryProcess,
     ServiceNote,
@@ -21,6 +22,9 @@ pub(super) enum Target {
 
 impl Target {
     fn limit(self) -> Option<usize> {
+        if self == Self::TaskbarLabel {
+            return Some(24);
+        }
         matches!(
             self,
             Self::ServiceNote | Self::StartupNote | Self::ConnectionNote
@@ -229,6 +233,13 @@ impl Monitor {
     }
 
     pub(super) fn text_target(&self) -> Option<Target> {
+        if self.page == Page::Components
+            && self.search
+            && self.components_ui.label_edit.is_some()
+            && self.components_ui.label_edit_focused
+        {
+            return Some(Target::TaskbarLabel);
+        }
         if self.services_ui.note_modal.is_some() {
             return Some(Target::ServiceNote);
         }
@@ -261,6 +272,11 @@ impl Monitor {
             Target::Startup => Some(&self.startup_ui.query),
             Target::Connections => Some(&self.connections_ui.query),
             Target::Components => Some(&self.components_ui.query),
+            Target::TaskbarLabel => self
+                .components_ui
+                .label_edit
+                .as_ref()
+                .map(|(_, s)| s.as_str()),
             Target::HistoryMetric | Target::HistoryProcess => self.history_ui.text(target),
             Target::ServiceNote => self
                 .services_ui
@@ -287,6 +303,7 @@ impl Monitor {
             Target::Startup => Some(&mut self.startup_ui.query),
             Target::Connections => Some(&mut self.connections_ui.query),
             Target::Components => Some(&mut self.components_ui.query),
+            Target::TaskbarLabel => self.components_ui.label_edit.as_mut().map(|(_, s)| s),
             Target::HistoryMetric | Target::HistoryProcess => self.history_ui.text_mut(target),
             Target::ServiceNote => self.services_ui.note_modal.as_mut().map(|m| &mut m.draft),
             Target::StartupNote => self.startup_ui.note_modal.as_mut().map(|m| &mut m.draft),
@@ -376,6 +393,10 @@ impl Monitor {
         let Some(target) = self.text_target() else {
             return false;
         };
+        if target == Target::TaskbarLabel && matches!(k.key.as_str(), "enter" | "escape") {
+            self.finish_task_label(k.key == "enter", cx);
+            return true;
+        }
         self.sync_text(target);
         if k.modifiers.alt || k.modifiers.platform {
             return false;
@@ -808,5 +829,23 @@ mod tests {
         assert_eq!(state.selection, 0..0);
         state.move_cursor("end");
         assert_eq!(state.selection, 6..6);
+    }
+
+    #[test]
+    fn taskbar_label_enforces_24_char_limit_on_mixed_unicode() {
+        assert_eq!(Target::TaskbarLabel.limit(), Some(24));
+        let mut state = TextState::default();
+        let initial = "处理器😀内存占用率"; // 9 chars (10 UTF-16 units)
+        state.replace(None, initial, false, None, Target::TaskbarLabel.limit());
+        assert_eq!(state.snapshot, initial);
+
+        let extra = "一二三四五六七八九十甲乙丙丁😀戊己庚"; // 18 chars
+        state.replace(None, extra, false, None, Target::TaskbarLabel.limit());
+        assert_eq!(state.snapshot.chars().count(), 24);
+        assert_eq!(
+            state.snapshot,
+            "处理器😀内存占用率一二三四五六七八九十甲乙丙丁😀"
+        );
+        assert_eq!(state.selection, 26..26);
     }
 }

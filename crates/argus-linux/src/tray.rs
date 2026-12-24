@@ -255,6 +255,7 @@ pub fn format_usage_tooltip(
 pub enum TrayCommand {
     OpenMain,
     OpenComponents,
+    ShowCurrent,
     Quit,
     HostOffline,
 }
@@ -344,6 +345,7 @@ impl ControlReceiver {
 #[derive(Clone)]
 pub struct TrayHandle {
     active: Arc<AtomicBool>,
+    sni_item_count: Arc<AtomicUsize>,
     cmd_tx: TrayCommandSender,
     last_tooltip: Arc<Mutex<String>>,
     tooltip_template: String,
@@ -362,12 +364,22 @@ impl TrayHandle {
         self.active.load(Ordering::Acquire)
     }
 
+    /// Return the latest count of items registered with StatusNotifierWatcher.
+    pub fn sni_item_count(&self) -> usize {
+        self.sni_item_count.load(Ordering::Acquire)
+    }
+
     pub fn open_main(&self, components: bool) {
         self.cmd_tx.send(if components {
             TrayCommand::OpenComponents
         } else {
             TrayCommand::OpenMain
         });
+    }
+
+    /// Show or focus the main window while preserving the page already selected on `Monitor`.
+    pub fn show_main(&self) {
+        self.cmd_tx.send(TrayCommand::ShowCurrent);
     }
 
     /// Change tray registration without stopping the single-instance service.
@@ -1148,6 +1160,7 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
     let (cmd_tx, cmd_rx) = tray_command_channel();
     let (control_tx, control_rx) = control_channel();
     let active = Arc::new(AtomicBool::new(false));
+    let sni_item_count = Arc::new(AtomicUsize::new(0));
     let last_tooltip = Arc::new(Mutex::new(String::new()));
     let finished = Arc::new((Mutex::new(false), Condvar::new()));
     let sock_shutting_down = Arc::new(AtomicBool::new(false));
@@ -1187,6 +1200,7 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
     let (init_tx, init_rx) = mpsc::sync_channel::<bool>(1);
     let opts = *options;
     let active_bg = active.clone();
+    let sni_count_bg = sni_item_count.clone();
     let strings_bg = strings.clone();
     let cmd_tx_bg = cmd_tx.clone();
     let finished_bg = finished.clone();
@@ -1199,6 +1213,7 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
                 opts,
                 strings_bg,
                 active_bg,
+                sni_count_bg,
                 cmd_tx_bg,
                 control_rx,
                 init_tx,
@@ -1220,6 +1235,7 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
     TrayRuntime {
         handle: TrayHandle {
             active,
+            sni_item_count,
             cmd_tx,
             last_tooltip,
             tooltip_template: strings.tooltip.clone(),
@@ -1320,6 +1336,8 @@ enum LoopEvent {
     WatcherChanged(Option<zbus::fdo::NameOwnerChanged>),
     HostRegistered(Option<zbus::Result<zbus::Message>>),
     HostUnregistered(Option<zbus::Result<zbus::Message>>),
+    ItemRegistered(Option<zbus::Result<zbus::Message>>),
+    ItemUnregistered(Option<zbus::Result<zbus::Message>>),
 }
 
 async fn acquire_sni_service_name(conn: &Connection) -> String {
@@ -1344,6 +1362,22 @@ async fn acquire_sni_service_name(conn: &Connection) -> String {
     conn.unique_name()
         .map(|name| name.to_string())
         .unwrap_or_else(|| format!("org.kde.StatusNotifierItem-{pid}-1"))
+}
+
+async fn registered_sni_item_count(conn: &Connection) -> Option<usize> {
+    let reply = conn
+        .call_method(
+            Some(SNI_WATCHER_BUS_NAME),
+            SNI_WATCHER_OBJECT_PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(SNI_WATCHER_BUS_NAME, "RegisteredStatusNotifierItems"),
+        )
+        .await
+        .ok()?;
+    let value = reply.body().deserialize::<OwnedValue>().ok()?;
+    let items = Vec::<String>::try_from(value).ok()?;
+    Some(items.len())
 }
 
 async fn is_status_notifier_host_registered(conn: &Connection) -> Option<bool> {
@@ -1414,6 +1448,7 @@ async fn run_dbus_loop(
     options: LaunchOptions,
     strings: TrayStrings,
     active: Arc<AtomicBool>,
+    sni_item_count: Arc<AtomicUsize>,
     cmd_tx: TrayCommandSender,
     control_rx: ControlReceiver,
     init_tx: mpsc::SyncSender<bool>,
@@ -1517,6 +1552,9 @@ async fn run_dbus_loop(
     let mut host_reg_stream = watcher_signal_stream(&conn, "StatusNotifierHostRegistered").await;
     let mut host_unreg_stream =
         watcher_signal_stream(&conn, "StatusNotifierHostUnregistered").await;
+    let mut item_reg_stream = watcher_signal_stream(&conn, "StatusNotifierItemRegistered").await;
+    let mut item_unreg_stream =
+        watcher_signal_stream(&conn, "StatusNotifierItemUnregistered").await;
     if enabled {
         active.store(
             register_status_notifier_item(&conn, &sni_service_name).await,
@@ -1524,6 +1562,9 @@ async fn run_dbus_loop(
         );
     } else if !sni_service_name.starts_with(':') {
         let _ = conn.release_name(sni_service_name.as_str()).await;
+    }
+    if let Some(count) = registered_sni_item_count(&conn).await {
+        sni_item_count.store(count, Ordering::Release);
     }
 
     let _ = init_tx.try_send(false);
@@ -1547,6 +1588,16 @@ async fn run_dbus_loop(
                 && let Poll::Ready(signal) = Pin::new(stream).poll_next(cx)
             {
                 return Poll::Ready(LoopEvent::HostUnregistered(signal));
+            }
+            if let Some(stream) = item_reg_stream.as_mut()
+                && let Poll::Ready(signal) = Pin::new(stream).poll_next(cx)
+            {
+                return Poll::Ready(LoopEvent::ItemRegistered(signal));
+            }
+            if let Some(stream) = item_unreg_stream.as_mut()
+                && let Poll::Ready(signal) = Pin::new(stream).poll_next(cx)
+            {
+                return Poll::Ready(LoopEvent::ItemUnregistered(signal));
             }
             Poll::Pending
         })
@@ -1584,13 +1635,21 @@ async fn run_dbus_loop(
                 break;
             }
             LoopEvent::WatcherChanged(Some(signal)) => {
-                if enabled && let Ok(args) = signal.args() {
+                if let Ok(args) = signal.args() {
                     if args.new_owner().is_some() {
-                        let registered =
-                            register_status_notifier_item(&conn, &sni_service_name).await;
-                        set_active(registered);
+                        if enabled {
+                            let registered =
+                                register_status_notifier_item(&conn, &sni_service_name).await;
+                            set_active(registered);
+                        }
+                        if let Some(count) = registered_sni_item_count(&conn).await {
+                            sni_item_count.store(count, Ordering::Release);
+                        }
                     } else {
-                        set_active(false);
+                        if enabled {
+                            set_active(false);
+                        }
+                        sni_item_count.store(0, Ordering::Release);
                     }
                 }
             }
@@ -1616,6 +1675,17 @@ async fn run_dbus_loop(
             }
             LoopEvent::HostUnregistered(None) => {
                 host_unreg_stream = None;
+            }
+            LoopEvent::ItemRegistered(Some(_)) | LoopEvent::ItemUnregistered(Some(_)) => {
+                if let Some(count) = registered_sni_item_count(&conn).await {
+                    sni_item_count.store(count, Ordering::Release);
+                }
+            }
+            LoopEvent::ItemRegistered(None) => {
+                item_reg_stream = None;
+            }
+            LoopEvent::ItemUnregistered(None) => {
+                item_unreg_stream = None;
             }
         }
     }
@@ -1945,6 +2015,7 @@ mod tests {
         let handle = TrayHandle {
             cmd_tx: tray_command_channel().0,
             active: Arc::new(AtomicBool::new(false)),
+            sni_item_count: Arc::new(AtomicUsize::new(0)),
             last_tooltip: Arc::new(Mutex::new(String::new())),
             tooltip_template: "CPU {cpu}% | MEM {memory}%".into(),
             control_tx,

@@ -67,6 +67,153 @@ pub enum Reopen {
     Components,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskStyle {
+    #[default]
+    Label,
+    DoubleCurve,
+    Curve,
+    Capsule,
+    Large,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskColor {
+    Mono,
+    #[default]
+    Color,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskFormat {
+    #[default]
+    Standard,
+    Compact,
+    Smooth,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskPlacement {
+    #[default]
+    Tray,
+    Start,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskEdge {
+    #[default]
+    Auto,
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskAppearance {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskbarSettings {
+    pub enabled: bool,
+    pub selected: BTreeSet<Metric>,
+    pub order: Vec<Metric>,
+    pub labels: Vec<(Metric, String)>,
+    pub short_labels: bool,
+    pub style: TaskStyle,
+    pub label_color: TaskColor,
+    pub value_color: TaskColor,
+    pub colors: BTreeMap<String, u32>,
+    pub value_colors: BTreeMap<String, u32>,
+    pub appearance: TaskAppearance,
+    pub format: TaskFormat,
+    pub decimals: u8,
+    pub smoothing: u8,
+    pub compact_units: bool,
+    pub font_size: u8,
+    pub font_family: String,
+    pub bold: bool,
+    pub opacity: u8,
+    pub placement: TaskPlacement,
+    pub edge: TaskEdge,
+    pub offset: i16,
+    pub display: String,
+}
+
+impl Default for TaskbarSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            selected: ["cpu.usage", "memory.usage"]
+                .into_iter()
+                .map(|k| Metric::new(k, ""))
+                .collect(),
+            order: Vec::new(),
+            labels: Vec::new(),
+            short_labels: false,
+            style: TaskStyle::Label,
+            label_color: TaskColor::Color,
+            value_color: TaskColor::Mono,
+            colors: BTreeMap::new(),
+            value_colors: BTreeMap::new(),
+            appearance: TaskAppearance::Auto,
+            format: TaskFormat::Standard,
+            decimals: 0,
+            smoothing: 1,
+            compact_units: false,
+            font_size: 13,
+            font_family: String::new(),
+            bold: false,
+            opacity: 100,
+            placement: TaskPlacement::Tray,
+            edge: TaskEdge::Auto,
+            offset: 0,
+            display: String::new(),
+        }
+    }
+}
+
+impl TaskbarSettings {
+    pub fn ordered(&self, available: &[Metric]) -> Vec<Metric> {
+        Settings {
+            order: self.order.clone(),
+            ..Settings::default()
+        }
+        .ordered(available)
+    }
+
+    pub fn move_metric(&mut self, available: &[Metric], from: &Metric, to: &Metric, group: bool) {
+        let mut settings = Settings {
+            order: self.order.clone(),
+            ..Settings::default()
+        };
+        settings.move_metric(available, from, to, group);
+        self.order = settings.order;
+    }
+
+    pub fn label<'a>(&'a self, metric: &Metric) -> Option<&'a str> {
+        self.labels
+            .iter()
+            .find(|(m, _)| m == metric)
+            .map(|(_, s)| s.as_str())
+    }
+
+    pub fn set_label(&mut self, metric: Metric, label: String) {
+        self.labels.retain(|(m, _)| *m != metric);
+        let label = label.trim().chars().take(24).collect::<String>();
+        if !label.is_empty() {
+            self.labels.push((metric, label));
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -88,6 +235,7 @@ pub struct Settings {
     pub selected: BTreeSet<Metric>,
     pub order: Vec<Metric>,
     pub colors: BTreeMap<String, u32>,
+    pub taskbar: TaskbarSettings,
 }
 
 impl Default for Settings {
@@ -114,6 +262,7 @@ impl Default for Settings {
                 .collect(),
             order: Vec::new(),
             colors: BTreeMap::new(),
+            taskbar: TaskbarSettings::default(),
         }
     }
 }
@@ -134,6 +283,11 @@ impl Settings {
         };
         let mut settings: Self = serde_json::from_slice(&data).unwrap_or_default();
         settings.opacity = settings.opacity.clamp(30, 100);
+        settings.taskbar.opacity = settings.taskbar.opacity.clamp(30, 100);
+        settings.taskbar.font_size = settings.taskbar.font_size.clamp(10, 24);
+        settings.taskbar.decimals = settings.taskbar.decimals.min(2);
+        settings.taskbar.smoothing = settings.taskbar.smoothing.clamp(1, 10);
+        settings.taskbar.offset = settings.taskbar.offset.clamp(-1200, 2400);
         if ![3, 5, 10, 30, 60].contains(&settings.background_seconds) {
             settings.background_seconds = 5;
         }
@@ -338,15 +492,26 @@ pub struct Reading {
     pub value: f64,
     pub text: String,
     pub fraction: Option<f64>,
+    pub rates: Option<(f64, f64)>,
 }
 
-fn numeric(value: Option<f64>, suffix: &str, percent: bool) -> Option<Reading> {
+fn numeric_decimals(
+    value: Option<f64>,
+    decimals: usize,
+    suffix: &str,
+    percent: bool,
+) -> Option<Reading> {
     let value = value.filter(|v| v.is_finite() && *v >= 0.)?;
     Some(Reading {
         value,
-        text: format!("{value:.0}{suffix}"),
+        text: format!("{value:.decimals$}{suffix}"),
         fraction: percent.then_some((value / 100.).clamp(0., 1.)),
+        rates: None,
     })
+}
+
+fn numeric(value: Option<f64>, suffix: &str, percent: bool) -> Option<Reading> {
+    numeric_decimals(value, 0, suffix, percent)
 }
 
 pub fn metric_label(m: &Metric) -> &'static str {
@@ -372,11 +537,13 @@ pub fn reading(m: &Metric, s: &Sample) -> Option<Reading> {
     let gpu = || s.hw.gpus.iter().find(|g| g.id == m.device);
     let disk = || s.hw.disks.get(&m.device);
     let rate_pair = |a: Option<f64>, b: Option<f64>, first: &str, second: &str| {
-        let (a, b) = (a?, b?);
+        let a = a.filter(|v| v.is_finite() && *v >= 0.)?;
+        let b = b.filter(|v| v.is_finite() && *v >= 0.)?;
         Some(Reading {
             value: a + b,
             text: format!("{first} {}  {second} {}", super_rate(a), super_rate(b)),
             fraction: None,
+            rates: Some((a, b)),
         })
     };
     match m.kind.as_str() {
@@ -410,8 +577,9 @@ pub fn reading(m: &Metric, s: &Sample) -> Option<Reading> {
             "%",
             true,
         ),
-        "memory.used" => numeric(
+        "memory.used" => numeric_decimals(
             (s.capacity > 0).then(|| s.memory_kib as f64 / 1048576.),
+            1,
             " GiB",
             false,
         ),
@@ -423,7 +591,7 @@ pub fn reading(m: &Metric, s: &Sample) -> Option<Reading> {
         "gpu.vram" => {
             let g = gpu()?;
             let used = g.point.dedicated_used?;
-            let mut r = numeric(Some(used as f64 / 1073741824.), " GiB", false)?;
+            let mut r = numeric_decimals(Some(used as f64 / 1073741824.), 1, " GiB", false)?;
             r.fraction = (g.dedicated_total > 0)
                 .then(|| (used as f64 / g.dedicated_total as f64).clamp(0., 1.));
             Some(r)
@@ -443,13 +611,19 @@ pub fn reading(m: &Metric, s: &Sample) -> Option<Reading> {
             value: 0.,
             text: s.hw.uptime.clone(),
             fraction: None,
+            rates: None,
         }),
         _ => None,
     }
 }
 
-fn super_rate(v: f64) -> String {
-    if v >= 1_000_000. {
+pub fn super_rate(v: f64) -> String {
+    if !v.is_finite() || v < 0. {
+        return "0 KB/s".into();
+    }
+    if v >= 1_000_000_000. {
+        format!("{:.2} GB/s", v / 1e9)
+    } else if v >= 1_000_000. {
         format!("{:.1} MB/s", v / 1e6)
     } else {
         format!("{:.0} KB/s", v / 1000.)
@@ -493,5 +667,43 @@ mod tests {
         assert_eq!(restored.selected, settings.selected);
         assert!(reading(&Metric::new("gpu.usage", "missing"), &Sample::default()).is_none());
         assert!(numeric(Some(f64::NAN), "%", true).is_none());
+    }
+
+    #[test]
+    fn taskbar_settings_backcompat_clamp_and_label_truncation() {
+        // Older config files without a `taskbar` object deserialize cleanly.
+        let restored: Settings = serde_json::from_str(r#"{"tray":false}"#).unwrap();
+        assert!(!restored.tray);
+        assert!(!restored.taskbar.enabled);
+        assert!(!restored.taskbar.short_labels);
+        assert_eq!(restored.taskbar.appearance, TaskAppearance::Auto);
+        assert!(restored.taskbar.value_colors.is_empty());
+
+        let mut short_cfg = Settings::default();
+        short_cfg.taskbar.short_labels = true;
+        let roundtrip: Settings =
+            serde_json::from_str(&serde_json::to_string(&short_cfg).unwrap()).unwrap();
+        assert!(roundtrip.taskbar.short_labels);
+
+        let mut tb = TaskbarSettings::default();
+        let m = Metric::new("cpu.usage", "");
+        // 24 Unicode scalar limit (including Chinese and emoji) and whitespace trim.
+        tb.set_label(
+            m.clone(),
+            "  处理器😀一二三四五六七八九十甲乙丙丁戊己庚辛壬癸  ".into(),
+        );
+        let saved = tb.label(&m).unwrap();
+        assert_eq!(saved.chars().count(), 24);
+        assert!(saved.starts_with("处理器😀"));
+        // Empty / whitespace-only label clears the custom override.
+        tb.set_label(m.clone(), "   ".into());
+        assert!(tb.label(&m).is_none());
+
+        // Rate helper handles GB/s, MB/s, KB/s and invalid values safely.
+        assert_eq!(super_rate(2_500_000_000.), "2.50 GB/s");
+        assert_eq!(super_rate(1_500_000.), "1.5 MB/s");
+        assert_eq!(super_rate(42_000.), "42 KB/s");
+        assert_eq!(super_rate(f64::NAN), "0 KB/s");
+        assert_eq!(super_rate(-5.), "0 KB/s");
     }
 }

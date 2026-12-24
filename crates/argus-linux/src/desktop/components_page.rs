@@ -18,6 +18,7 @@ fn key_id(key: &str) -> usize {
         "grouping",
         "color",
         "opacity",
+        "taskbar",
     ]
     .iter()
     .position(|k| *k == key)
@@ -27,24 +28,72 @@ fn key_id(key: &str) -> usize {
 #[derive(Default)]
 pub(super) struct ComponentsUi {
     pub query: String,
-    section: usize,
-    scroll: gpui::ScrollHandle,
-    drag: Option<(Metric, bool)>,
-    error: bool,
+    pub(super) section: usize,
+    pub(super) scroll: gpui::ScrollHandle,
+    drag: Option<(bool, Metric, bool)>,
+    pub(super) error: bool,
     color_group: usize,
-    overlay_error: bool,
+    pub(super) overlay_error: bool,
+    pub(super) label_edit: Option<(Metric, String)>,
+    pub(super) label_edit_focused: bool,
+    pub(super) taskbar_error: bool,
+    task_font_menu: bool,
+    task_display_menu: bool,
+    task_color_group: usize,
+    task_color_for_value: bool,
+    pub(super) task_offset_preview: Option<i16>,
+    pub(super) task_offset_dragging: bool,
+    pub(super) taskbar_panel_edge: Option<c::TaskEdge>,
+    pub(super) taskbar_panel_thickness: Option<f32>,
+    cached_fonts: Option<Vec<String>>,
+    pub(super) cached_screens: Option<Vec<taskbar::Screen>>,
+}
+
+impl ComponentsUi {
+    pub(super) fn clear_transient(&mut self) {
+        self.label_edit = None;
+        self.label_edit_focused = false;
+        self.task_offset_dragging = false;
+        self.task_offset_preview = None;
+        self.drag = None;
+        self.task_font_menu = false;
+        self.task_display_menu = false;
+    }
+}
+
+pub(super) fn notice_banner(text: impl Into<gpui::SharedString>, error: bool) -> gpui::Div {
+    let (bg, border, fg) = if error {
+        (0xfef2f2, 0xf5c2c7, 0xb42318)
+    } else {
+        (0xfffbeb, 0xfde68a, 0x92400e)
+    };
+    div()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(border))
+        .bg(rgb(bg))
+        .px_3()
+        .py_2()
+        .text_size(px(12.))
+        .text_color(rgb(fg))
+        .child(text.into())
 }
 
 impl Monitor {
     pub(super) fn record_components(&mut self) {
         self.component_settings.initialize_devices(&self.sample);
-        let values = c::available(&self.sample)
+        let readings: std::collections::BTreeMap<_, _> = c::available(&self.sample)
             .into_iter()
             .filter_map(|m| {
                 let r = c::reading(&m, &self.sample)?;
-                Some((m, r.value))
+                Some((m, r))
             })
             .collect();
+        let values = readings.iter().map(|(m, r)| (m.clone(), r.value)).collect();
+        self.taskbar_recent.push_back(readings);
+        if self.taskbar_recent.len() > 10 {
+            self.taskbar_recent.pop_front();
+        }
         self.component_history.push_back(values);
         if self.component_history.len() > 60 {
             self.component_history.pop_front();
@@ -58,6 +107,7 @@ impl Monitor {
     ) {
         let tray = self.component_settings.tray;
         let position = self.component_settings.position;
+        let taskbar_enabled = self.component_settings.taskbar.enabled;
         change(&mut self.component_settings);
         if position != self.component_settings.position {
             self.overlay_signature.clear();
@@ -66,8 +116,17 @@ impl Monitor {
         if tray != self.component_settings.tray {
             self.tray.set_enabled(self.component_settings.tray);
         }
+        if taskbar_enabled != self.component_settings.taskbar.enabled
+            || self.components_ui.taskbar_error
+        {
+            self.taskbar_surface_key.clear();
+        }
+        if self.components_ui.cached_screens.is_none() && self.component_settings.taskbar.enabled {
+            self.components_ui.cached_screens = Some(taskbar::screens(cx));
+        }
         self.components_ui.error = self.component_settings.save().is_err();
         self.update_overlay(cx);
+        self.update_taskbar(cx);
         cx.notify();
     }
 
@@ -153,6 +212,7 @@ impl Monitor {
                                 "showTray" => s.tray = !s.tray,
                                 "keepRunning" => s.keep_running = !s.keep_running,
                                 "desktop" => s.desktop = !s.desktop,
+                                "taskbar" => s.taskbar.enabled = !s.taskbar.enabled,
                                 "topmost" => s.topmost = !s.topmost,
                                 "locked" => s.locked = !s.locked,
                                 "clickThrough" => s.click_through = !s.click_through,
@@ -186,7 +246,10 @@ impl Monitor {
                     .bg(rgb(if i == selected { 0xe2f0ff } else { 0xffffff }))
                     .child(text)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if key == "background" && this.component_settings.desktop {
+                        if key == "background"
+                            && (this.component_settings.desktop
+                                || this.component_settings.taskbar.enabled)
+                        {
                             return;
                         }
                         this.change_components(
@@ -307,10 +370,23 @@ impl Monitor {
         self.component_card("style", None, previews.into_any_element())
     }
 
-    fn readings_control(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn readings_control(&self, taskbar: bool, cx: &mut Context<Self>) -> gpui::Div {
         let groups = c::groups(&self.sample);
         let available: Vec<_> = groups.iter().flat_map(|g| g.metrics.clone()).collect();
-        let ordered = self.component_settings.ordered(&available);
+        let ordered = if taskbar {
+            self.component_settings.taskbar.ordered(&available)
+        } else {
+            self.component_settings.ordered(&available)
+        };
+        let ordered_selected: Vec<Metric> = if taskbar {
+            ordered
+                .iter()
+                .filter(|m| self.component_settings.taskbar.selected.contains(*m))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut groups: Vec<_> = groups
             .into_iter()
             .filter(|g| !g.metrics.is_empty())
@@ -335,10 +411,18 @@ impl Monitor {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
-                        if let Some((from, whole)) = this.components_ui.drag.take() {
+                        if let Some((from_taskbar, from, whole)) = this.components_ui.drag.take()
+                            && from_taskbar == taskbar
+                        {
                             let available = c::available(&this.sample);
                             this.change_components(
-                                |s| s.move_metric(&available, &from, &drop, whole),
+                                |s| {
+                                    if taskbar {
+                                        s.taskbar.move_metric(&available, &from, &drop, whole)
+                                    } else {
+                                        s.move_metric(&available, &from, &drop, whole)
+                                    }
+                                },
                                 cx,
                             );
                         }
@@ -346,14 +430,14 @@ impl Monitor {
                 )
                 .child(
                     div()
-                        .id(("group-drag", i))
+                        .id(("group-drag", i + if taskbar { 1000 } else { 0 }))
                         .cursor_pointer()
                         .text_color(rgb(MUTED))
                         .child("⠿")
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
-                                this.components_ui.drag = Some((drag.clone(), true));
+                                this.components_ui.drag = Some((taskbar, drag.clone(), true));
                                 cx.stop_propagation();
                             }),
                         ),
@@ -373,41 +457,66 @@ impl Monitor {
                         ),
                 );
             let mut metrics = group.metrics;
+            let editing_in_group = taskbar
+                && self
+                    .components_ui
+                    .label_edit
+                    .as_ref()
+                    .is_some_and(|(m, _)| metrics.contains(m));
             metrics.sort_by_key(|m| ordered.iter().position(|x| x == m).unwrap_or(usize::MAX));
             let mut options = div().flex().flex_wrap().flex_1().gap_2();
             for (j, metric) in metrics.into_iter().enumerate() {
-                let checked = self.component_settings.selected.contains(&metric);
+                let checked = if taskbar {
+                    self.component_settings.taskbar.selected.contains(&metric)
+                } else {
+                    self.component_settings.selected.contains(&metric)
+                };
                 let toggle = metric.clone();
                 let drag = metric.clone();
                 let drop = metric.clone();
+                let rename = metric.clone();
+                let ordered_selected = ordered_selected.clone();
                 options = options.child(
                     horizontal()
-                        .id(("metric", i * 16 + j))
+                        .id(("metric", i * 16 + j + if taskbar { 10000 } else { 0 }))
                         .gap_1()
                         .w(px(115.))
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
-                                if let Some((from, whole)) = this.components_ui.drag.take() {
-                                    let available = c::available(&this.sample);
-                                    this.change_components(
-                                        |s| s.move_metric(&available, &from, &drop, whole),
-                                        cx,
-                                    );
+                                if let Some((from_taskbar, from, whole)) =
+                                    this.components_ui.drag.take()
+                                {
+                                    if from_taskbar == taskbar {
+                                        let available = c::available(&this.sample);
+                                        this.change_components(
+                                            |s| {
+                                                if taskbar {
+                                                    s.taskbar.move_metric(
+                                                        &available, &from, &drop, whole,
+                                                    )
+                                                } else {
+                                                    s.move_metric(&available, &from, &drop, whole)
+                                                }
+                                            },
+                                            cx,
+                                        );
+                                    }
                                     cx.stop_propagation();
                                 }
                             }),
                         )
                         .child(
                             div()
-                                .id(("metric-drag", i * 16 + j))
+                                .id(("metric-drag", i * 16 + j + if taskbar { 10000 } else { 0 }))
                                 .text_color(rgb(MUTED))
                                 .cursor_pointer()
                                 .child("⠿")
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, _, _, cx| {
-                                        this.components_ui.drag = Some((drag.clone(), false));
+                                        this.components_ui.drag =
+                                            Some((taskbar, drag.clone(), false));
                                         cx.stop_propagation();
                                     }),
                                 ),
@@ -429,20 +538,76 @@ impl Monitor {
                                 )
                                 .child(c::metric_label(&metric))
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    if taskbar
+                                        && this
+                                            .component_settings
+                                            .taskbar
+                                            .selected
+                                            .contains(&toggle)
+                                        && this
+                                            .components_ui
+                                            .label_edit
+                                            .as_ref()
+                                            .is_some_and(|(m, _)| m == &toggle)
+                                    {
+                                        this.components_ui.label_edit = None;
+                                        if std::mem::take(
+                                            &mut this.components_ui.label_edit_focused,
+                                        ) {
+                                            this.blur_search();
+                                        }
+                                    }
                                     this.change_components(
                                         |s| {
-                                            if !s.selected.remove(&toggle) {
-                                                s.selected.insert(toggle.clone());
+                                            let selected = if taskbar {
+                                                &mut s.taskbar.selected
+                                            } else {
+                                                &mut s.selected
+                                            };
+                                            if !selected.remove(&toggle) {
+                                                selected.insert(toggle.clone());
                                             }
                                         },
                                         cx,
                                     )
                                 })),
-                        ),
+                        )
+                        .when(taskbar && checked, |d| {
+                            d.child(
+                                div()
+                                    .id(("task-rename", i * 16 + j))
+                                    .cursor_pointer()
+                                    .text_color(rgb(MUTED))
+                                    .child("✎")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let draft = this
+                                            .component_settings
+                                            .taskbar
+                                            .label(&rename)
+                                            .map(str::to_owned)
+                                            .unwrap_or_else(|| {
+                                                taskbar::default_metric_label(
+                                                    &rename,
+                                                    &ordered_selected,
+                                                    &this.sample,
+                                                )
+                                            });
+                                        this.components_ui.label_edit =
+                                            Some((rename.clone(), draft));
+                                        this.components_ui.label_edit_focused = true;
+                                        this.focus_search(cx);
+                                        this.focus.clone().focus(window, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
                 );
             }
             row = row.child(options);
             list = list.child(row);
+            if editing_in_group && let Some(editor) = self.task_label_editor(cx) {
+                list = list.child(editor);
+            }
         }
         self.component_card("readings", Some("readingsHelp"), list.into_any_element())
     }
@@ -471,22 +636,26 @@ impl Monitor {
                         d.text_color(rgb(MUTED)).child(tr("search"))
                     })
                     .when(!ui.query.is_empty(), |d| {
-                        d.child(self.input_text(&ui.query, self.search_caret.is_visible()))
+                        d.child(self.input_text(
+                            &ui.query,
+                            self.search_caret.is_visible() && !ui.label_edit_focused,
+                        ))
                     })
-                    .when(self.search, |d| {
+                    .when(self.search && !ui.label_edit_focused, |d| {
                         d.child(self.text_input_surface(cx, text_input::Target::Components))
                     }),
             )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, w, cx| {
+                    this.components_ui.label_edit_focused = false;
                     this.focus_search(cx);
                     this.focus.clone().focus(w, cx);
                     cx.notify();
                 }),
             );
         let mut sidebar = column().w(px(155.)).flex_shrink_0().gap_2().child(search);
-        for (i, key) in ["tray", "desktop"].into_iter().enumerate() {
+        for (i, key) in ["tray", "desktop", "taskbar"].into_iter().enumerate() {
             sidebar = sidebar.child(
                 horizontal()
                     .id(("component-section", i))
@@ -500,6 +669,9 @@ impl Monitor {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.components_ui.section = i;
                         this.components_ui.query.clear();
+                        this.components_ui.task_font_menu = false;
+                        this.components_ui.task_display_menu = false;
+                        this.components_ui.label_edit_focused = false;
                         this.components_ui.scroll.scroll_to_top_of_item(i);
                         this.blur_search();
                         cx.notify();
@@ -509,7 +681,7 @@ impl Monitor {
         let choices = |keys: &[&str]| keys.iter().map(|k| tr(k).to_owned()).collect();
         let background = self.choice_component(
             "background",
-            Some(if s.desktop {
+            Some(if s.desktop || s.taskbar.enabled {
                 "backgroundActive"
             } else {
                 "backgroundHelp"
@@ -554,7 +726,13 @@ impl Monitor {
             .gap_2()
             .child(div().text_size(px(17.)).child(tr("desktop")))
             .child(self.toggle_component("desktop", Some("desktopHelp"), s.desktop, cx))
-            .child(self.readings_control(cx))
+            .when(ui.overlay_error, |d| {
+                d.child(notice_banner(tr("overlayError"), true))
+            })
+            .when(self.overlay_fallback && s.desktop, |d| {
+                d.child(notice_banner(tr("overlayFallback"), false))
+            })
+            .child(self.readings_control(false, cx))
             .child(self.choice_component(
                 "layout",
                 Some("layoutHelp"),
@@ -728,6 +906,57 @@ impl Monitor {
             ]
             .iter()
             .any(|k| tr(k).to_lowercase().contains(&query) || k.contains(&query));
+        let show_taskbar = query.is_empty()
+            || [
+                "taskbar",
+                "taskLabelMode",
+                "taskLabelShort",
+                "taskLabelFull",
+                "taskbarStyle",
+                "taskLabel",
+                "taskDoubleCurve",
+                "curve",
+                "taskCapsule",
+                "taskLarge",
+                "taskbarFormat",
+                "taskStandard",
+                "taskCompact",
+                "taskSmooth",
+                "taskbarPosition",
+                "taskTray",
+                "taskStart",
+                "taskbarEdge",
+                "taskbarOffset",
+                "taskbarFont",
+                "taskFontSize",
+                "taskWeight",
+                "taskLabelColor",
+                "taskValueColor",
+                "taskAppearance",
+                "lightPanel",
+                "darkPanel",
+                "taskDecimals",
+                "taskSmoothing",
+                "taskUnits",
+                "opacity",
+                "display",
+                "readings",
+                "cpu",
+                "memory",
+                "gpu",
+                "disk",
+                "network",
+                "other",
+                "usage",
+                "temperature",
+                "frequency",
+                "power",
+                "fan",
+                "vram",
+                "uptime",
+            ]
+            .iter()
+            .any(|k| tr(k).to_lowercase().contains(&query) || k.to_lowercase().contains(&query));
         horizontal()
             .items_start()
             .flex_1()
@@ -738,31 +967,44 @@ impl Monitor {
             .child(sidebar)
             .child(
                 column()
-                    .id("component-scroll")
-                    .track_scroll(&ui.scroll)
-                    .overflow_y_scroll()
                     .w_full()
                     .max_w(px(850.))
                     .h_full()
-                    .gap_4()
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.components_ui.drag = None),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.components_ui.drag = None),
-                    )
-                    .when(ui.error, |d| d.child(tr("saveError")))
-                    .when(ui.overlay_error, |d| d.child(tr("overlayError")))
-                    .when(self.overlay_fallback && s.desktop, |d| {
-                        d.child(tr("overlayFallback"))
-                    })
-                    .child(if show_tray { tray } else { column() })
-                    .child(if show_desktop { desktop } else { column() }),
+                    .min_h_0()
+                    .gap_2()
+                    .when(ui.error, |d| d.child(notice_banner(tr("saveError"), true)))
+                    .child(
+                        column()
+                            .id("component-scroll")
+                            .track_scroll(&ui.scroll)
+                            .overflow_y_scroll()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .gap_4()
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| this.components_ui.drag = None),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| this.components_ui.drag = None),
+                            )
+                            .child(if show_tray { tray } else { column() })
+                            .child(if show_desktop { desktop } else { column() })
+                            .child(if show_taskbar {
+                                self.taskbar_settings(cx)
+                            } else {
+                                column()
+                            }),
+                    ),
             )
     }
 }
 
 mod overlay;
 pub(super) use overlay::Overlay;
+mod taskbar;
+pub(super) use taskbar::{Taskbar, TaskbarHoverState, TaskbarPopup};
+mod taskbar_hover;
+mod taskbar_settings;

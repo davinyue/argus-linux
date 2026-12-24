@@ -246,6 +246,43 @@ impl HistoryUi {
         self.search = matches!(menu, Menu::Main(_) | Menu::Right(_) | Menu::Add);
         self.hover = None;
     }
+    pub(super) fn select_group(
+        &mut self,
+        group: Group,
+        catalog: &std::collections::BTreeSet<Metric>,
+    ) {
+        let kind = match group {
+            Group::Cpu | Group::Gpu => Kind::Usage,
+            Group::Memory => Kind::Used,
+            Group::Battery => Kind::Charge,
+            Group::System => Kind::Processes,
+            Group::Disk | Group::Network => Kind::Traffic,
+        };
+        let mut target = Metric::new(group, kind, "");
+        if !catalog.contains(&target)
+            && let Some(matched) = catalog
+                .iter()
+                .find(|m| m.group == group && m.kind == kind)
+                .or_else(|| catalog.iter().find(|m| m.group == group))
+        {
+            target = matched.clone();
+        }
+        self.process_mode = false;
+        if self.tracks.is_empty() {
+            self.tracks.push(Track {
+                main: target,
+                right: None,
+            });
+        } else {
+            if self.tracks[0].right.as_ref() == Some(&target) {
+                self.tracks[0].right = None;
+            }
+            self.tracks[0].main = target;
+        }
+        self.close_menu();
+        self.hover = None;
+    }
+
     pub(super) fn split_dragging(&self) -> bool {
         self.split_drag.is_some()
     }
@@ -1834,5 +1871,31 @@ impl Monitor {
         }
         cx.notify();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn select_group_handles_empty_catalog_device_fallback_and_right_axis_dedup() {
+        let mut ui = HistoryUi::default();
+        let empty = BTreeSet::new();
+        ui.select_group(Group::Network, &empty);
+        assert!(!ui.process_mode);
+        assert_eq!(
+            ui.tracks[0].main,
+            Metric::new(Group::Network, Kind::Traffic, "")
+        );
+
+        let mut catalog = BTreeSet::new();
+        let gpu_dev = Metric::new(Group::Gpu, Kind::Usage, "card0");
+        catalog.insert(gpu_dev.clone());
+        ui.tracks[0].right = Some(gpu_dev.clone());
+        ui.select_group(Group::Gpu, &catalog);
+        assert_eq!(ui.tracks[0].main, gpu_dev);
+        assert_eq!(ui.tracks[0].right, None);
     }
 }
