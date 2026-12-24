@@ -1730,6 +1730,7 @@ struct TaskItem {
     name: String,
     text: String,
     rate_pair: Option<RatePair>,
+    split_rate: bool,
     history: Vec<f64>,
     ceiling: Option<f64>,
 }
@@ -2001,7 +2002,11 @@ fn task_items(m: &Monitor) -> Vec<TaskItem> {
                 let top_tag = if let Some(custom) = custom_label {
                     format!("{custom} {first}")
                 } else if multi_rate && !metric.device.is_empty() {
-                    format!("{} {first}", metric.device)
+                    if s.short_labels && !name.is_empty() {
+                        format!("{name} {first}")
+                    } else {
+                        format!("{} {first}", metric.device)
+                    }
                 } else {
                     first.to_owned()
                 };
@@ -2022,6 +2027,7 @@ fn task_items(m: &Monitor) -> Vec<TaskItem> {
                 name,
                 text: format_reading(metric, reading.as_ref(), &recent, s),
                 rate_pair,
+                split_rate: false,
                 history: m
                     .component_history
                     .iter()
@@ -2125,6 +2131,70 @@ fn is_stacked_rate(item: &TaskItem, s: &TaskbarSettings, paired: bool, vertical:
     item.rate_pair.is_some() && (paired || vertical || s.style == TaskStyle::Large)
 }
 
+/// Split bidirectional rate metrics (RX/TX or Read/Write) into two adjacent cells
+/// for single-row horizontal styles (`Curve`, `Capsule`, and short-panel single-row fallback)
+/// so each direction gets its own compact pill or independent sparkline.
+fn expand_display_items(
+    data: &[TaskItem],
+    s: &TaskbarSettings,
+    paired: bool,
+    vertical: bool,
+) -> Vec<TaskItem> {
+    let mut out = Vec::with_capacity(data.len() + 2);
+    for item in data {
+        if !is_stacked_rate(item, s, paired, vertical)
+            && let Some(rp) = &item.rate_pair
+        {
+            out.push(TaskItem {
+                metric: item.metric.clone(),
+                name: rp.top_tag.clone(),
+                text: rp.top_val.clone(),
+                rate_pair: None,
+                split_rate: true,
+                history: rp.top_history.clone(),
+                ceiling: None,
+            });
+            out.push(TaskItem {
+                metric: item.metric.clone(),
+                name: rp.bottom_tag.clone(),
+                text: rp.bottom_val.clone(),
+                rate_pair: None,
+                split_rate: true,
+                history: rp.bottom_history.clone(),
+                ceiling: None,
+            });
+        } else {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+fn is_monospace_font_family(family: &str) -> bool {
+    let lower = family.to_ascii_lowercase();
+    lower.contains("mono")
+        || lower.contains("code")
+        || lower.contains("consolas")
+        || lower.contains("courier")
+        || lower.contains("fixed")
+}
+
+fn estimated_char_width(c: char, font: f32, monospace: bool) -> f32 {
+    if monospace && c.is_ascii() {
+        return font * 0.62;
+    }
+    match c {
+        ' ' | '.' | ',' | ':' | ';' | '!' | 'i' | 'l' => font * 0.36,
+        '/' => font * 0.42,
+        '↓' | '↑' | '°' => font * 0.68,
+        '0'..='9' => font * 0.62,
+        '%' | 'W' | 'M' => font * 0.88,
+        'A'..='Z' => font * 0.72,
+        c if c.is_ascii() => font * 0.58,
+        _ => font,
+    }
+}
+
 enum PairedColumn<'a> {
     Stacked {
         idx: usize,
@@ -2168,14 +2238,16 @@ fn item_cell_size(
     vertical: bool,
 ) -> (f32, f32) {
     let font = row_font;
-    let bold_scale = if s.bold { 1.08 } else { 1.0 };
+    // Value text renders at MEDIUM weight even when `bold` is off.
+    let value_scale = if s.bold { 1.08 } else { 1.03 };
     let label_scale = if s.bold || s.short_labels { 1.08 } else { 1.0 };
+    let monospace = is_monospace_font_family(&s.font_family);
     let width_with = |text: &str, scale: f32| {
         text.chars()
-            .map(|c| (if c.is_ascii() { font * 0.65 } else { font }) * scale)
+            .map(|c| estimated_char_width(c, font, monospace) * scale)
             .sum::<f32>()
     };
-    let width = |text: &str| width_with(text, bold_scale);
+    let width = |text: &str| width_with(text, value_scale);
     let label_width = |text: &str| width_with(text, label_scale);
     let compact =
         s.format == TaskFormat::Compact || (s.format == TaskFormat::Custom && s.compact_units);
@@ -2184,36 +2256,36 @@ fn item_cell_size(
     } else {
         0
     };
+    let single_rate_sample = if s.format == TaskFormat::Custom {
+        match (compact, decimals) {
+            (true, 0) => "999M",
+            (true, 1) => "99.9M",
+            (true, _) => "99.99M",
+            (false, 0) => "999 KB/s",
+            (false, 1) => "99.9 MB/s",
+            (false, _) => "99.99 MB/s",
+        }
+    } else if compact {
+        "99.9M"
+    } else {
+        "999 KB/s"
+    };
     if is_stacked_rate(item, s, paired, vertical)
         && let Some(rp) = &item.rate_pair
     {
-        let single_sample = if s.format == TaskFormat::Custom {
-            match (compact, decimals) {
-                (true, 0) => "999M",
-                (true, 1) => "999.9M",
-                (true, _) => "999.99M",
-                (false, 0) => "999 MB/s",
-                (false, 1) => "999.9 MB/s",
-                (false, _) => "999.99 MB/s",
-            }
-        } else if compact {
-            "999.9M"
-        } else {
-            "999.9 MB/s"
-        };
         let tag_w = label_width(&rp.top_tag).max(label_width(&rp.bottom_tag));
-        let ref_w = width(single_sample);
+        let ref_w = width(single_rate_sample);
         let actual_w = width(&rp.top_val).max(width(&rp.bottom_val));
         let value = if actual_w <= ref_w {
             ref_w
         } else {
-            (actual_w / 16.).ceil() * 16.
+            (actual_w / 8.).ceil() * 8.
         };
         return match s.style {
-            TaskStyle::Label => (tag_w + value + 14., (font + 4.) * 2. + 2.),
-            TaskStyle::DoubleCurve => (tag_w + value + 18., (font + 7.) * 2. + 2.),
-            TaskStyle::Large => (tag_w + value * 1.05 + 16., font * 2.3 + 8.),
-            TaskStyle::Curve => ((tag_w + value + 18.).max(64.), (font + 3.) * 2. + 18.),
+            TaskStyle::Label => (tag_w + value + 15., (font + 4.) * 2. + 2.),
+            TaskStyle::DoubleCurve => (tag_w + value + 16., (font + 7.) * 2. + 2.),
+            TaskStyle::Large => (tag_w + value * 1.05 + 15., font * 2.3 + 8.),
+            TaskStyle::Curve => ((tag_w + value + 16.).max(64.), (font + 3.) * 2. + 18.),
             TaskStyle::Capsule => (
                 tag_w + value + if s.short_labels { 30. } else { 28. },
                 (font + 4.) * 2. + 10.,
@@ -2221,20 +2293,22 @@ fn item_cell_size(
         };
     }
     let label = label_width(&item.name);
-    let sample = if item.metric.kind.ends_with(".rate") {
+    let sample = if item.split_rate {
+        single_rate_sample
+    } else if item.metric.kind.ends_with(".rate") {
         if s.format == TaskFormat::Custom {
             match (compact, decimals) {
                 (true, 0) => "↓ 999M ↑ 999M",
-                (true, 1) => "↓ 999.9M ↑ 999.9M",
-                (true, _) => "↓ 999.99M ↑ 999.99M",
-                (false, 0) => "↓ 999 MB/s ↑ 999 MB/s",
-                (false, 1) => "↓ 999.9 MB/s ↑ 999.9 MB/s",
-                (false, _) => "↓ 999.99 MB/s ↑ 999.99 MB/s",
+                (true, 1) => "↓ 99.9M ↑ 99.9M",
+                (true, _) => "↓ 99.99M ↑ 99.99M",
+                (false, 0) => "↓ 999 KB/s ↑ 999 KB/s",
+                (false, 1) => "↓ 99.9 MB/s ↑ 99.9 MB/s",
+                (false, _) => "↓ 99.99 MB/s ↑ 99.99 MB/s",
             }
         } else if compact {
-            "↓ 999.9M ↑ 999.9M"
+            "↓ 99.9M ↑ 99.9M"
         } else {
-            "↓ 999.9 MB/s ↑ 999.9 MB/s"
+            "↓ 999 KB/s ↑ 999 KB/s"
         }
     } else if item.metric.kind.ends_with(".usage") || item.metric.kind.ends_with(".active") {
         match decimals {
@@ -2295,13 +2369,13 @@ fn item_cell_size(
     let value = if actual_w <= ref_w {
         ref_w
     } else {
-        (actual_w / 16.).ceil() * 16.
+        (actual_w / 8.).ceil() * 8.
     };
     let gap_pad = if item.name.is_empty() { 4. } else { 0. };
     match s.style {
-        TaskStyle::Label => (label + value + 14. - gap_pad, font + 4.),
-        TaskStyle::DoubleCurve => (label + value + 18. - gap_pad, font + 7.),
-        TaskStyle::Curve => ((label + value + 18. - gap_pad).max(64.), font + 19.),
+        TaskStyle::Label => (label + value + 15. - gap_pad, font + 4.),
+        TaskStyle::DoubleCurve => (label + value + 16. - gap_pad, font + 7.),
+        TaskStyle::Curve => ((label + value + 16. - gap_pad).max(64.), font + 19.),
         TaskStyle::Capsule => (
             label
                 + value
@@ -2394,6 +2468,15 @@ fn visible_bar(
     let mut count = items.len().saturating_sub(1);
     while count > 0
         && length(bar_size(&items[..count], s, vertical, paired, row_font)) + 24. > limit
+    {
+        count -= 1;
+    }
+    // Keep split RX/TX or Read/Write pairs together instead of clipping only the second half.
+    if count > 0
+        && count < items.len()
+        && items[count - 1].split_rate
+        && items[count].split_rate
+        && items[count - 1].metric == items[count].metric
     {
         count -= 1;
     }
@@ -2813,7 +2896,8 @@ impl Taskbar {
                 };
                 let border_alpha = if dark { 0x68 } else { 0x55 };
                 base.gap_2()
-                    .justify_between()
+                    .when(has_label, |d| d.justify_between())
+                    .when(!has_label, |d| d.justify_center())
                     .px_2()
                     .rounded_md()
                     .bg(gpui::rgba((label_color << 8) | bg_alpha))
@@ -2822,19 +2906,26 @@ impl Taskbar {
                     .when(has_label, |d| d.child(label()))
                     .child(value())
             }
-            TaskStyle::Capsule => base
-                .gap_1()
-                .px_2()
-                .rounded_full()
-                .bg(gpui::rgba(match (dark, hovered) {
-                    (true, true) => 0xffffff34,
-                    (true, false) => 0xffffff1e,
-                    (false, true) => 0x00000028,
-                    (false, false) => 0x00000018,
-                }))
-                .child(div().size(px(6.)).rounded_full().bg(rgb(label_color)))
-                .when(has_label, |d| d.child(label()))
-                .child(value()),
+            TaskStyle::Capsule => {
+                let dot = div().size(px(6.)).rounded_full().bg(rgb(label_color));
+                let pill = base
+                    .px_2()
+                    .rounded_full()
+                    .bg(gpui::rgba(match (dark, hovered) {
+                        (true, true) => 0xffffff34,
+                        (true, false) => 0xffffff1e,
+                        (false, true) => 0x00000028,
+                        (false, false) => 0x00000018,
+                    }));
+                if has_label {
+                    pill.gap_2()
+                        .justify_between()
+                        .child(horizontal().gap_1().child(dot).child(label()))
+                        .child(value())
+                } else {
+                    pill.gap_1().justify_center().child(dot).child(value())
+                }
+            }
             TaskStyle::Large => base
                 .flex_col()
                 .justify_center()
@@ -3002,6 +3093,7 @@ pub(super) fn style_preview(style: TaskStyle, short_labels: bool) -> gpui::Div {
             name: if short_labels { "C" } else { "CPU" }.into(),
             text: "6%".into(),
             rate_pair: None,
+            split_rate: false,
             history: vec![4., 7., 5., 9., 6., 8., 6.],
             ceiling: Some(100.),
         },
@@ -3017,6 +3109,7 @@ pub(super) fn style_preview(style: TaskStyle, short_labels: bool) -> gpui::Div {
             },
             text: "52 °C".into(),
             rate_pair: None,
+            split_rate: false,
             history: vec![48., 50., 49., 53., 51., 52.],
             ceiling: None,
         },
@@ -3478,6 +3571,7 @@ struct BarLayout {
     edge: Edge,
     panel_thickness: Option<f32>,
     render_settings: TaskbarSettings,
+    items: Vec<TaskItem>,
     paired: bool,
     row_font: f32,
     fallback_height: Option<u32>,
@@ -3521,8 +3615,9 @@ fn compute_bar_layout(
     let reserve = total_reserve(auto_reserve, settings.offset);
     let (render_settings, paired, fallback_height) = fit_style(settings, vertical, thickness);
     let row_font = effective_row_font(&render_settings, paired, thickness);
+    let items = expand_display_items(data, &render_settings, paired, vertical);
     let (bar_count, dimensions) = visible_bar(
-        data,
+        &items,
         &render_settings,
         vertical,
         paired,
@@ -3534,6 +3629,7 @@ fn compute_bar_layout(
         edge,
         panel_thickness: thickness,
         render_settings,
+        items,
         paired,
         row_font,
         fallback_height,
@@ -4385,7 +4481,7 @@ impl Monitor {
                     window.resize(layout.bounds.size);
                 }
                 bar.settings = layout.render_settings;
-                bar.items = data.clone();
+                bar.items = layout.items;
                 bar.edge = layout.edge;
                 bar.bar_count = layout.bar_count;
                 bar.bar_size = layout.dimensions;
@@ -4522,7 +4618,7 @@ impl Monitor {
             window.set_window_title("Argus Taskbar Monitor");
             cx.new(|_| Taskbar {
                 settings: layout.render_settings,
-                items: data,
+                items: layout.items,
                 edge: layout.edge,
                 bar_count: layout.bar_count,
                 bar_size: layout.dimensions,
@@ -4599,6 +4695,7 @@ mod tests {
             name: name.into(),
             text: text.into(),
             rate_pair: None,
+            split_rate: false,
             history: vec![],
             ceiling: None,
         }
@@ -4627,6 +4724,7 @@ mod tests {
                 top_history: vec![10., 20.],
                 bottom_history: vec![5., 15.],
             }),
+            split_rate: false,
             history: vec![15., 35.],
             ceiling: None,
         }
@@ -5324,11 +5422,19 @@ plugin=org.kde.plasma.digitalclock
         assert_eq!(ch, 13. + 19.);
 
         let font = 13.0_f32;
-        let label_plus_value = "CPU".len() as f32 * font * 0.65 + "100%".len() as f32 * font * 0.65;
-        assert!(cw_low >= label_plus_value);
+        let label_plus_value: f32 = "CPU"
+            .chars()
+            .map(|c| estimated_char_width(c, font, false))
+            .sum::<f32>()
+            + "100%"
+                .chars()
+                .map(|c| estimated_char_width(c, font, false) * 1.03)
+                .sum::<f32>();
+        assert!(cw_low >= label_plus_value + 16.);
 
         let (cap_w, cap_h) = cell_size(&low, &capsule, 13.);
-        assert!(cap_w >= label_plus_value + 36.);
+        // Full Capsule fixed chrome: px_2 (16) + dot (6) + gap_1 (4) + gap_2 (8) = 34px + margin.
+        assert!(cap_w >= label_plus_value + 34.);
         assert_eq!(cap_h, 13. + 12.);
     }
 
@@ -5714,17 +5820,104 @@ plugin=org.kde.plasma.digitalclock
         let full_w = item_cell_size(&full_cpu, &full_capsule, 13., false, false).0;
         assert!(short_w < full_w);
         // Short-label Capsule reserves 26px fixed chrome (px_2 + gap_2 + border_1) + breathing room.
-        let min_short_text_w = 13. * 0.65 * 1.08 + 4. * 13. * 0.65;
+        let min_short_text_w = estimated_char_width('C', 13., false) * 1.08
+            + "100%"
+                .chars()
+                .map(|c| estimated_char_width(c, 13., false) * 1.03)
+                .sum::<f32>();
         assert!(short_w >= min_short_text_w + 26.);
 
-        // Empty-label short Capsule (e.g. network.rate) still clears px_2 + border_1 (18px).
+        // Curve and Capsule split bidirectional rates into two compact independent cells
+        // sharing the same HoverTarget with dedicated RX/TX histories.
         let short_net = make_rate_item("network.rate", "", "↓", "22 KB/s", "↑", "228 KB/s");
-        let net_cap_w = item_cell_size(&short_net, &short_capsule, 13., false, false).0;
-        let min_net_w = "↓ 999.9 MB/s ↑ 999.9 MB/s"
-            .chars()
-            .map(|c| if c.is_ascii() { 13. * 0.65 } else { 13. })
-            .sum::<f32>();
-        assert!(net_cap_w >= min_net_w + 18.);
+        let split_capsule = expand_display_items(
+            std::slice::from_ref(&short_net),
+            &short_capsule,
+            false,
+            false,
+        );
+        assert_eq!(split_capsule.len(), 2);
+        assert_eq!(split_capsule[0].name, "↓");
+        assert_eq!(split_capsule[0].text, "22 KB/s");
+        assert_eq!(split_capsule[0].history, vec![10., 20.]);
+        assert!(split_capsule[0].split_rate);
+        assert_eq!(split_capsule[1].name, "↑");
+        assert_eq!(split_capsule[1].text, "228 KB/s");
+        assert_eq!(split_capsule[1].history, vec![5., 15.]);
+        let rx_cap_w = item_cell_size(&split_capsule[0], &short_capsule, 12., false, false).0;
+        let rx_min_w = estimated_char_width('↓', 12., false) * 1.08
+            + "999 KB/s"
+                .chars()
+                .map(|c| estimated_char_width(c, 12., false) * 1.03)
+                .sum::<f32>();
+        assert!(rx_cap_w >= rx_min_w + 26.);
+        assert!(
+            rx_cap_w < 104.,
+            "split capsule cell should stay compact: {rx_cap_w}"
+        );
+
+        let curve = TaskbarSettings {
+            style: TaskStyle::Curve,
+            short_labels: true,
+            ..Default::default()
+        };
+        let split_curve =
+            expand_display_items(std::slice::from_ref(&short_net), &curve, false, false);
+        assert_eq!(split_curve.len(), 2);
+        assert_eq!(split_curve[0].history, vec![10., 20.]);
+        assert_eq!(split_curve[1].history, vec![5., 15.]);
+        let net_target = HoverTarget {
+            group: "network".into(),
+            device: String::new(),
+        };
+        let union_rect =
+            hover_anchor_rect(&split_curve, 2, &curve, false, false, 12., &net_target).unwrap();
+        let single_curve_w = item_cell_size(&split_curve[0], &curve, 12., false, false).0;
+        assert!(
+            (f32::from(union_rect.size.width) - (single_curve_w * 2. + 2.)).abs() < 0.5,
+            "hover anchor must span both split RX and TX cells"
+        );
+
+        // Overflow truncation keeps split RX/TX pairs intact instead of leaving only RX visible.
+        let cpu_and_net = vec![
+            short_cpu.clone(),
+            split_curve[0].clone(),
+            split_curve[1].clone(),
+        ];
+        let limit_between_pair = bar_size(&cpu_and_net[..2], &curve, false, false, 12.).0 + 26.;
+        let (kept, _) = visible_bar(&cpu_and_net, &curve, false, false, 12., limit_between_pair);
+        assert_eq!(kept, 1, "should not split RX/TX pair across ellipsis");
+
+        // Label paired & Large stacked stay compact while preserving horizontal clearance
+        // (including monospace fonts).
+        let label_paired = TaskbarSettings {
+            style: TaskStyle::Label,
+            short_labels: true,
+            ..Default::default()
+        };
+        let label_stack_w = item_cell_size(&short_net, &label_paired, 12., true, false).0;
+        assert!(label_stack_w >= rx_min_w + 14.);
+        assert!(
+            label_stack_w < 88.,
+            "paired label stacked rate should stay compact: {label_stack_w}"
+        );
+        let mono_label = TaskbarSettings {
+            font_family: "DejaVu Sans Mono".into(),
+            ..label_paired.clone()
+        };
+        let mono_stack_w = item_cell_size(&short_net, &mono_label, 12., true, false).0;
+        assert!(mono_stack_w > label_stack_w);
+        let large_short = TaskbarSettings {
+            style: TaskStyle::Large,
+            short_labels: true,
+            ..Default::default()
+        };
+        let large_stack_w = item_cell_size(&short_net, &large_short, 12., false, false).0;
+        assert!(large_stack_w >= rx_min_w + 14.);
+        assert!(
+            large_stack_w < 92.,
+            "large stacked rate should stay compact: {large_stack_w}"
+        );
 
         // Vertical stacked Capsule with short_labels reserves >= vertical stacked chrome (22px).
         let v_short_w = item_cell_size(&short_net, &short_capsule, 13., false, true).0;
