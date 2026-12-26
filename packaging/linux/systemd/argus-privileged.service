@@ -1,0 +1,34 @@
+[Unit]
+Description=Argus Privileged Helper Service
+Documentation=https://github.com/davinyue/argus-linux
+Requires=argus-privileged.socket
+After=argus-privileged.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/argus-privileged-helper
+User=root
+Group=root
+CapabilityBoundingSet=CAP_KILL CAP_NET_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN CAP_SYS_PTRACE
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=-/etc/systemd/system -/etc/systemd/user -/etc/crontab -/etc/cron.d -/run/systemd/system -/usr/local/lib/systemd/system -/usr/local/lib/systemd/user -/lib/systemd/system -/lib/systemd/user -/usr/lib/systemd/system -/usr/lib/systemd/user
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @raw-io @module @clock @reboot @swap @cpu-emulation @obsolete @debug
+InaccessiblePaths=-/etc/shadow -/etc/gshadow -/etc/sudoers -/etc/sudoers.d -/etc/ssl/private -/etc/ssh
+UMask=0077

@@ -2266,6 +2266,13 @@ fn toggle_timer(
     if !is_valid_timer_unit(unit) {
         return Err(ActionError::InvalidUnit);
     }
+    if scope == ServiceScope::System
+        && !is_root()
+        && let Some(res) =
+            crate::privileged::try_timer_toggle(unit, unit_file_state, is_static, enabled)
+    {
+        return res;
+    }
 
     let privileged = scope == ServiceScope::System;
     let user_flag = if scope == ServiceScope::User {
@@ -2338,6 +2345,11 @@ fn delete_custom_timer(
     let path_str = fragment_path.to_str().ok_or(ActionError::InvalidUnit)?;
 
     if is_system || scope == ServiceScope::System {
+        if !is_root()
+            && let Some(res) = crate::privileged::try_timer_delete(unit, path_str)
+        {
+            return res;
+        }
         let script = "\
             systemctl stop -- \"$1\" 2>/dev/null || true; \
             systemctl disable -- \"$1\" 2>/dev/null || true; \
@@ -2812,6 +2824,12 @@ fn toggle_system_cron(
             fs::read_to_string(file).map_err(|e| map_io_error("读取系统计划任务失败", e))?;
         let updated = toggle_cron_line(&content, raw_line, enabled, occurrence)?;
         return write_file_atomic(file, &updated, true);
+    }
+
+    if let Some(res) =
+        crate::privileged::try_system_cron_toggle(file, raw_line, enabled, occurrence)
+    {
+        return res;
     }
 
     let file_str = file.to_str().ok_or(ActionError::InvalidUnit)?;

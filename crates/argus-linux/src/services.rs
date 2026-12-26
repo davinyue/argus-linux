@@ -1401,6 +1401,16 @@ pub fn control_service(
     if !is_valid_unit_name(unit) {
         return Err(ActionError::InvalidUnit);
     }
+    if scope == ServiceScope::System && !is_root() {
+        let mapped = match action {
+            ServiceAction::Start => crate::privileged_proto::ServiceControlAction::Start,
+            ServiceAction::Stop => crate::privileged_proto::ServiceControlAction::Stop,
+            ServiceAction::Restart => crate::privileged_proto::ServiceControlAction::Restart,
+        };
+        if let Some(res) = crate::privileged::try_service_control(unit, mapped) {
+            return res;
+        }
+    }
     let verb = match action {
         ServiceAction::Start => "start",
         ServiceAction::Stop => "stop",
@@ -1421,6 +1431,21 @@ pub fn set_start_type(
 ) -> Result<(), ActionError> {
     if !is_valid_unit_name(unit) {
         return Err(ActionError::InvalidUnit);
+    }
+    if scope == ServiceScope::System && !is_root() {
+        let mapped = match target {
+            StartTypeChoice::Auto => crate::privileged_proto::ServiceStartTypeTarget::Auto,
+            StartTypeChoice::Manual => crate::privileged_proto::ServiceStartTypeTarget::Manual,
+            StartTypeChoice::Disabled => crate::privileged_proto::ServiceStartTypeTarget::Disabled,
+        };
+        if let Some(res) = crate::privileged::try_service_set_start_type(
+            unit,
+            unit_file_state,
+            current == Some(StartType::Disabled),
+            mapped,
+        ) {
+            return res;
+        }
     }
 
     let privileged = scope == ServiceScope::System;
@@ -1518,6 +1543,11 @@ pub fn delete_service(
     };
 
     if scope == ServiceScope::System {
+        if !is_root()
+            && let Some(res) = crate::privileged::try_service_delete_system(unit, Some(&unit_path))
+        {
+            return res;
+        }
         let script = "\
             systemctl stop -- \"$1\" 2>/dev/null || true; \
             systemctl disable -- \"$1\" 2>/dev/null || true; \
@@ -1532,7 +1562,18 @@ pub fn delete_service(
     if is_root_owned_user_unit_path(&unit_path) {
         // Authenticate and remove the root-owned unit file first so cancelling
         // Polkit authorization leaves running user services completely untouched.
-        run_command(true, "rm", &["-f", "--", &unit_path])?;
+        let removed_via_service = if !is_root() {
+            match crate::privileged::try_service_delete_user_root_file(unit, &unit_path) {
+                Some(Ok(())) => true,
+                Some(Err(err)) => return Err(err),
+                None => false,
+            }
+        } else {
+            false
+        };
+        if !removed_via_service {
+            run_command(true, "rm", &["-f", "--", &unit_path])?;
+        }
         let _ = run_command(false, "systemctl", &["--user", "stop", "--", unit]);
         let _ = run_command(false, "systemctl", &["--user", "disable", "--", unit]);
         if !user_cfg_unit.is_empty() && Path::new(&user_cfg_unit).symlink_metadata().is_ok() {

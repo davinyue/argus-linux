@@ -96,6 +96,9 @@ impl Cpu {
     }
 
     fn energy(&mut self, old: &Self) {
+        if !crate::settings::kernel_sensors_enabled() {
+            return;
+        }
         if !fs::read_to_string("/sys/class/powercap/intel-rapl:0/name")
             .is_ok_and(|v| v.trim() == "package-0")
         {
@@ -119,7 +122,8 @@ impl Cpu {
                 .socket_retry
                 .is_none_or(|t| t.elapsed().as_secs() >= SOCKET_RETRY_SECS)
         {
-            if let Some(snap) = crate::rapl::read_via_socket() {
+            if let Some(snap) = crate::privileged::read_rapl().or_else(crate::rapl::read_via_socket)
+            {
                 self.socket_retry = None;
                 self.apply_socket_snapshot(old, snap, cores, Instant::now());
                 return;

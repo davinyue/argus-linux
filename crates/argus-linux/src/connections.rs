@@ -889,7 +889,9 @@ impl CloseConnectionError {
     }
 }
 
-pub fn build_ss_kill_args(item: &ConnectionItem) -> Result<Vec<String>, CloseConnectionError> {
+fn parse_kill_endpoints(
+    item: &ConnectionItem,
+) -> Result<(IpAddr, IpAddr, u16), CloseConnectionError> {
     if !item.can_close() {
         return Err(CloseConnectionError::Unsupported);
     }
@@ -907,7 +909,21 @@ pub fn build_ss_kill_args(item: &ConnectionItem) -> Result<Vec<String>, CloseCon
     let rport = item.remote_port.ok_or(CloseConnectionError::Unsupported)?;
 
     match (item.ipv6, local_ip, remote_ip) {
-        (false, IpAddr::V4(_), IpAddr::V4(_)) => Ok(vec![
+        (false, IpAddr::V4(_), IpAddr::V4(_)) | (true, IpAddr::V6(_), IpAddr::V6(_)) => {
+            Ok((local_ip, remote_ip, rport))
+        }
+        _ => Err(CloseConnectionError::Unsupported),
+    }
+}
+
+fn build_ss_kill_args_from(
+    local_ip: IpAddr,
+    local_port: u16,
+    remote_ip: IpAddr,
+    remote_port: u16,
+) -> Vec<String> {
+    match (local_ip, remote_ip) {
+        (IpAddr::V4(_), IpAddr::V4(_)) => vec![
             "-K".to_owned(),
             "-t".to_owned(),
             "-4".to_owned(),
@@ -917,14 +933,14 @@ pub fn build_ss_kill_args(item: &ConnectionItem) -> Result<Vec<String>, CloseCon
             local_ip.to_string(),
             "sport".to_owned(),
             "=".to_owned(),
-            format!(":{}", item.local_port),
+            format!(":{local_port}"),
             "dst".to_owned(),
             remote_ip.to_string(),
             "dport".to_owned(),
             "=".to_owned(),
-            format!(":{rport}"),
-        ]),
-        (true, IpAddr::V6(_), IpAddr::V6(_)) => Ok(vec![
+            format!(":{remote_port}"),
+        ],
+        (IpAddr::V6(_), IpAddr::V6(_)) => vec![
             "-K".to_owned(),
             "-t".to_owned(),
             "-6".to_owned(),
@@ -934,15 +950,26 @@ pub fn build_ss_kill_args(item: &ConnectionItem) -> Result<Vec<String>, CloseCon
             format!("[{local_ip}]"),
             "sport".to_owned(),
             "=".to_owned(),
-            format!(":{}", item.local_port),
+            format!(":{local_port}"),
             "dst".to_owned(),
             format!("[{remote_ip}]"),
             "dport".to_owned(),
             "=".to_owned(),
-            format!(":{rport}"),
-        ]),
-        _ => Err(CloseConnectionError::Unsupported),
+            format!(":{remote_port}"),
+        ],
+        _ => unreachable!("parse_kill_endpoints guarantees matching IP address families"),
     }
+}
+
+#[cfg(test)]
+pub fn build_ss_kill_args(item: &ConnectionItem) -> Result<Vec<String>, CloseConnectionError> {
+    let (local_ip, remote_ip, rport) = parse_kill_endpoints(item)?;
+    Ok(build_ss_kill_args_from(
+        local_ip,
+        item.local_port,
+        remote_ip,
+        rport,
+    ))
 }
 
 fn find_binary(candidates: &[&'static str]) -> Option<&'static str> {
@@ -1023,11 +1050,26 @@ pub fn classify_ss_kill_output(
 }
 
 pub fn close_connection(item: &ConnectionItem) -> Result<(), CloseConnectionError> {
-    let args = build_ss_kill_args(item)?;
+    let (local_ip, remote_ip, remote_port) = parse_kill_endpoints(item)?;
+    let args = build_ss_kill_args_from(local_ip, item.local_port, remote_ip, remote_port);
+    let privileged = !is_root();
+    if privileged {
+        let local_str = local_ip.to_string();
+        let remote_str = remote_ip.to_string();
+        if let Some(res) = crate::privileged::try_close_connection(
+            item.ipv6,
+            &local_str,
+            item.local_port,
+            &remote_str,
+            remote_port,
+        ) {
+            return res;
+        }
+    }
+
     let ss_bin = find_binary(&SS_CANDIDATES)
         .ok_or_else(|| CloseConnectionError::Failed("未找到 ss 工具，无法断开连接".to_owned()))?;
 
-    let privileged = !is_root();
     let mut cmd = if privileged {
         let mut c = Command::new("/usr/bin/pkexec");
         c.arg(ss_bin);
@@ -1290,6 +1332,36 @@ fn run_privileged_end_processes(
 ) -> Result<HashMap<u32, Result<(), EndProcessError>>, EndProcessError> {
     if specs.is_empty() {
         return Ok(HashMap::new());
+    }
+
+    if !is_root()
+        && let Some(res) = crate::privileged::try_end_processes(specs)
+    {
+        return res.map(|items| {
+            items
+                .into_iter()
+                .map(|item| {
+                    let mapped = match item.outcome {
+                        crate::privileged_proto::EndProcessOutcome::Ok => Ok(()),
+                        crate::privileged_proto::EndProcessOutcome::NotFound => {
+                            Err(EndProcessError::NotFound)
+                        }
+                        crate::privileged_proto::EndProcessOutcome::Stale => {
+                            Err(EndProcessError::StaleProcess)
+                        }
+                        crate::privileged_proto::EndProcessOutcome::Refused => {
+                            Err(EndProcessError::Refused)
+                        }
+                        crate::privileged_proto::EndProcessOutcome::Error => {
+                            Err(EndProcessError::Failed(
+                                item.message.unwrap_or_else(|| "结束进程失败".to_owned()),
+                            ))
+                        }
+                    };
+                    (item.pid, mapped)
+                })
+                .collect()
+        });
     }
 
     let args: Vec<String> = specs

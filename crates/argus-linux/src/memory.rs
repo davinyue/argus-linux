@@ -2,7 +2,8 @@ use crate::sample::field;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    sync::OnceLock,
+    path::Path,
+    sync::{Arc, RwLock},
 };
 
 #[derive(Default)]
@@ -140,31 +141,59 @@ impl Inventory {
         }
     }
 }
-pub fn inventory() -> &'static Inventory {
-    static INFO: OnceLock<Inventory> = OnceLock::new();
-    static WITH_MODULE: OnceLock<Inventory> = OnceLock::new();
-    let cache = if std::path::Path::new("/sys/kernel/argus_memory/umc").exists() {
-        &WITH_MODULE
-    } else {
-        &INFO
-    };
-    cache.get_or_init(|| {
-        let mut info =
-            Inventory::parse(&fs::read_to_string("/run/udev/data/+dmi:id").unwrap_or_default());
-        if info.kind == "DDR4" {
-            let profiles = crate::dram::profiles();
-            for slot in info.slots.values_mut().filter(|s| s.size > 0) {
-                let mut matches = profiles.iter().filter(|(part, _)| *part == slot.part);
-                if let Some((_, first)) = matches.next()
-                    && matches.all(|(_, p)| p == first)
-                {
-                    slot.profiles.clone_from(first);
-                }
+static INVENTORY_CACHE: RwLock<Option<((bool, bool), Arc<Inventory>)>> = RwLock::new(None);
+
+fn load_inventory() -> Inventory {
+    let mut info =
+        Inventory::parse(&fs::read_to_string("/run/udev/data/+dmi:id").unwrap_or_default());
+    if info.kind == "DDR4" {
+        let profiles = crate::dram::profiles();
+        for slot in info.slots.values_mut().filter(|s| s.size > 0) {
+            let mut matches = profiles.iter().filter(|(part, _)| *part == slot.part);
+            if let Some((_, first)) = matches.next()
+                && matches.all(|(_, p)| p == first)
+            {
+                slot.profiles.clone_from(first);
             }
-            info.timings = crate::dram::current();
         }
-        info
-    })
+        info.timings = crate::dram::current();
+    }
+    info
+}
+
+fn inventory_cache_key() -> (bool, bool) {
+    (
+        crate::settings::kernel_sensors_enabled(),
+        Path::new("/sys/kernel/argus_memory/umc").exists()
+            || Path::new("/sys/kernel/argus_memory/spd").exists(),
+    )
+}
+
+pub fn inventory() -> Arc<Inventory> {
+    let key = inventory_cache_key();
+    {
+        let guard = INVENTORY_CACHE.read().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_key, cached)) = guard.as_ref()
+            && *cached_key == key
+        {
+            return Arc::clone(cached);
+        }
+    }
+    let inv = Arc::new(load_inventory());
+    let mut guard = INVENTORY_CACHE.write().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_key, cached)) = guard.as_ref()
+        && *cached_key == key
+    {
+        return Arc::clone(cached);
+    }
+    if inventory_cache_key() == key {
+        *guard = Some((key, Arc::clone(&inv)));
+    }
+    inv
+}
+
+pub fn invalidate_inventory() {
+    *INVENTORY_CACHE.write().unwrap_or_else(|e| e.into_inner()) = None;
 }
 #[cfg(test)]
 mod tests {

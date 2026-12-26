@@ -153,6 +153,9 @@ fn authorized() -> bool {
 }
 
 pub fn profiles() -> Vec<(String, Vec<Profile>)> {
+    if !crate::settings::kernel_sensors_enabled() {
+        return Vec::new();
+    }
     let snapshot = fs::read_to_string("/sys/kernel/argus_memory/spd").unwrap_or_default();
     let captured = snapshot.lines().filter_map(|line| {
         if line.len() != 974 || !line.is_ascii() {
@@ -251,6 +254,9 @@ fn timings(channel: u8, reg: u32, rp_reg: u32) -> Option<ChannelTiming> {
 }
 
 pub fn current() -> Vec<ChannelTiming> {
+    if !crate::settings::kernel_sensors_enabled() {
+        return Vec::new();
+    }
     if let Ok(snapshot) = fs::read_to_string("/sys/kernel/argus_memory/umc") {
         let rows = parse_umc(&snapshot);
         if !rows.is_empty() {

@@ -20,6 +20,7 @@ function parseArgs(argv) {
   const opts = {
     bin: path.join(REPO_ROOT, "target/release/argus-linux"),
     raplHelper: null,
+    privilegedHelper: null,
     arch: null,
     outDir: path.join(REPO_ROOT, "target/debian"),
     version: null,
@@ -32,6 +33,8 @@ function parseArgs(argv) {
       opts.bin = path.resolve(argv[++i]);
     } else if (arg === "--rapl-helper") {
       opts.raplHelper = path.resolve(argv[++i]);
+    } else if (arg === "--privileged-helper") {
+      opts.privilegedHelper = path.resolve(argv[++i]);
     } else if (arg === "--arch") {
       opts.arch = argv[++i];
     } else if (arg === "--out-dir") {
@@ -44,7 +47,7 @@ function parseArgs(argv) {
       opts.checksums = true;
     } else if (arg === "--help" || arg === "-h") {
       console.log(
-        "Usage: node packaging/linux/build-deb.mjs [--bin <path>] [--rapl-helper <path>] [--arch amd64|arm64] [--out-dir <dir>] [--version <ver>] [--tarball] [--checksums]",
+        "Usage: node packaging/linux/build-deb.mjs [--bin <path>] [--rapl-helper <path>] [--privileged-helper <path>] [--arch amd64|arm64] [--out-dir <dir>] [--version <ver>] [--tarball] [--checksums]",
       );
       process.exit(0);
     } else {
@@ -53,6 +56,9 @@ function parseArgs(argv) {
   }
   if (!opts.raplHelper) {
     opts.raplHelper = path.join(path.dirname(opts.bin), "argus-rapl-helper");
+  }
+  if (!opts.privilegedHelper) {
+    opts.privilegedHelper = path.join(path.dirname(opts.bin), "argus-privileged-helper");
   }
   return opts;
 }
@@ -218,15 +224,25 @@ function main() {
   if (!fs.existsSync(opts.raplHelper)) {
     throw new Error(`RAPL helper binary not found: ${opts.raplHelper}`);
   }
+  if (!fs.existsSync(opts.privilegedHelper)) {
+    throw new Error(`Privileged helper binary not found: ${opts.privilegedHelper}`);
+  }
   const version = opts.version || readCrateVersion();
   const { debArch, tarArch } = normalizeArch(opts.arch);
   const iconsDir = path.join(REPO_ROOT, "resources/icons");
   const svgPath = path.join(iconsDir, "logo-48.svg");
   const licensePath = path.join(REPO_ROOT, "LICENSE");
   const systemdSrcDir = path.join(REPO_ROOT, "packaging/linux/systemd");
-  const socketUnitSrc = path.join(systemdSrcDir, "argus-rapl.socket");
-  const serviceUnitSrc = path.join(systemdSrcDir, "argus-rapl.service");
-  for (const unitFile of [socketUnitSrc, serviceUnitSrc]) {
+  const raplSocketUnitSrc = path.join(systemdSrcDir, "argus-rapl.socket");
+  const raplServiceUnitSrc = path.join(systemdSrcDir, "argus-rapl.service");
+  const privSocketUnitSrc = path.join(systemdSrcDir, "argus-privileged.socket");
+  const privServiceUnitSrc = path.join(systemdSrcDir, "argus-privileged.service");
+  for (const unitFile of [
+    raplSocketUnitSrc,
+    raplServiceUnitSrc,
+    privSocketUnitSrc,
+    privServiceUnitSrc,
+  ]) {
     if (!fs.existsSync(unitFile)) {
       throw new Error(`Missing systemd unit file: ${unitFile}`);
     }
@@ -258,23 +274,31 @@ function main() {
       fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
     }
 
-    // 1. Main binary, convenience symlink, read-only RAPL helper, and systemd socket units
+    // 1. Main binary, convenience symlink, helper binaries, and systemd socket units
     const binDst = path.join(usrBin, "argus-linux");
     fs.copyFileSync(opts.bin, binDst);
     fs.chmodSync(binDst, 0o755);
     fs.symlinkSync("argus-linux", path.join(usrBin, "argus"));
 
-    const helperDst = path.join(usrLibexec, "argus-rapl-helper");
-    fs.copyFileSync(opts.raplHelper, helperDst);
-    fs.chmodSync(helperDst, 0o755);
+    for (const [src, dstName] of [
+      [opts.raplHelper, "argus-rapl-helper"],
+      [opts.privilegedHelper, "argus-privileged-helper"],
+    ]) {
+      const helperDst = path.join(usrLibexec, dstName);
+      fs.copyFileSync(src, helperDst);
+      fs.chmodSync(helperDst, 0o755);
+    }
 
-    const socketUnitDst = path.join(usrSystemd, "argus-rapl.socket");
-    fs.copyFileSync(socketUnitSrc, socketUnitDst);
-    fs.chmodSync(socketUnitDst, 0o644);
-
-    const serviceUnitDst = path.join(usrSystemd, "argus-rapl.service");
-    fs.copyFileSync(serviceUnitSrc, serviceUnitDst);
-    fs.chmodSync(serviceUnitDst, 0o644);
+    for (const [src, dstName] of [
+      [raplSocketUnitSrc, "argus-rapl.socket"],
+      [raplServiceUnitSrc, "argus-rapl.service"],
+      [privSocketUnitSrc, "argus-privileged.socket"],
+      [privServiceUnitSrc, "argus-privileged.service"],
+    ]) {
+      const unitDst = path.join(usrSystemd, dstName);
+      fs.copyFileSync(src, unitDst);
+      fs.chmodSync(unitDst, 0o644);
+    }
 
     // 2. Multi-resolution PNG icons, pixmaps fallback, and scalable SVG
     const icons = loadPngIcons(iconsDir, ICON_SIZES);
@@ -307,7 +331,10 @@ function main() {
     fs.chmodSync(copyrightFile, 0o644);
 
     // 5. DEBIAN/control and maintainer scripts
-    const depends = computeDepends([opts.bin, opts.raplHelper], tempRoot);
+    const depends = computeDepends(
+      [opts.bin, opts.raplHelper, opts.privilegedHelper],
+      tempRoot,
+    );
     const installedSize = computeDirSizeKiB(stage);
     const controlText =
       [
@@ -347,6 +374,9 @@ function main() {
         "    if systemctl is-active --quiet argus-rapl.service; then",
         "        systemctl try-restart argus-rapl.service || true",
         "    fi",
+        "    if systemctl is-active --quiet argus-privileged.service; then",
+        "        systemctl try-restart argus-privileged.service || true",
+        "    fi",
         "fi",
         "exit 0",
       ].join("\n") + "\n";
@@ -359,6 +389,8 @@ function main() {
         "        if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then",
         "            systemctl disable --now argus-rapl.socket || true",
         "            systemctl stop argus-rapl.service || true",
+        "            systemctl disable --now argus-privileged.socket || true",
+        "            systemctl stop argus-privileged.service || true",
         "        fi",
         "        ;;",
         "esac",
@@ -368,6 +400,16 @@ function main() {
       [
         "#!/bin/sh",
         "set -e",
+        'case "$1" in',
+        "    purge)",
+        '        if [ -f /etc/argus-linux/privileged.conf ] && [ ! -L /etc/argus-linux/privileged.conf ] && grep -qF "# Argus Privileged Service Config" /etc/argus-linux/privileged.conf 2>/dev/null; then',
+        "            rm -f /etc/argus-linux/privileged.conf || true",
+        "        fi",
+        "        if [ -d /etc/argus-linux ] && [ ! -L /etc/argus-linux ]; then",
+        "            rmdir /etc/argus-linux 2>/dev/null || true",
+        "        fi",
+        "        ;;",
+        "esac",
         "if command -v update-desktop-database >/dev/null 2>&1; then",
         "    update-desktop-database -q /usr/share/applications || true",
         "fi",

@@ -47,6 +47,12 @@ pub(super) fn glyph_colored(id: &str, size: f32, color: u32) -> gpui::Svg {
         }
         "power" => "M12 3V12M18.36 5.64A9 9 0 1 1 5.64 5.64",
         "layout_list" => "M3 5H9V10H3ZM3 14H9V19H3ZM13 6H21M13 9H21M13 15H21M13 18H21",
+        "shield" => "M12 3L4 6.5V12C4 16.9 7.4 20.6 12 22C16.6 20.6 20 16.9 20 12V6.5L12 3Z",
+        "bolt" => "M13 2L4.5 13.5H12L11 22L19.5 10.5H12L13 2Z",
+        "keyboard" => {
+            "M3 6H21Q22 6 22 7V17Q22 18 21 18H3Q2 18 2 17V7Q2 6 3 6ZM6 10H6.01M10 10H10.01M14 10H14.01M18 10H18.01M6 14H8M11 14H13M16 14H18"
+        }
+        "external_link" => "M14 4H20V10M10 14L20 4M18 13V19Q18 20 17 20H5Q4 20 4 19V7Q4 6 5 6H11",
         _ => "M3 3H21V21H3ZM3 8H21M7 12H13M7 16H17",
     };
     gpui::svg()
@@ -99,58 +105,68 @@ impl Monitor {
             .mb_2()
             .gap_2()
             .child(div().flex_1().text_size(px(12.)).child(label(&t[key])))
-            .when(self.memory_setup != Setup::Installing, |d| {
-                d.child(
-                    div()
-                        .id("install-memory")
-                        .cursor_pointer()
-                        .px_3()
-                        .py_1()
-                        .bg(rgb(BLUE))
-                        .text_color(rgb(0xffffff))
-                        .rounded_md()
-                        .child(label(&t["installMemory"]))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.memory_setup == Setup::Installing {
-                                return;
-                            }
-                            this.memory_setup = Setup::Installing;
-                            cx.notify();
-                            cx.spawn(async move |view, cx| {
-                                let success = cx
-                                    .background_executor()
-                                    .spawn(async {
-                                        let success = crate::memory_setup::authorize();
-                                        if success {
-                                            crate::memory::inventory();
-                                        }
-                                        success
-                                    })
-                                    .await;
-                                let _ = view.update(cx, |this, cx| {
-                                    this.memory_setup = if success {
-                                        Setup::Hidden
-                                    } else {
-                                        Setup::Failed
-                                    };
-                                    cx.notify();
-                                });
-                            })
-                            .detach();
-                        })),
-                )
-                .child(
-                    div()
-                        .id("dismiss-memory")
-                        .cursor_pointer()
-                        .px_2()
-                        .child("×")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.memory_setup = Setup::Hidden;
-                            cx.notify();
-                        })),
-                )
-            })
+            .when(
+                self.memory_setup != Setup::Installing && self.settings_ui.memory_busy.is_none(),
+                |d| {
+                    d.child(
+                        div()
+                            .id("install-memory")
+                            .cursor_pointer()
+                            .px_3()
+                            .py_1()
+                            .bg(rgb(BLUE))
+                            .text_color(rgb(0xffffff))
+                            .rounded_md()
+                            .child(label(&t["installMemory"]))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.memory_setup == Setup::Installing
+                                    || this.settings_ui.memory_busy.is_some()
+                                {
+                                    return;
+                                }
+                                this.memory_setup = Setup::Installing;
+                                this.settings_ui.memory_busy =
+                                    Some(settings_page::MemoryBusy::Install);
+                                cx.notify();
+                                cx.spawn(async move |view, cx| {
+                                    let success = cx
+                                        .background_executor()
+                                        .spawn(async {
+                                            let success = crate::memory_setup::authorize();
+                                            if success {
+                                                crate::memory::invalidate_inventory();
+                                                crate::memory::inventory();
+                                            }
+                                            success
+                                        })
+                                        .await;
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.settings_ui.memory_busy = None;
+                                        this.memory_setup = if success {
+                                            Setup::Hidden
+                                        } else {
+                                            Setup::Failed
+                                        };
+                                        this.refresh_permissions_status(cx);
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("dismiss-memory")
+                            .cursor_pointer()
+                            .px_2()
+                            .child("×")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.memory_setup = Setup::Hidden;
+                                cx.notify();
+                            })),
+                    )
+                },
+            )
     }
     pub(super) fn rapl_setup_banner(&self, cx: &mut Context<Self>) -> gpui::Div {
         use crate::rapl::Setup;
@@ -198,6 +214,7 @@ impl Monitor {
                                     } else {
                                         Setup::Failed
                                     };
+                                    this.refresh_permissions_status(cx);
                                     cx.notify();
                                 });
                             })

@@ -16,6 +16,10 @@ path = "src/main.rs"
 name = "argus-rapl-helper"
 path = "src/bin/argus-rapl-helper.rs"
 
+[[bin]]
+name = "argus-privileged-helper"
+path = "src/bin/argus-privileged-helper.rs"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui = "=0.3.0"
 gpui_platform_linux = "=0.3.0"

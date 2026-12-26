@@ -39,6 +39,16 @@ pub enum Setup {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RaplStatus {
+    DirectReadable,
+    PrivilegedService,
+    RaplService,
+    AvailableToEnable,
+    Unavailable,
+    Unsupported,
+}
+
 /// Signal `cpu.rs` to probe the RAPL socket immediately on the next tick.
 pub fn reset_retry() {
     RETRY_RESET.store(true, Ordering::Release);
@@ -127,8 +137,37 @@ fn find_sibling_helper() -> Option<PathBuf> {
     find_sibling_helper_from(&exe)
 }
 
+pub fn status() -> RaplStatus {
+    if !has_package_rapl() {
+        RaplStatus::Unsupported
+    } else if direct_readable() {
+        RaplStatus::DirectReadable
+    } else if crate::privileged::read_rapl().is_some() {
+        RaplStatus::PrivilegedService
+    } else if read_via_socket().is_some() {
+        RaplStatus::RaplService
+    } else if systemd_available() && (packaged_units_ready() || find_sibling_helper().is_some()) {
+        RaplStatus::AvailableToEnable
+    } else {
+        RaplStatus::Unavailable
+    }
+}
+
+pub fn setup_from_status(status: RaplStatus, sensors_enabled: bool) -> Setup {
+    if sensors_enabled && status == RaplStatus::AvailableToEnable {
+        Setup::Offer
+    } else {
+        Setup::Hidden
+    }
+}
+
 pub fn detect() -> Setup {
-    if !has_package_rapl() || direct_readable() || read_via_socket().is_some() {
+    if !crate::settings::kernel_sensors_enabled()
+        || !has_package_rapl()
+        || direct_readable()
+        || crate::privileged::read_rapl().is_some()
+        || read_via_socket().is_some()
+    {
         return Setup::Hidden;
     }
     if !systemd_available() {
@@ -142,7 +181,8 @@ pub fn detect() -> Setup {
 }
 
 pub fn authorize() -> bool {
-    if direct_readable() || read_via_socket().is_some() {
+    if direct_readable() || crate::privileged::read_rapl().is_some() || read_via_socket().is_some()
+    {
         reset_retry();
         return true;
     }
@@ -660,5 +700,41 @@ mod tests {
         reset_retry();
         assert!(take_retry_reset());
         assert!(!take_retry_reset());
+    }
+
+    #[test]
+    fn setup_from_status_maps_all_variants() {
+        assert_eq!(
+            setup_from_status(RaplStatus::DirectReadable, true),
+            Setup::Hidden
+        );
+        assert_eq!(
+            setup_from_status(RaplStatus::PrivilegedService, true),
+            Setup::Hidden
+        );
+        assert_eq!(
+            setup_from_status(RaplStatus::RaplService, true),
+            Setup::Hidden
+        );
+        assert_eq!(
+            setup_from_status(RaplStatus::AvailableToEnable, true),
+            Setup::Offer
+        );
+        assert_eq!(
+            setup_from_status(RaplStatus::AvailableToEnable, false),
+            Setup::Hidden
+        );
+        assert_eq!(
+            setup_from_status(RaplStatus::Unavailable, true),
+            Setup::Hidden
+        );
+        assert_eq!(
+            setup_from_status(RaplStatus::Unsupported, true),
+            Setup::Hidden
+        );
+        assert_eq!(
+            setup_from_status(RaplStatus::Unsupported, false),
+            Setup::Hidden
+        );
     }
 }

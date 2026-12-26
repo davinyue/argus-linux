@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -81,11 +81,39 @@ where
     })
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+static KERNEL_SENSORS_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn kernel_sensors_enabled() -> bool {
+    KERNEL_SENSORS_ENABLED.load(Ordering::Acquire)
+}
+
+pub fn sync_kernel_sensors_enabled(enabled: bool) {
+    KERNEL_SENSORS_ENABLED.store(enabled, Ordering::Release);
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     #[serde(deserialize_with = "deserialize_default_page")]
     pub default_page: DefaultPage,
+    #[serde(default = "default_true")]
+    pub kernel_sensors_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_xfce_shortcut: Option<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            default_page: DefaultPage::Processes,
+            kernel_sensors_enabled: true,
+            saved_xfce_shortcut: None,
+        }
+    }
 }
 
 fn config_base_dir() -> Option<PathBuf> {
@@ -141,9 +169,11 @@ impl AppSettings {
     }
 
     pub fn load() -> Self {
-        Self::path()
+        let settings = Self::path()
             .map(|p| Self::load_from(&p))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        sync_kernel_sensors_enabled(settings.kernel_sensors_enabled);
+        settings
     }
 
     pub fn load_from(path: &Path) -> Self {
@@ -596,16 +626,45 @@ mod tests {
         let path = tmp.path().join("argus-linux/settings.json");
 
         // Missing file falls back to default.
-        assert_eq!(AppSettings::load_from(&path), AppSettings::default());
+        let defaults = AppSettings::default();
+        assert_eq!(defaults.default_page, DefaultPage::Processes);
+        assert!(defaults.kernel_sensors_enabled);
+        assert_eq!(defaults.saved_xfce_shortcut, None);
+        assert_eq!(AppSettings::load_from(&path), defaults);
 
         // Round-trip all DefaultPage variants.
         for page in DefaultPage::ALL {
-            let cfg = AppSettings { default_page: page };
+            let cfg = AppSettings {
+                default_page: page,
+                ..AppSettings::default()
+            };
             cfg.save_to(&path).unwrap();
             let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
             assert_eq!(AppSettings::load_from(&path), cfg);
         }
+
+        // Older settings.json without kernel_sensors_enabled keeps it enabled by default.
+        fs::write(&path, br#"{"default_page":"performance"}"#).unwrap();
+        let legacy = AppSettings::load_from(&path);
+        assert_eq!(legacy.default_page, DefaultPage::Performance);
+        assert!(legacy.kernel_sensors_enabled);
+        assert_eq!(legacy.saved_xfce_shortcut, None);
+
+        // Round-trip with kernel_sensors_enabled: false and saved_xfce_shortcut set.
+        let custom = AppSettings {
+            default_page: DefaultPage::Components,
+            kernel_sensors_enabled: false,
+            saved_xfce_shortcut: Some("xfce4-taskmanager".into()),
+        };
+        custom.save_to(&path).unwrap();
+        assert_eq!(AppSettings::load_from(&path), custom);
+
+        // Runtime atomic toggle updates cleanly.
+        sync_kernel_sensors_enabled(false);
+        assert!(!kernel_sensors_enabled());
+        sync_kernel_sensors_enabled(true);
+        assert!(kernel_sensors_enabled());
 
         // Corrupt JSON falls back cleanly.
         fs::write(&path, b"{not valid json").unwrap();

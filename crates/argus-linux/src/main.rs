@@ -29,6 +29,10 @@ mod memory_tuning;
 #[cfg(target_os = "linux")]
 mod network;
 #[cfg(target_os = "linux")]
+mod privileged;
+#[cfg(target_os = "linux")]
+mod privileged_proto;
+#[cfg(target_os = "linux")]
 mod process_view;
 #[cfg(target_os = "linux")]
 mod rapl;
@@ -45,6 +49,8 @@ mod smart;
 #[cfg(target_os = "linux")]
 mod startup;
 #[cfg(target_os = "linux")]
+mod taskmgr_shortcut;
+#[cfg(target_os = "linux")]
 mod thresholds;
 #[cfg(target_os = "linux")]
 mod tray;
@@ -59,9 +65,31 @@ fn main() {
         }
         return;
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(memory_setup::UNINSTALL))
+    {
+        if let Err(error) = memory_setup::uninstall() {
+            eprintln!("Memory uninstall failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(rapl::INSTALL)) {
         if let Err(error) = rapl::install() {
             eprintln!("RAPL setup failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(privileged::INSTALL)) {
+        if let Err(error) = privileged::install() {
+            eprintln!("Privileged service setup failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(privileged::UNINSTALL)) {
+        if let Err(error) = privileged::uninstall() {
+            eprintln!("Privileged service uninstall failed: {error}");
             std::process::exit(1);
         }
         return;

@@ -634,10 +634,35 @@ impl Monitor {
         .detach();
         let connections_ui = connections_page::ConnectionsUi::new();
         let app_settings = crate::settings::AppSettings::load();
+        crate::settings::sync_kernel_sensors_enabled(app_settings.kernel_sensors_enabled);
+        if app_settings.kernel_sensors_enabled {
+            cx.spawn(async move |view, cx| {
+                let rapl_setup = cx
+                    .background_executor()
+                    .spawn(async {
+                        if crate::settings::kernel_sensors_enabled() {
+                            crate::rapl::detect()
+                        } else {
+                            crate::rapl::Setup::Hidden
+                        }
+                    })
+                    .await;
+                let _ = view.update(cx, |this, cx| {
+                    if this.rapl_setup == crate::rapl::Setup::Hidden
+                        && this.sample.hw.telemetry.power[0].is_none()
+                        && this.app_settings.kernel_sensors_enabled
+                    {
+                        this.rapl_setup = rapl_setup;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         let icon_cache = icon_cache::LruIconCache::new(cx);
         Self {
             memory_setup: crate::memory_setup::detect(),
-            rapl_setup: crate::rapl::detect(),
+            rapl_setup: crate::rapl::Setup::Hidden,
             view: View {
                 apps: true,
                 ..View::default()
@@ -781,6 +806,7 @@ impl Monitor {
             }
             Page::Settings => {
                 self.refresh_settings_autostart();
+                self.refresh_permissions_status(cx);
             }
             Page::Connections
                 if self.connections_ui.refresh_in_flight == 0
@@ -1369,6 +1395,7 @@ impl Monitor {
             self.refresh_connections(false, cx);
         } else if page == Page::Settings {
             self.refresh_settings_autostart();
+            self.refresh_permissions_status(cx);
         }
         cx.notify();
     }

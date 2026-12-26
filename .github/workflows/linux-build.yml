@@ -129,9 +129,10 @@ jobs:
 
       - name: Verify binary and package
         run: |
-          file target/release/argus-linux target/release/argus-rapl-helper
+          file target/release/argus-linux target/release/argus-rapl-helper target/release/argus-privileged-helper
           ldd target/release/argus-linux
           ldd target/release/argus-rapl-helper
+          ldd target/release/argus-privileged-helper
           dpkg-deb --info staged/argus-linux_*_${{ matrix.deb_arch }}.deb
           dpkg-deb --contents staged/argus-linux_*_${{ matrix.deb_arch }}.deb
           cat staged/SHA256SUMS.txt
