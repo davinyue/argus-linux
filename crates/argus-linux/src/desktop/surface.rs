@@ -45,6 +45,8 @@ pub(super) fn glyph_colored(id: &str, size: f32, color: u32) -> gpui::Svg {
         "alert" => {
             "M10.3 3.9L1.8 18.4A2 2 0 0 0 3.5 21.4H20.5A2 2 0 0 0 22.2 18.4L13.7 3.9A2 2 0 0 0 10.3 3.9ZM12 9.5V13.5M12 17H12.01"
         }
+        "power" => "M12 3V12M18.36 5.64A9 9 0 1 1 5.64 5.64",
+        "layout_list" => "M3 5H9V10H3ZM3 14H9V19H3ZM13 6H21M13 9H21M13 15H21M13 18H21",
         _ => "M3 3H21V21H3ZM3 8H21M7 12H13M7 16H17",
     };
     gpui::svg()
@@ -357,21 +359,25 @@ impl Monitor {
         );
         if !matches!(
             self.page,
-            Page::Performance | Page::History | Page::Components
+            Page::Performance | Page::History | Page::Components | Page::Settings
         ) {
             let query = match self.page {
                 Page::Processes => &self.view.query,
                 Page::Services => &self.services_ui.query,
                 Page::Startup => &self.startup_ui.query,
                 Page::Connections => &self.connections_ui.query,
-                Page::Performance | Page::History | Page::Components => unreachable!(),
+                Page::Performance | Page::History | Page::Components | Page::Settings => {
+                    unreachable!()
+                }
             };
             let placeholder = match self.page {
                 Page::Processes => label(&self.shell["search"]["processes"]),
                 Page::Services => label(&self.services_l10n["search"]),
                 Page::Startup => label(&self.startup_l10n["search"]),
                 Page::Connections => label(&self.connections_l10n["search"]),
-                Page::Performance | Page::History | Page::Components => unreachable!(),
+                Page::Performance | Page::History | Page::Components | Page::Settings => {
+                    unreachable!()
+                }
             };
             let is_empty = query.is_empty();
             let focused = self.search;
@@ -456,7 +462,10 @@ impl Monitor {
                                     Page::Services => Target::Services,
                                     Page::Startup => Target::Startup,
                                     Page::Connections => Target::Connections,
-                                    Page::Performance | Page::History | Page::Components => {
+                                    Page::Performance
+                                    | Page::History
+                                    | Page::Components
+                                    | Page::Settings => {
                                         unreachable!()
                                     }
                                 };
@@ -516,7 +525,8 @@ impl Monitor {
                                             }
                                             Page::Performance
                                             | Page::History
-                                            | Page::Components => {}
+                                            | Page::Components
+                                            | Page::Settings => {}
                                         }
                                         if this.search {
                                             this.reset_search_caret(cx);
@@ -582,6 +592,7 @@ impl Monitor {
             Page::Connections => 4,
             Page::History => 5,
             Page::Components => 6,
+            Page::Settings => 7,
         };
         for (i, key) in [
             "processes",
@@ -607,7 +618,7 @@ impl Monitor {
                     .pt_1()
                     .text_color(rgb(if active {
                         INK
-                    } else if i < 7 {
+                    } else if i < 8 {
                         MUTED
                     } else {
                         0x858998
@@ -620,7 +631,7 @@ impl Monitor {
                             .rounded_full()
                             .when(active, |d| d.bg(rgb(BLUE))),
                     )
-                    .when(i < 7, |d| {
+                    .when(i < 8, |d| {
                         let target = match i {
                             0 => Page::Processes,
                             1 => Page::Performance,
@@ -628,7 +639,8 @@ impl Monitor {
                             3 => Page::Startup,
                             4 => Page::Connections,
                             5 => Page::History,
-                            _ => Page::Components,
+                            6 => Page::Components,
+                            _ => Page::Settings,
                         };
                         d.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1004,6 +1016,7 @@ impl Render for Monitor {
             Page::Connections => root.child(self.connections_page(cx, width)),
             Page::History => root.child(self.history_page(cx, width)),
             Page::Components => root.child(self.components_page(cx)),
+            Page::Settings => root.child(self.settings_page(cx)),
         };
         let mut root = root
             .child(self.footer(cx))
@@ -1082,6 +1095,11 @@ impl Render for Monitor {
             && let Some(menu) = self.components_ui.threshold_duration_menu.clone()
         {
             root = root.child(self.threshold_duration_menu(menu, w, cx));
+        }
+        if self.page == Page::Settings
+            && let Some(menu) = self.settings_ui.default_page_menu.clone()
+        {
+            root = root.child(self.default_page_menu(menu, w, cx));
         }
         if self.page == Page::Services {
             if self.services_ui.filter_menu_open {

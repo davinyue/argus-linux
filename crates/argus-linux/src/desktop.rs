@@ -35,6 +35,21 @@ enum Page {
     Connections,
     History,
     Components,
+    Settings,
+}
+
+impl From<crate::settings::DefaultPage> for Page {
+    fn from(page: crate::settings::DefaultPage) -> Self {
+        match page {
+            crate::settings::DefaultPage::Processes => Self::Processes,
+            crate::settings::DefaultPage::Performance => Self::Performance,
+            crate::settings::DefaultPage::Services => Self::Services,
+            crate::settings::DefaultPage::Startup => Self::Startup,
+            crate::settings::DefaultPage::Connections => Self::Connections,
+            crate::settings::DefaultPage::History => Self::History,
+            crate::settings::DefaultPage::Components => Self::Components,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +134,8 @@ struct Monitor {
     connections_ui: connections_page::ConnectionsUi,
     connection_collector: Arc<Mutex<ConnectionCollector>>,
     tray: crate::tray::TrayHandle,
+    app_settings: crate::settings::AppSettings,
+    settings_ui: settings_page::SettingsUi,
     component_settings: crate::components::Settings,
     components_ui: components_page::ComponentsUi,
     pub(super) threshold_tracker: crate::thresholds::ThresholdTracker,
@@ -611,6 +628,7 @@ impl Monitor {
         })
         .detach();
         let connections_ui = connections_page::ConnectionsUi::new();
+        let app_settings = crate::settings::AppSettings::load();
         Self {
             memory_setup: crate::memory_setup::detect(),
             rapl_setup: crate::rapl::detect(),
@@ -640,7 +658,7 @@ impl Monitor {
             icons: Arc::default(),
             empty,
             sample,
-            page: Page::Processes,
+            page: Page::from(app_settings.default_page),
             is_root: crate::services::is_root(),
             history: Vec::new(),
             history_store: crate::history::History::new(),
@@ -698,6 +716,8 @@ impl Monitor {
                 .unwrap()
                 .to_owned(),
             tray,
+            app_settings,
+            settings_ui: settings_page::SettingsUi::new(),
             component_settings: crate::components::Settings::load(),
             components_ui: Default::default(),
             threshold_tracker: Default::default(),
@@ -738,6 +758,10 @@ impl Monitor {
             {
                 self.refresh_services(false, cx);
             }
+            Page::Startup if self.settings_ui.startup_dirty => {
+                self.settings_ui.startup_dirty = false;
+                self.refresh_startup(true, cx);
+            }
             Page::Startup
                 if self.startup_ui.refresh_in_flight == 0
                     && (!self.startup_ui.snapshot.loaded
@@ -747,6 +771,9 @@ impl Monitor {
                             .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))) =>
             {
                 self.refresh_startup(false, cx);
+            }
+            Page::Settings => {
+                self.refresh_settings_autostart();
             }
             Page::Connections
                 if self.connections_ui.refresh_in_flight == 0
@@ -779,6 +806,7 @@ impl Monitor {
         self.startup_ui.clear_transient();
         self.connections_ui.clear_transient();
         self.components_ui.clear_transient();
+        self.settings_ui.clear_transient();
     }
 
     pub(super) fn remember_window_size(&mut self, window: &Window) {
@@ -806,6 +834,7 @@ mod memory_page;
 mod network_page;
 mod performance;
 mod services_page;
+mod settings_page;
 mod startup_page;
 mod surface;
 mod text_input;
@@ -1264,6 +1293,7 @@ impl Monitor {
     fn switch_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         self.components_ui.clear_transient();
+        self.settings_ui.clear_transient();
         self.history_ui.close_menu();
         self.held = false;
         self.scrollbar_held.set(false);
@@ -1285,15 +1315,19 @@ impl Monitor {
                     .is_none_or(|t| t.elapsed() >= Duration::from_secs(3)))
         {
             self.refresh_services(false, cx);
-        } else if page == Page::Startup
-            && self.startup_ui.refresh_in_flight == 0
-            && (!self.startup_ui.snapshot.loaded
-                || self
-                    .startup_ui
-                    .last_refresh
-                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(5)))
-        {
-            self.refresh_startup(false, cx);
+        } else if page == Page::Startup {
+            if self.settings_ui.startup_dirty {
+                self.settings_ui.startup_dirty = false;
+                self.refresh_startup(true, cx);
+            } else if self.startup_ui.refresh_in_flight == 0
+                && (!self.startup_ui.snapshot.loaded
+                    || self
+                        .startup_ui
+                        .last_refresh
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(5)))
+            {
+                self.refresh_startup(false, cx);
+            }
         } else if page == Page::Connections
             && self.connections_ui.refresh_in_flight == 0
             && (!self.connections_ui.snapshot.loaded
@@ -1303,6 +1337,8 @@ impl Monitor {
                     .is_none_or(|t| t.elapsed() >= Duration::from_secs(2)))
         {
             self.refresh_connections(false, cx);
+        } else if page == Page::Settings {
+            self.refresh_settings_autostart();
         }
         cx.notify();
     }
@@ -1586,6 +1622,7 @@ impl Monitor {
                     this.show_toast(msg, is_error, cx);
                 }
                 this.refresh_startup(true, cx);
+                this.refresh_settings_autostart();
             });
         })
         .detach();
@@ -1622,6 +1659,7 @@ impl Monitor {
                     }
                 }
                 this.refresh_startup(true, cx);
+                this.refresh_settings_autostart();
             });
         })
         .detach();
@@ -2103,6 +2141,13 @@ impl Monitor {
             cx.notify();
             return;
         }
+        if k.key == "escape"
+            && self.page == Page::Settings
+            && self.settings_ui.default_page_menu.take().is_some()
+        {
+            cx.notify();
+            return;
+        }
 
         if k.modifiers.control && !k.modifiers.shift && !k.modifiers.alt {
             match k.key.as_str() {
@@ -2501,6 +2546,7 @@ impl Monitor {
                 && k.key == "/")
         {
             self.components_ui.clear_transient();
+            self.settings_ui.clear_transient();
             self.page = Page::Processes;
             self.focus_search(cx);
             cx.notify();
@@ -2680,6 +2726,7 @@ struct MainWindowState {
     window_icon: Option<Arc<image::RgbaImage>>,
     opening: bool,
     reopening: bool,
+    main_window_shown_once: bool,
     quitting: bool,
 }
 
@@ -2784,7 +2831,9 @@ fn show_or_open_main_window(
                         })
                         .is_ok()
                     {
-                        state_done.borrow_mut().handle = Some(handle);
+                        let mut st = state_done.borrow_mut();
+                        st.handle = Some(handle);
+                        st.main_window_shown_once = true;
                     }
                 }
                 Err(err) => {
@@ -2848,6 +2897,7 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
                 window_icon: crate::tray::load_window_icon(),
                 opening: false,
                 reopening: false,
+                main_window_shown_once: false,
                 quitting: false,
             }));
 
@@ -3006,8 +3056,38 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
             })
             .detach();
 
-            let start_hidden = options.hidden && tray_runtime.handle.is_active();
-            if !start_hidden {
+            if options.hidden && options.enable_tray {
+                if !tray_runtime.handle.is_active() {
+                    let state_grace = state.clone();
+                    let monitor_grace = monitor.clone();
+                    let tray_grace = tray_runtime.handle.clone();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_secs(10))
+                            .await;
+                        let _ = cx.update(|cx| {
+                            let st = state_grace.borrow();
+                            if !st.quitting
+                                && !st.main_window_shown_once
+                                && st.handle.is_none()
+                                && !st.opening
+                                && !tray_grace.was_ever_active()
+                                && !tray_grace.is_active()
+                                && monitor_grace.read(cx).component_settings.tray
+                            {
+                                drop(st);
+                                show_or_open_main_window(
+                                    &state_grace,
+                                    &monitor_grace,
+                                    &tray_grace,
+                                    cx,
+                                );
+                            }
+                        });
+                    })
+                    .detach();
+                }
+            } else {
                 show_or_open_main_window(&state, &monitor, &tray_runtime.handle, cx);
             }
         });

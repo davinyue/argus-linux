@@ -429,6 +429,7 @@ impl ControlReceiver {
 #[derive(Clone)]
 pub struct TrayHandle {
     active: Arc<AtomicBool>,
+    ever_active: Arc<AtomicBool>,
     sni_item_count: Arc<AtomicUsize>,
     cmd_tx: TrayCommandSender,
     last_tooltip: Arc<Mutex<String>>,
@@ -447,6 +448,11 @@ impl TrayHandle {
     /// Return whether the StatusNotifierItem is currently registered with a Watcher and host.
     pub fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
+    }
+
+    /// Return whether the StatusNotifierItem has ever been active during this run.
+    pub fn was_ever_active(&self) -> bool {
+        self.ever_active.load(Ordering::Acquire)
     }
 
     /// Return the latest count of items registered with StatusNotifierWatcher.
@@ -1262,6 +1268,7 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
     let (cmd_tx, cmd_rx) = tray_command_channel();
     let (control_tx, control_rx) = control_channel();
     let active = Arc::new(AtomicBool::new(false));
+    let ever_active = Arc::new(AtomicBool::new(false));
     let sni_item_count = Arc::new(AtomicUsize::new(0));
     let last_tooltip = Arc::new(Mutex::new(String::new()));
     let last_alert_level = Arc::new(Mutex::new(TrayAlertLevel::Normal));
@@ -1303,6 +1310,7 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
     let (init_tx, init_rx) = mpsc::sync_channel::<bool>(1);
     let opts = *options;
     let active_bg = active.clone();
+    let ever_active_bg = ever_active.clone();
     let sni_count_bg = sni_item_count.clone();
     let strings_bg = strings.clone();
     let cmd_tx_bg = cmd_tx.clone();
@@ -1316,6 +1324,7 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
                 opts,
                 strings_bg,
                 active_bg,
+                ever_active_bg,
                 sni_count_bg,
                 cmd_tx_bg,
                 control_rx,
@@ -1338,6 +1347,7 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
     TrayRuntime {
         handle: TrayHandle {
             active,
+            ever_active,
             sni_item_count,
             cmd_tx,
             last_tooltip,
@@ -1552,6 +1562,7 @@ async fn run_dbus_loop(
     options: LaunchOptions,
     strings: TrayStrings,
     active: Arc<AtomicBool>,
+    ever_active: Arc<AtomicBool>,
     sni_item_count: Arc<AtomicUsize>,
     cmd_tx: TrayCommandSender,
     control_rx: ControlReceiver,
@@ -1640,6 +1651,9 @@ async fn run_dbus_loop(
     }
 
     let set_active = |new_active: bool| {
+        if new_active {
+            ever_active.store(true, Ordering::Release);
+        }
         let prev = active.swap(new_active, Ordering::AcqRel);
         if prev && !new_active {
             cmd_tx.send(TrayCommand::HostOffline);
@@ -1662,10 +1676,11 @@ async fn run_dbus_loop(
     let mut item_unreg_stream =
         watcher_signal_stream(&conn, "StatusNotifierItemUnregistered").await;
     if enabled {
-        active.store(
-            register_status_notifier_item(&conn, &sni_service_name).await,
-            Ordering::Release,
-        );
+        let registered = register_status_notifier_item(&conn, &sni_service_name).await;
+        if registered {
+            ever_active.store(true, Ordering::Release);
+        }
+        active.store(registered, Ordering::Release);
     } else if !sni_service_name.starts_with(':') {
         let _ = conn.release_name(sni_service_name.as_str()).await;
     }
@@ -2137,6 +2152,7 @@ mod tests {
         let handle = TrayHandle {
             cmd_tx: tray_command_channel().0,
             active: Arc::new(AtomicBool::new(false)),
+            ever_active: Arc::new(AtomicBool::new(false)),
             sni_item_count: Arc::new(AtomicUsize::new(0)),
             last_tooltip: Arc::new(Mutex::new(String::new())),
             last_alert_level: Arc::new(Mutex::new(TrayAlertLevel::Normal)),
@@ -2245,6 +2261,7 @@ mod tests {
         let handle = TrayHandle {
             cmd_tx: tray_command_channel().0,
             active: Arc::new(AtomicBool::new(false)),
+            ever_active: Arc::new(AtomicBool::new(false)),
             sni_item_count: Arc::new(AtomicUsize::new(0)),
             last_tooltip: Arc::new(Mutex::new(String::new())),
             last_alert_level: Arc::new(Mutex::new(TrayAlertLevel::Normal)),

@@ -37,6 +37,8 @@ mod sample;
 #[cfg(target_os = "linux")]
 mod services;
 #[cfg(target_os = "linux")]
+mod settings;
+#[cfg(target_os = "linux")]
 mod smart;
 #[cfg(target_os = "linux")]
 mod startup;

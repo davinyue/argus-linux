@@ -1,0 +1,11 @@
+{
+  "startupAndBackground": "启动与后台",
+  "launchAtLogin": "登录 Linux 时启动",
+  "launchAtLoginHelp": "在托盘中静默启动。",
+  "launchAtLoginTrayDisabled": "当前已关闭系统托盘图标，登录启动时将直接显示主窗口。",
+  "defaultPage": "默认页面",
+  "on": "开",
+  "off": "关",
+  "saveError": "无法保存设置。",
+  "autostartError": "无法更新开机自启动配置。"
+}

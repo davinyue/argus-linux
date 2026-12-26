@@ -271,6 +271,7 @@ impl Monitor {
             Page::Startup => Some(Target::Startup),
             Page::Connections => Some(Target::Connections),
             Page::Components => Some(Target::Components),
+            Page::Settings => None,
             _ => None,
         }
     }
