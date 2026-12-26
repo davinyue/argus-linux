@@ -23,10 +23,10 @@ use std::{
 use x11rb::{
     connection::Connection,
     protocol::{
-        randr,
+        Event, randr, shape,
         xproto::{
-            AtomEnum, ConfigureWindowAux, ConnectionExt as _, ImageFormat, ImageOrder, MapState,
-            StackMode,
+            AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _, EventMask,
+            ImageFormat, ImageOrder, MapState, Rectangle, StackMode,
         },
     },
     rust_connection::RustConnection,
@@ -712,11 +712,13 @@ fn total_reserve(auto_reserve: f32, offset: i16) -> f32 {
 
 struct X11Atoms {
     active_window: u32,
+    showing_desktop: u32,
     wm_state: u32,
     wm_state_fullscreen: u32,
     wm_state_max_vert: u32,
     wm_state_max_horz: u32,
     wm_state_hidden: u32,
+    wm_state_shaded: u32,
     current_desktop: u32,
     wm_desktop: u32,
     client_list: u32,
@@ -724,6 +726,7 @@ struct X11Atoms {
     wm_window_type_dock: u32,
     wm_strut_partial: u32,
     wm_strut: u32,
+    kde_blur_behind_region: u32,
 }
 
 impl X11Atoms {
@@ -737,11 +740,13 @@ impl X11Atoms {
         };
         Some(Self {
             active_window: atom(b"_NET_ACTIVE_WINDOW")?,
+            showing_desktop: atom(b"_NET_SHOWING_DESKTOP")?,
             wm_state: atom(b"_NET_WM_STATE")?,
             wm_state_fullscreen: atom(b"_NET_WM_STATE_FULLSCREEN")?,
             wm_state_max_vert: atom(b"_NET_WM_STATE_MAXIMIZED_VERT")?,
             wm_state_max_horz: atom(b"_NET_WM_STATE_MAXIMIZED_HORZ")?,
             wm_state_hidden: atom(b"_NET_WM_STATE_HIDDEN")?,
+            wm_state_shaded: atom(b"_NET_WM_STATE_SHADED")?,
             current_desktop: atom(b"_NET_CURRENT_DESKTOP")?,
             wm_desktop: atom(b"_NET_WM_DESKTOP")?,
             client_list: atom(b"_NET_CLIENT_LIST")?,
@@ -749,6 +754,7 @@ impl X11Atoms {
             wm_window_type_dock: atom(b"_NET_WM_WINDOW_TYPE_DOCK")?,
             wm_strut_partial: atom(b"_NET_WM_STRUT_PARTIAL")?,
             wm_strut: atom(b"_NET_WM_STRUT")?,
+            kde_blur_behind_region: atom(b"_KDE_NET_WM_BLUR_BEHIND_REGION")?,
         })
     }
 }
@@ -759,6 +765,7 @@ struct NativeTaskbarX11 {
     root: u32,
     mapped: bool,
     atoms: X11Atoms,
+    watched_dock: Option<u32>,
     last_panel: Option<(Instant, Option<PanelInfo>)>,
     last_monitors_check: Option<Instant>,
 }
@@ -780,9 +787,71 @@ impl NativeTaskbarX11 {
             root,
             mapped: true,
             atoms,
+            watched_dock: None,
             last_panel: None,
             last_monitors_check: None,
         })
+    }
+
+    fn watch_dock(&mut self, dock: Option<u32>) {
+        if self.watched_dock == dock {
+            return;
+        }
+        if let Some(old) = self.watched_dock.take() {
+            let _ = self.conn.change_window_attributes(
+                old,
+                &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
+            );
+            let _ = shape::select_input(&self.conn, old, false);
+        }
+        if let Some(win) = dock {
+            let _ = self.conn.change_window_attributes(
+                win,
+                &ChangeWindowAttributesAux::new()
+                    .event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY),
+            );
+            let _ = shape::select_input(&self.conn, win, true);
+            self.watched_dock = Some(win);
+        }
+        let _ = self.conn.flush();
+    }
+
+    fn drain_dock_events(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(Some(event)) = self.conn.poll_for_event() {
+            match event {
+                Event::PropertyNotify(e) if self.watched_dock == Some(e.window) => {
+                    if e.atom == self.atoms.kde_blur_behind_region
+                        || e.atom == self.atoms.wm_strut_partial
+                        || e.atom == self.atoms.wm_strut
+                    {
+                        changed = true;
+                    }
+                }
+                Event::ShapeNotify(e)
+                    if self.watched_dock == Some(e.affected_window)
+                        && e.shape_kind == shape::SK::BOUNDING =>
+                {
+                    changed = true;
+                }
+                Event::ConfigureNotify(e) if self.watched_dock == Some(e.window) => {
+                    changed = true;
+                }
+                Event::UnmapNotify(e) if self.watched_dock == Some(e.window) => {
+                    self.watched_dock = None;
+                    changed = true;
+                }
+                Event::DestroyNotify(e) if self.watched_dock == Some(e.window) => {
+                    self.watched_dock = None;
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            self.last_panel = None;
+        }
+        changed
     }
 
     fn set_geometry(&self, bounds: Bounds<Pixels>, scale: f32) {
@@ -831,6 +900,9 @@ impl NativeTaskbarX11 {
         dragging: bool,
         need_dark: bool,
     ) -> Option<PanelInfo> {
+        if !dragging {
+            let _ = self.drain_dock_events();
+        }
         let now = Instant::now();
         if dragging && let Some((_, cached)) = &self.last_panel {
             return *cached;
@@ -842,7 +914,7 @@ impl NativeTaskbarX11 {
             return *cached;
         }
         let prev_dark = self.last_panel.and_then(|(_, p)| p.and_then(|i| i.dark));
-        let info = x11_panel_with(
+        let found = x11_panel_with(
             &self.conn,
             self.root,
             &self.atoms,
@@ -852,6 +924,8 @@ impl NativeTaskbarX11 {
             prev_dark,
             need_dark,
         );
+        self.watch_dock(found.map(|(_, win)| win));
+        let info = found.map(|(info, _)| info);
         self.last_panel = Some((now, info));
         info
     }
@@ -940,9 +1014,19 @@ fn has_maximized_window_on(
     if scale <= 0. {
         return false;
     }
+    let showing_desktop_cookie = conn
+        .get_property(false, root, atoms.showing_desktop, AtomEnum::CARDINAL, 0, 1)
+        .ok();
     let cur_desktop_cookie = conn
         .get_property(false, root, atoms.current_desktop, AtomEnum::CARDINAL, 0, 1)
         .ok();
+    if showing_desktop_cookie
+        .and_then(|c| c.reply().ok())
+        .and_then(|r| r.value32()?.next())
+        .is_some_and(|v| v != 0)
+    {
+        return false;
+    }
     let state_cookies: Vec<_> = wins
         .iter()
         .copied()
@@ -969,7 +1053,7 @@ fn has_maximized_window_on(
                     has_v = true;
                 } else if atom == atoms.wm_state_max_horz {
                     has_h = true;
-                } else if atom == atoms.wm_state_hidden {
+                } else if atom == atoms.wm_state_hidden || atom == atoms.wm_state_shaded {
                     hidden = true;
                 }
             }
@@ -1030,13 +1114,145 @@ fn has_maximized_window_on(
     false
 }
 
-fn derive_panel_strip(
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct DockVisualHints {
+    blur_bbox: Option<(f32, f32, f32, f32)>,
+    shape_bbox: Option<(f32, f32, f32, f32)>,
+    configured_thickness: Option<f32>,
+}
+
+fn parse_blur_behind_bbox(
+    values: &[u32],
+    dock_w_phys: u16,
+    dock_h_phys: u16,
+    scale: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    if scale <= 0.
+        || dock_w_phys == 0
+        || dock_h_phys == 0
+        || values.is_empty()
+        || !values.len().is_multiple_of(4)
+    {
+        return None;
+    }
+    let max_w = i32::from(dock_w_phys);
+    let max_h = i32::from(dock_h_phys);
+    let mut min_x = i32::MAX;
+    let mut min_y = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut max_y = i32::MIN;
+    for chunk in values.chunks_exact(4) {
+        let rx = chunk[0] as i32;
+        let ry = chunk[1] as i32;
+        let rw = i32::try_from(chunk[2]).unwrap_or(i32::MAX);
+        let rh = i32::try_from(chunk[3]).unwrap_or(i32::MAX);
+        if rw <= 0 || rh <= 0 {
+            continue;
+        }
+        let x0 = rx.clamp(0, max_w);
+        let y0 = ry.clamp(0, max_h);
+        let x1 = rx.saturating_add(rw).clamp(0, max_w);
+        let y1 = ry.saturating_add(rh).clamp(0, max_h);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        min_x = min_x.min(x0);
+        min_y = min_y.min(y0);
+        max_x = max_x.max(x1);
+        max_y = max_y.max(y1);
+    }
+    (min_x < max_x && min_y < max_y).then(|| {
+        (
+            min_x as f32 / scale,
+            min_y as f32 / scale,
+            max_x as f32 / scale,
+            max_y as f32 / scale,
+        )
+    })
+}
+
+fn parse_shape_bounding_bbox(
+    rects: &[Rectangle],
+    dock_w_phys: u16,
+    dock_h_phys: u16,
+    scale: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    if scale <= 0. || dock_w_phys == 0 || dock_h_phys == 0 || rects.is_empty() {
+        return None;
+    }
+    let max_w = i32::from(dock_w_phys);
+    let max_h = i32::from(dock_h_phys);
+    let mut min_x = i32::MAX;
+    let mut min_y = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut max_y = i32::MIN;
+    for r in rects {
+        let x0 = i32::from(r.x).clamp(0, max_w);
+        let y0 = i32::from(r.y).clamp(0, max_h);
+        let x1 = (i32::from(r.x) + i32::from(r.width)).clamp(0, max_w);
+        let y1 = (i32::from(r.y) + i32::from(r.height)).clamp(0, max_h);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        min_x = min_x.min(x0);
+        min_y = min_y.min(y0);
+        max_x = max_x.max(x1);
+        max_y = max_y.max(y1);
+    }
+    (min_x < max_x && min_y < max_y).then(|| {
+        (
+            min_x as f32 / scale,
+            min_y as f32 / scale,
+            max_x as f32 / scale,
+            max_y as f32 / scale,
+        )
+    })
+}
+
+fn read_dock_visual_hints(
+    conn: &RustConnection,
+    win: u32,
+    atoms: &X11Atoms,
+    dock_w_phys: u16,
+    dock_h_phys: u16,
+    scale: f32,
+) -> DockVisualHints {
+    let blur_cookie = conn
+        .get_property(
+            false,
+            win,
+            atoms.kde_blur_behind_region,
+            AtomEnum::CARDINAL,
+            0,
+            4096,
+        )
+        .ok();
+    let shape_cookie = shape::get_rectangles(conn, win, shape::SK::BOUNDING).ok();
+    let blur_bbox = blur_cookie
+        .and_then(|c| c.reply().ok())
+        .filter(|r| r.bytes_after == 0)
+        .and_then(|r| {
+            let vals: Vec<u32> = r.value32()?.collect();
+            parse_blur_behind_bbox(&vals, dock_w_phys, dock_h_phys, scale)
+        });
+    let shape_bbox = shape_cookie
+        .and_then(|c| c.reply().ok())
+        .and_then(|r| parse_shape_bounding_bbox(&r.rectangles, dock_w_phys, dock_h_phys, scale));
+    DockVisualHints {
+        blur_bbox,
+        shape_bbox,
+        configured_thickness: None,
+    }
+}
+
+fn derive_panel_strip_with_hints(
     screen_area: Bounds<Pixels>,
     root_size: (f32, f32),
     win_rect: (f32, f32, f32, f32),
     struts: Option<[f32; 4]>,
-    floating: bool,
-) -> Option<PanelInfo> {
+    floating_fallback: bool,
+    hints: DockVisualHints,
+) -> Option<(PanelInfo, bool)> {
     let (x, y, w, h) = win_rect;
     let sx = f32::from(screen_area.origin.x);
     let sy = f32::from(screen_area.origin.y);
@@ -1070,8 +1286,7 @@ fn derive_panel_strip(
     let mut cw = ((x + w).min(sx + sw) - cx).max(1.);
     let mut ch = ((y + h).min(sy + sh) - cy).max(1.);
 
-    // Subtract monitor-to-root gaps from EWMH root-relative struts and lift floating panels.
-    if let Some([left, right, top, bottom]) = struts {
+    let strut_thick = struts.and_then(|[left, right, top, bottom]| {
         let (root_w, root_h) = root_size;
         let left_gap = sx.max(0.);
         let right_gap = (root_w - (sx + sw)).max(0.);
@@ -1080,51 +1295,181 @@ fn derive_panel_strip(
         match edge {
             Edge::Top => {
                 let s = (top - top_gap).max(0.);
-                if (y - sy).abs() < 4. && s > 0. && s <= ch {
-                    let gap = if floating && ch > s {
-                        ((ch - s) / 2.).clamp(4., 12.)
-                    } else {
-                        0.
-                    };
-                    cy = sy + gap;
-                    ch = s;
-                }
+                ((y - sy).abs() < 4. && s > 0. && s <= ch).then_some(s)
             }
             Edge::Bottom => {
                 let s = (bottom - bottom_gap).max(0.);
-                if (y + h - (sy + sh)).abs() < 4. && s > 0. && s <= ch {
-                    let gap = if floating && ch > s {
-                        ((ch - s) / 2.).clamp(4., 12.)
-                    } else {
-                        0.
-                    };
-                    cy = sy + sh - s - gap;
-                    ch = s;
-                }
+                ((y + h - (sy + sh)).abs() < 4. && s > 0. && s <= ch).then_some(s)
             }
             Edge::Left => {
                 let s = (left - left_gap).max(0.);
-                if (x - sx).abs() < 4. && s > 0. && s <= cw {
-                    let gap = if floating && cw > s {
-                        ((cw - s) / 2.).clamp(4., 12.)
-                    } else {
-                        0.
-                    };
-                    cx = sx + gap;
-                    cw = s;
-                }
+                ((x - sx).abs() < 4. && s > 0. && s <= cw).then_some(s)
             }
             Edge::Right => {
                 let s = (right - right_gap).max(0.);
-                if (x + w - (sx + sw)).abs() < 4. && s > 0. && s <= cw {
-                    let gap = if floating && cw > s {
-                        ((cw - s) / 2.).clamp(4., 12.)
-                    } else {
-                        0.
+                ((x + w - (sx + sw)).abs() < 4. && s > 0. && s <= cw).then_some(s)
+            }
+        }
+    });
+    let ref_thick = strut_thick.or(hints.configured_thickness);
+    let mut visual_resolved = false;
+
+    // 1. Prefer live KDE blur-behind region along the thickness axis. Keep the length axis
+    // aligned with the dock window so applets (centered in containmentParent) do not shift horizontally.
+    if let Some((bx0, by0, bx1, by1)) = hints.blur_bbox {
+        let bw = bx1 - bx0;
+        let bh = by1 - by0;
+        match edge {
+            Edge::Top | Edge::Bottom => {
+                let full_window_with_smaller_strut =
+                    by0 <= 0.5 && by1 >= h - 0.5 && strut_thick.is_some_and(|s| s < h - 4.);
+                if !full_window_with_smaller_strut
+                    && bh >= 16.
+                    && bh <= h + 2.
+                    && bw >= (w * 0.4).min(64.)
+                {
+                    let thick = match ref_thick {
+                        Some(t) if (t - bh).abs() <= 4. => t.min(h),
+                        _ => bh.min(h),
                     };
-                    cx = sx + sw - s - gap;
-                    cw = s;
+                    let mid = y + (by0 + by1) * 0.5;
+                    cy = (mid - thick * 0.5).clamp(y, (y + h - thick).max(y));
+                    ch = thick;
+                    visual_resolved = true;
                 }
+            }
+            Edge::Left | Edge::Right => {
+                let full_window_with_smaller_strut =
+                    bx0 <= 0.5 && bx1 >= w - 0.5 && strut_thick.is_some_and(|s| s < w - 4.);
+                if !full_window_with_smaller_strut
+                    && bw >= 16.
+                    && bw <= w + 2.
+                    && bh >= (h * 0.4).min(64.)
+                {
+                    let thick = match ref_thick {
+                        Some(t) if (t - bw).abs() <= 4. => t.min(w),
+                        _ => bw.min(w),
+                    };
+                    let mid = x + (bx0 + bx1) * 0.5;
+                    cx = (mid - thick * 0.5).clamp(x, (x + w - thick).max(x));
+                    cw = thick;
+                    visual_resolved = true;
+                }
+            }
+        }
+    }
+
+    // 2. Fallback to strict X11 ShapeBounding sub-region (always updated by Plasma's setMask,
+    // including when blur is disabled or compositing is off).
+    if !visual_resolved && let Some((sx0, sy0, sx1, sy1)) = hints.shape_bbox {
+        let sw_ = sx1 - sx0;
+        let sh_ = sy1 - sy0;
+        match edge {
+            Edge::Bottom => {
+                let strict = sy0 > 0.5;
+                if strict
+                    && sh_ >= 16.
+                    && sw_ >= (w * 0.4).min(64.)
+                    && strut_thick.is_none_or(|s| sh_ >= s - 4.)
+                {
+                    let thick = match ref_thick {
+                        Some(t) if t >= 16. && t <= sh_ + 2. => t.min(h),
+                        _ => sh_.min(h),
+                    };
+                    cy = (y + sy0).clamp(y, (y + h - thick).max(y));
+                    ch = thick;
+                    visual_resolved = true;
+                }
+            }
+            Edge::Top => {
+                let strict = sy1 < h - 0.5;
+                if strict
+                    && sh_ >= 16.
+                    && sw_ >= (w * 0.4).min(64.)
+                    && strut_thick.is_none_or(|s| sh_ >= s - 4.)
+                {
+                    let thick = match ref_thick {
+                        Some(t) if t >= 16. && t <= sh_ + 2. => t.min(h),
+                        _ => sh_.min(h),
+                    };
+                    cy = (y + sy1 - thick).clamp(y, (y + h - thick).max(y));
+                    ch = thick;
+                    visual_resolved = true;
+                }
+            }
+            Edge::Right => {
+                let strict = sx0 > 0.5;
+                if strict
+                    && sw_ >= 16.
+                    && sh_ >= (h * 0.4).min(64.)
+                    && strut_thick.is_none_or(|s| sw_ >= s - 4.)
+                {
+                    let thick = match ref_thick {
+                        Some(t) if t >= 16. && t <= sw_ + 2. => t.min(w),
+                        _ => sw_.min(w),
+                    };
+                    cx = (x + sx0).clamp(x, (x + w - thick).max(x));
+                    cw = thick;
+                    visual_resolved = true;
+                }
+            }
+            Edge::Left => {
+                let strict = sx1 < w - 0.5;
+                if strict
+                    && sw_ >= 16.
+                    && sh_ >= (h * 0.4).min(64.)
+                    && strut_thick.is_none_or(|s| sw_ >= s - 4.)
+                {
+                    let thick = match ref_thick {
+                        Some(t) if t >= 16. && t <= sw_ + 2. => t.min(w),
+                        _ => sw_.min(w),
+                    };
+                    cx = (x + sx1 - thick).clamp(x, (x + w - thick).max(x));
+                    cw = thick;
+                    visual_resolved = true;
+                }
+            }
+        }
+    }
+
+    // 3. Fallback to EWMH struts and estimated floating lift when no live mask sub-region exists.
+    if !visual_resolved && let Some(s) = strut_thick {
+        match edge {
+            Edge::Top => {
+                let gap = if floating_fallback && ch > s {
+                    ((ch - s) / 2.).clamp(4., 12.)
+                } else {
+                    0.
+                };
+                cy = sy + gap;
+                ch = s;
+            }
+            Edge::Bottom => {
+                let gap = if floating_fallback && ch > s {
+                    ((ch - s) / 2.).clamp(4., 12.)
+                } else {
+                    0.
+                };
+                cy = sy + sh - s - gap;
+                ch = s;
+            }
+            Edge::Left => {
+                let gap = if floating_fallback && cw > s {
+                    ((cw - s) / 2.).clamp(4., 12.)
+                } else {
+                    0.
+                };
+                cx = sx + gap;
+                cw = s;
+            }
+            Edge::Right => {
+                let gap = if floating_fallback && cw > s {
+                    ((cw - s) / 2.).clamp(4., 12.)
+                } else {
+                    0.
+                };
+                cx = sx + sw - s - gap;
+                cw = s;
             }
         }
     }
@@ -1133,11 +1478,33 @@ fn derive_panel_strip(
     let cy = cy.max(sy);
     let cw = ((cx + cw).min(sx + sw) - cx).max(1.);
     let ch = ((cy + ch).min(sy + sh) - cy).max(1.);
-    Some(PanelInfo {
-        edge,
-        area: Bounds::new(point(px(cx), px(cy)), size(px(cw), px(ch))),
-        dark: None,
-    })
+    Some((
+        PanelInfo {
+            edge,
+            area: Bounds::new(point(px(cx), px(cy)), size(px(cw), px(ch))),
+            dark: None,
+        },
+        visual_resolved,
+    ))
+}
+
+#[cfg(test)]
+fn derive_panel_strip(
+    screen_area: Bounds<Pixels>,
+    root_size: (f32, f32),
+    win_rect: (f32, f32, f32, f32),
+    struts: Option<[f32; 4]>,
+    floating: bool,
+) -> Option<PanelInfo> {
+    derive_panel_strip_with_hints(
+        screen_area,
+        root_size,
+        win_rect,
+        struts,
+        floating,
+        DockVisualHints::default(),
+    )
+    .map(|(info, _)| info)
 }
 
 fn classify_dark_with_hysteresis(luminance: f32, prev_dark: Option<bool>) -> bool {
@@ -1425,7 +1792,7 @@ fn x11_panel_with(
     bar_bounds: Option<Bounds<Pixels>>,
     prev_dark: Option<bool>,
     need_dark: bool,
-) -> Option<PanelInfo> {
+) -> Option<(PanelInfo, u32)> {
     let scale = screen.scale;
     if scale <= 0. {
         return None;
@@ -1496,24 +1863,52 @@ fn x11_panel_with(
         let w = f32::from(geo.width) / scale;
         let h = f32::from(geo.height) / scale;
         let struts = read_struts(conn, win, atoms, scale);
-        let Some(prelim) = derive_panel_strip(screen.area, root_size, (x, y, w, h), struts, false)
-        else {
+        let mut hints = read_dock_visual_hints(conn, win, atoms, geo.width, geo.height, scale);
+        let Some((prelim, visual_resolved)) = derive_panel_strip_with_hints(
+            screen.area,
+            root_size,
+            (x, y, w, h),
+            struts,
+            false,
+            hints,
+        ) else {
             continue;
         };
-        let kde_floating =
-            kde_panel_info(prelim.edge, screen.primary).is_some_and(|info| info.floating);
-        let floating = if kde_floating {
+        let kde_info = kde_panel_info(prelim.edge, screen.primary);
+        let (info, visual_resolved) =
+            if let Some(thickness) = kde_info.as_ref().and_then(|i| i.thickness) {
+                hints.configured_thickness = Some(thickness);
+                derive_panel_strip_with_hints(
+                    screen.area,
+                    root_size,
+                    (x, y, w, h),
+                    struts,
+                    false,
+                    hints,
+                )
+                .unwrap_or((prelim, visual_resolved))
+            } else {
+                (prelim, visual_resolved)
+            };
+        let info = if !visual_resolved && kde_info.is_some_and(|i| i.floating) {
             let has_max = *maximized_checked.get_or_insert_with(|| {
                 has_maximized_window_on(conn, root, atoms, screen, &wins, self_win)
             });
-            !has_max
+            if !has_max {
+                derive_panel_strip_with_hints(
+                    screen.area,
+                    root_size,
+                    (x, y, w, h),
+                    struts,
+                    true,
+                    hints,
+                )
+                .map_or(info, |(resolved, _)| resolved)
+            } else {
+                info
+            }
         } else {
-            false
-        };
-        let info = if floating {
-            derive_panel_strip(screen.area, root_size, (x, y, w, h), struts, true).unwrap_or(prelim)
-        } else {
-            prelim
+            info
         };
         let length = w.max(h);
         if length > best_length {
@@ -1536,8 +1931,19 @@ fn x11_panel_with(
                 conn, root, root_phys, win, dock_phys, info, bar_bounds, scale, prev_dark,
             );
         }
-        info
+        (info, win)
     })
+}
+
+fn x11_panel_initial(
+    screen: &Screen,
+    bar_bounds: Option<Bounds<Pixels>>,
+    need_dark: bool,
+) -> Option<(PanelInfo, u32)> {
+    let (conn, index) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots.get(index)?.root;
+    let atoms = X11Atoms::intern(&conn)?;
+    x11_panel_with(&conn, root, &atoms, screen, 0, bar_bounds, None, need_dark)
 }
 
 fn x11_panel(
@@ -1550,10 +1956,7 @@ fn x11_panel(
     if let Some(native) = native {
         return native.cached_panel(screen, bar_bounds, dragging, need_dark);
     }
-    let (conn, index) = x11rb::connect(None).ok()?;
-    let root = conn.setup().roots.get(index)?.root;
-    let atoms = X11Atoms::intern(&conn)?;
-    x11_panel_with(&conn, root, &atoms, screen, 0, bar_bounds, None, need_dark)
+    x11_panel_initial(screen, bar_bounds, need_dark).map(|(info, _)| info)
 }
 
 fn detect_desktop_panel_dark_from(
@@ -2643,6 +3046,7 @@ pub(in crate::desktop) struct Taskbar {
     detected_dark: Option<bool>,
     native: Option<NativeTaskbarX11>,
     monitor: gpui::WeakEntity<Monitor>,
+    _dock_watch: Option<gpui::Task<()>>,
 }
 
 impl Taskbar {
@@ -4639,11 +5043,13 @@ impl Monitor {
         }
 
         let need_dark = s.appearance == TaskAppearance::Auto;
-        let panel = if wayland {
+        let initial_panel = if wayland {
             None
         } else {
-            x11_panel(&screen, None, None, dragging, need_dark)
+            x11_panel_initial(&screen, None, need_dark)
         };
+        let panel = initial_panel.map(|(info, _)| info);
+        let initial_dock = initial_panel.map(|(_, win)| win);
         let layout = compute_bar_layout(&screen, &s, &data, panel, sni_count);
         let detected_dark = if !need_dark {
             None
@@ -4697,6 +5103,7 @@ impl Monitor {
                 let mut n = NativeTaskbarX11::new(window);
                 if let Some(native) = &mut n {
                     native.set_geometry(layout.bounds, win_scale);
+                    native.watch_dock(initial_dock);
                     native.last_panel = Some((Instant::now(), panel));
                     native.last_monitors_check = Some(Instant::now());
                 }
@@ -4705,25 +5112,56 @@ impl Monitor {
                 None
             };
             window.set_window_title("Argus Taskbar Monitor");
-            cx.new(|_| Taskbar {
-                settings: layout.render_settings,
-                items: layout.items,
-                edge: layout.edge,
-                bar_count: layout.bar_count,
-                bar_size: layout.dimensions,
-                paired: layout.paired,
-                row_font: layout.row_font,
-                screen: screen_for_view,
-                bar_bounds: layout.bounds,
-                user_offset,
-                offset_bounds,
-                drag_start: None,
-                drag_moved: false,
-                drag_offset: None,
-                active_hover: None,
-                detected_dark,
-                native,
-                monitor,
+            cx.new(|cx: &mut Context<Taskbar>| {
+                let dock_watch = (!wayland).then(|| {
+                    cx.spawn(async move |view, cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(120))
+                                .await;
+                            let trigger = view.update(cx, |bar, _| {
+                                if bar.drag_start.is_some() {
+                                    return None;
+                                }
+                                let changed = bar
+                                    .native
+                                    .as_mut()
+                                    .is_some_and(NativeTaskbarX11::drain_dock_events);
+                                changed.then(|| bar.monitor.clone())
+                            });
+                            match trigger {
+                                Ok(Some(monitor)) => {
+                                    if let Some(m) = monitor.upgrade() {
+                                        let _ = m.update(cx, |m, cx| m.update_taskbar(cx));
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(_) => break,
+                            }
+                        }
+                    })
+                });
+                Taskbar {
+                    settings: layout.render_settings,
+                    items: layout.items,
+                    edge: layout.edge,
+                    bar_count: layout.bar_count,
+                    bar_size: layout.dimensions,
+                    paired: layout.paired,
+                    row_font: layout.row_font,
+                    screen: screen_for_view,
+                    bar_bounds: layout.bounds,
+                    user_offset,
+                    offset_bounds,
+                    drag_start: None,
+                    drag_moved: false,
+                    drag_offset: None,
+                    active_hover: None,
+                    detected_dark,
+                    native,
+                    monitor,
+                    _dock_watch: dock_watch,
+                }
             })
         });
         cx.spawn(async move |view, cx| {
@@ -6137,5 +6575,219 @@ plugin=org.kde.plasma.digitalclock
         assert_eq!(default_group_color("battery"), 0x7ba415);
         assert_eq!(adaptive_group_color("battery", false), 0x7ba415);
         assert_eq!(adaptive_group_color("battery", true), 0xa3e635);
+    }
+
+    #[test]
+    fn parse_blur_and_shape_bboxes_handle_rounded_regions_and_hidpi() {
+        // Multi-rect rounded floating panel at scale 1.0 inside 2560x60 dock window.
+        let blur_vals = [
+            12, 8, 2536, 2, // top rounded cap
+            8, 10, 2544, 40, // body
+            12, 50, 2536, 2, // bottom rounded cap
+        ];
+        assert_eq!(
+            parse_blur_behind_bbox(&blur_vals, 2560, 60, 1.0),
+            Some((8., 8., 2552., 52.))
+        );
+        // HiDPI 2.0x scales physical pixels down to logical coordinates.
+        assert_eq!(
+            parse_blur_behind_bbox(&[16, 16, 5088, 88], 5120, 120, 2.0),
+            Some((8., 8., 2552., 52.))
+        );
+        // Empty property (KWin full-window blur) or malformed length must return None.
+        assert_eq!(parse_blur_behind_bbox(&[], 2560, 60, 1.0), None);
+        assert_eq!(parse_blur_behind_bbox(&[0, 16, 2560], 2560, 60, 1.0), None);
+
+        let shape_rects = [Rectangle {
+            x: 0,
+            y: 8,
+            width: 2560,
+            height: 52,
+        }];
+        assert_eq!(
+            parse_shape_bounding_bbox(&shape_rects, 2560, 60, 1.0),
+            Some((0., 8., 2560., 60.))
+        );
+        // Clamps negative or overflowing coordinates to window dimensions.
+        let clamped_rects = [Rectangle {
+            x: -4,
+            y: 16,
+            width: 5200,
+            height: 120,
+        }];
+        assert_eq!(
+            parse_shape_bounding_bbox(&clamped_rects, 5120, 120, 2.0),
+            Some((0., 8., 2560., 60.))
+        );
+    }
+
+    #[test]
+    fn derive_panel_strip_with_hints_tracks_kde_blur_and_shape_masks_across_all_edges() {
+        let scr_area = Bounds::new(point(px(0.), px(0.)), size(px(2560.), px(1440.)));
+
+        // Bottom floating panel: blur region moves from y=16..60 (docked) to y=8..52 (floating),
+        // even when floating_fallback is false (e.g. Show Desktop with viewable maximized windows).
+        let (docked, resolved) = derive_panel_strip_with_hints(
+            scr_area,
+            (2560., 1440.),
+            (0., 1380., 2560., 60.),
+            Some([0., 0., 0., 44.]),
+            false,
+            DockVisualHints {
+                blur_bbox: Some((0., 16., 2560., 60.)),
+                shape_bbox: Some((0., 16., 2560., 60.)),
+                configured_thickness: Some(44.),
+            },
+        )
+        .unwrap();
+        assert!(resolved);
+        assert_eq!(f32::from(docked.area.origin.x), 0.);
+        assert_eq!(f32::from(docked.area.size.width), 2560.);
+        assert_eq!(f32::from(docked.area.origin.y), 1396.);
+        assert_eq!(f32::from(docked.area.size.height), 44.);
+
+        let (floating, resolved) = derive_panel_strip_with_hints(
+            scr_area,
+            (2560., 1440.),
+            (0., 1380., 2560., 60.),
+            Some([0., 0., 0., 44.]),
+            false,
+            DockVisualHints {
+                blur_bbox: Some((8., 8., 2552., 52.)),
+                shape_bbox: Some((0., 8., 2560., 60.)),
+                configured_thickness: Some(44.),
+            },
+        )
+        .unwrap();
+        assert!(resolved);
+        // Horizontal span stays aligned with the dock window so tray icons do not jump.
+        assert_eq!(f32::from(floating.area.origin.x), 0.);
+        assert_eq!(f32::from(floating.area.size.width), 2560.);
+        assert_eq!(f32::from(floating.area.origin.y), 1388.);
+        assert_eq!(f32::from(floating.area.size.height), 44.);
+
+        // Custom theme with 1px blur border inset preserves exact 44px strut thickness.
+        let (inset_blur, resolved) = derive_panel_strip_with_hints(
+            scr_area,
+            (2560., 1440.),
+            (0., 1380., 2560., 60.),
+            Some([0., 0., 0., 44.]),
+            false,
+            DockVisualHints {
+                blur_bbox: Some((9., 9., 2551., 51.)),
+                shape_bbox: None,
+                configured_thickness: Some(44.),
+            },
+        )
+        .unwrap();
+        assert!(resolved);
+        assert_eq!(f32::from(inset_blur.area.origin.y), 1388.);
+        assert_eq!(f32::from(inset_blur.area.size.height), 44.);
+
+        // Blur disabled: composited Fitts'-law ShapeBounding (y=8..60) + strut 44 -> y=1388..1432.
+        let (shape_bottom, resolved) = derive_panel_strip_with_hints(
+            scr_area,
+            (2560., 1440.),
+            (0., 1380., 2560., 60.),
+            Some([0., 0., 0., 44.]),
+            false,
+            DockVisualHints {
+                blur_bbox: None,
+                shape_bbox: Some((0., 8., 2560., 60.)),
+                configured_thickness: Some(44.),
+            },
+        )
+        .unwrap();
+        assert!(resolved);
+        assert_eq!(f32::from(shape_bottom.area.origin.y), 1388.);
+        assert_eq!(f32::from(shape_bottom.area.size.height), 44.);
+
+        // DodgeWindows / AutoHide (no struts): ShapeBounding + configured_thickness -> y=1388..1432.
+        let (dodge_bottom, resolved) = derive_panel_strip_with_hints(
+            scr_area,
+            (2560., 1440.),
+            (0., 1380., 2560., 60.),
+            Some([0., 0., 0., 0.]),
+            false,
+            DockVisualHints {
+                blur_bbox: None,
+                shape_bbox: Some((0., 8., 2560., 60.)),
+                configured_thickness: Some(44.),
+            },
+        )
+        .unwrap();
+        assert!(resolved);
+        assert_eq!(f32::from(dodge_bottom.area.origin.y), 1388.);
+        assert_eq!(f32::from(dodge_bottom.area.size.height), 44.);
+
+        // Top, Left, Right floating panels via ShapeBounding (blur disabled).
+        let (top_float, resolved) = derive_panel_strip_with_hints(
+            scr_area,
+            (2560., 1440.),
+            (0., 0., 2560., 60.),
+            Some([0., 0., 44., 0.]),
+            false,
+            DockVisualHints {
+                blur_bbox: None,
+                shape_bbox: Some((0., 0., 2560., 52.)),
+                configured_thickness: Some(44.),
+            },
+        )
+        .unwrap();
+        assert!(resolved);
+        assert_eq!(f32::from(top_float.area.origin.y), 8.);
+        assert_eq!(f32::from(top_float.area.size.height), 44.);
+
+        let (left_float, resolved) = derive_panel_strip_with_hints(
+            scr_area,
+            (2560., 1440.),
+            (0., 0., 60., 1440.),
+            Some([44., 0., 0., 0.]),
+            false,
+            DockVisualHints {
+                blur_bbox: None,
+                shape_bbox: Some((0., 0., 52., 1440.)),
+                configured_thickness: Some(44.),
+            },
+        )
+        .unwrap();
+        assert!(resolved);
+        assert_eq!(f32::from(left_float.area.origin.x), 8.);
+        assert_eq!(f32::from(left_float.area.size.width), 44.);
+
+        let (right_float, resolved) = derive_panel_strip_with_hints(
+            scr_area,
+            (2560., 1440.),
+            (2500., 0., 60., 1440.),
+            Some([0., 44., 0., 0.]),
+            false,
+            DockVisualHints {
+                blur_bbox: None,
+                shape_bbox: Some((8., 0., 60., 1440.)),
+                configured_thickness: Some(44.),
+            },
+        )
+        .unwrap();
+        assert!(resolved);
+        assert_eq!(f32::from(right_float.area.origin.x), 2508.);
+        assert_eq!(f32::from(right_float.area.size.width), 44.);
+
+        // Unshaped full-window dock with smaller strut must NOT mis-resolve via shape/blur.
+        let (unshaped, resolved) = derive_panel_strip_with_hints(
+            scr_area,
+            (2560., 1440.),
+            (0., 1380., 2560., 60.),
+            Some([0., 0., 0., 44.]),
+            false,
+            DockVisualHints {
+                blur_bbox: Some((0., 0., 2560., 60.)),
+                shape_bbox: Some((0., 0., 2560., 60.)),
+                configured_thickness: None,
+            },
+        )
+        .unwrap();
+        assert!(!resolved);
+        assert_eq!(f32::from(unshaped.area.origin.y), 1396.);
+        assert_eq!(f32::from(unshaped.area.size.height), 44.);
     }
 }
