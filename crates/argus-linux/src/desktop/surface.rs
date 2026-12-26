@@ -42,6 +42,9 @@ pub(super) fn glyph_colored(id: &str, size: f32, color: u32) -> gpui::Svg {
         "app_window" => "M3 5H21V19H3ZM3 9H21",
         "end_circle" => "M12 22A10 10 0 1 1 12 2A10 10 0 1 1 12 22ZM9 9L15 15M15 9L9 15",
         "dismiss" => "M6 6L18 18M18 6L6 18",
+        "alert" => {
+            "M10.3 3.9L1.8 18.4A2 2 0 0 0 3.5 21.4H20.5A2 2 0 0 0 22.2 18.4L13.7 3.9A2 2 0 0 0 10.3 3.9ZM12 9.5V13.5M12 17H12.01"
+        }
         _ => "M3 3H21V21H3ZM3 8H21M7 12H13M7 16H17",
     };
     gpui::svg()
@@ -1074,6 +1077,11 @@ impl Render for Monitor {
             && let Some(menu) = self.gpu_ui.menu.clone()
         {
             root = root.child(self.gpu_menu(menu, w, cx));
+        }
+        if self.page == Page::Components
+            && let Some(menu) = self.components_ui.threshold_duration_menu.clone()
+        {
+            root = root.child(self.threshold_duration_menu(menu, w, cx));
         }
         if self.page == Page::Services {
             if self.services_ui.filter_menu_open {

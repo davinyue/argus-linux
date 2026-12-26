@@ -159,5 +159,21 @@
   "hoverProcesses": "进程",
   "hoverThreads": "线程",
   "hoverHandles": "句柄",
-  "hoverSystem": "系统"
+  "hoverSystem": "系统",
+  "thresholds": "阈值",
+  "thresholdsTitle": "偏高与严重",
+  "thresholdsHelp": "桌面监控与任务栏监控共用；托盘图标按 CPU 利用率一行变色。达到“偏高”变琥珀色，“严重”变红色；“持续”表示超限多久后变色。",
+  "thresholdMetric": "读数",
+  "thresholdCurrent": "当前",
+  "thresholdHigh": "偏高",
+  "thresholdCritical": "严重",
+  "thresholdDuration": "持续",
+  "durationImmediate": "立即",
+  "durationSeconds": "{n} 秒",
+  "durationMinute": "1 分钟",
+  "unsupported": "不支持",
+  "diskRead": "读",
+  "diskWrite": "写",
+  "battery": "电池",
+  "charge": "电量"
 }

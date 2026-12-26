@@ -223,6 +223,89 @@ pub fn load_window_icon() -> Option<Arc<image::RgbaImage>> {
     None
 }
 
+/// Alert severity level reflected by the system tray icon color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrayAlertLevel {
+    #[default]
+    Normal,
+    High,
+    Critical,
+}
+
+/// Recolor an ARGB32 tray icon pixmap to reflect the active alert severity level.
+pub fn tint_tray_pixmap(pixmap: &IconPixmap, level: TrayAlertLevel) -> IconPixmap {
+    if level == TrayAlertLevel::Normal {
+        return pixmap.clone();
+    }
+
+    let ((tr, tg, tb), (hr, hg, hb)) = match level {
+        TrayAlertLevel::Normal => unreachable!(),
+        TrayAlertLevel::High => ((245.0_f32, 158.0, 11.0), (251.0_f32, 191.0, 36.0)),
+        TrayAlertLevel::Critical => ((239.0_f32, 68.0, 68.0), (248.0_f32, 113.0, 113.0)),
+    };
+
+    const HIGHLIGHT_BLEND: f32 = 0.28;
+    let mut out = pixmap.clone();
+    for px in out.2.chunks_exact_mut(4) {
+        let (a, r, g, b) = (px[0], px[1], px[2], px[3]);
+        if a == 0 {
+            continue;
+        }
+        let blue_excess = i32::from(b) - i32::from(r);
+        if blue_excess > 14 {
+            // Recover anti-aliased cyan coverage over the #1f2228 tile base.
+            let t = ((blue_excess as f32 - 9.0) / 170.0).clamp(0.0, 1.0);
+            px[1] = (31.0 + (tr - 31.0) * t).round().clamp(0.0, 255.0) as u8;
+            px[2] = (34.0 + (tg - 34.0) * t).round().clamp(0.0, 255.0) as u8;
+            px[3] = (40.0 + (tb - 40.0) * t).round().clamp(0.0, 255.0) as u8;
+        } else if r >= 165 && g >= 165 && b >= 165 {
+            // Gently warm bright neutral bars while keeping the dark tile background untouched.
+            px[1] = (f32::from(r) + (hr - f32::from(r)) * HIGHLIGHT_BLEND)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[2] = (f32::from(g) + (hg - f32::from(g)) * HIGHLIGHT_BLEND)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[3] = (f32::from(b) + (hb - f32::from(b)) * HIGHLIGHT_BLEND)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
+struct TrayIconPixmaps {
+    normal: Vec<IconPixmap>,
+    high: Vec<IconPixmap>,
+    critical: Vec<IconPixmap>,
+}
+
+impl TrayIconPixmaps {
+    fn from_normal(normal: Vec<IconPixmap>) -> Self {
+        let high = normal
+            .iter()
+            .map(|pixmap| tint_tray_pixmap(pixmap, TrayAlertLevel::High))
+            .collect();
+        let critical = normal
+            .iter()
+            .map(|pixmap| tint_tray_pixmap(pixmap, TrayAlertLevel::Critical))
+            .collect();
+        Self {
+            normal,
+            high,
+            critical,
+        }
+    }
+
+    fn for_level(&self, level: TrayAlertLevel) -> &[IconPixmap] {
+        match level {
+            TrayAlertLevel::Normal => &self.normal,
+            TrayAlertLevel::High => &self.high,
+            TrayAlertLevel::Critical => &self.critical,
+        }
+    }
+}
+
 /// Load multi-resolution tray icons from the embedded PNG resources.
 pub fn load_tray_pixmaps() -> Vec<IconPixmap> {
     TRAY_ICON_PNGS
@@ -263,6 +346,7 @@ pub enum TrayCommand {
 #[derive(Debug, PartialEq, Eq)]
 enum ControlMessage {
     TooltipUpdate(String),
+    AlertLevelUpdate(TrayAlertLevel),
     SetEnabled(bool),
     Shutdown,
 }
@@ -348,6 +432,7 @@ pub struct TrayHandle {
     sni_item_count: Arc<AtomicUsize>,
     cmd_tx: TrayCommandSender,
     last_tooltip: Arc<Mutex<String>>,
+    last_alert_level: Arc<Mutex<TrayAlertLevel>>,
     tooltip_template: String,
     control_tx: ControlSender,
     thread_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -398,6 +483,21 @@ impl TrayHandle {
         drop(guard);
         self.control_tx
             .send(ControlMessage::TooltipUpdate(formatted));
+    }
+
+    /// Update the tray icon alert level only if it differs from the last sent level.
+    pub fn update_alert_level(&self, level: TrayAlertLevel) {
+        let mut guard = self
+            .last_alert_level
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *guard == level {
+            return;
+        }
+        *guard = level;
+        drop(guard);
+        self.control_tx
+            .send(ControlMessage::AlertLevelUpdate(level));
     }
 
     /// Signal background threads to shut down and release the socket before the exclusive lock.
@@ -818,7 +918,8 @@ impl SingleInstanceService {
 }
 
 struct StatusNotifierItemService {
-    pixmaps: Vec<IconPixmap>,
+    pixmaps: TrayIconPixmaps,
+    alert_level: Arc<Mutex<TrayAlertLevel>>,
     tooltip: Arc<Mutex<String>>,
     cmd_tx: TrayCommandSender,
 }
@@ -862,7 +963,8 @@ impl StatusNotifierItemService {
 
     #[zbus(property)]
     fn icon_pixmap(&self) -> Vec<IconPixmap> {
-        self.pixmaps.clone()
+        let level = *self.alert_level.lock().unwrap_or_else(|e| e.into_inner());
+        self.pixmaps.for_level(level).to_vec()
     }
 
     #[zbus(property)]
@@ -1162,6 +1264,7 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
     let active = Arc::new(AtomicBool::new(false));
     let sni_item_count = Arc::new(AtomicUsize::new(0));
     let last_tooltip = Arc::new(Mutex::new(String::new()));
+    let last_alert_level = Arc::new(Mutex::new(TrayAlertLevel::Normal));
     let finished = Arc::new((Mutex::new(false), Condvar::new()));
     let sock_shutting_down = Arc::new(AtomicBool::new(false));
     let sock_finished = Arc::new((Mutex::new(false), Condvar::new()));
@@ -1238,6 +1341,7 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
             sni_item_count,
             cmd_tx,
             last_tooltip,
+            last_alert_level,
             tooltip_template: strings.tooltip.clone(),
             control_tx,
             thread_handle: Arc::new(Mutex::new(join)),
@@ -1505,14 +1609,16 @@ async fn run_dbus_loop(
     }
 
     let shared_tooltip = Arc::new(Mutex::new(String::new()));
+    let shared_alert_level = Arc::new(Mutex::new(TrayAlertLevel::Normal));
 
-    let pixmaps = load_tray_pixmaps();
+    let pixmaps = TrayIconPixmaps::from_normal(load_tray_pixmaps());
     if conn
         .object_server()
         .at(
             SNI_OBJECT_PATH,
             StatusNotifierItemService {
                 pixmaps,
+                alert_level: shared_alert_level.clone(),
                 tooltip: shared_tooltip.clone(),
                 cmd_tx: cmd_tx.clone(),
             },
@@ -1610,6 +1716,12 @@ async fn run_dbus_loop(
                     let _ = StatusNotifierItemService::new_tool_tip(&emitter).await;
                 }
             }
+            LoopEvent::Control(Some(ControlMessage::AlertLevelUpdate(level))) => {
+                *shared_alert_level.lock().unwrap_or_else(|e| e.into_inner()) = level;
+                if enabled && let Ok(emitter) = SignalEmitter::new(&conn, SNI_OBJECT_PATH) {
+                    let _ = StatusNotifierItemService::new_icon(&emitter).await;
+                }
+            }
             LoopEvent::Control(Some(ControlMessage::SetEnabled(value))) => {
                 if enabled != value {
                     enabled = value;
@@ -1622,7 +1734,15 @@ async fn run_dbus_loop(
                                 )
                                 .await;
                         }
-                        set_active(register_status_notifier_item(&conn, &sni_service_name).await);
+                        let registered =
+                            register_status_notifier_item(&conn, &sni_service_name).await;
+                        set_active(registered);
+                        if registered
+                            && let Ok(emitter) = SignalEmitter::new(&conn, SNI_OBJECT_PATH)
+                        {
+                            let _ = StatusNotifierItemService::new_icon(&emitter).await;
+                            let _ = StatusNotifierItemService::new_tool_tip(&emitter).await;
+                        }
                     } else {
                         active.store(false, Ordering::Release);
                         if !sni_service_name.starts_with(':') {
@@ -1937,7 +2057,8 @@ mod tests {
     fn dbus_interfaces_introspection_contains_required_members() {
         let (cmd_tx, _) = tray_command_channel();
         let sni = StatusNotifierItemService {
-            pixmaps: Vec::new(),
+            pixmaps: TrayIconPixmaps::from_normal(Vec::new()),
+            alert_level: Arc::new(Mutex::new(TrayAlertLevel::Normal)),
             tooltip: Arc::new(Mutex::new(String::new())),
             cmd_tx: cmd_tx.clone(),
         };
@@ -1952,6 +2073,7 @@ mod tests {
             "Activate",
             "SecondaryActivate",
             "ProvideXdgActivationToken",
+            "NewIcon",
             "NewToolTip",
             "NewStatus",
         ] {
@@ -2017,6 +2139,7 @@ mod tests {
             active: Arc::new(AtomicBool::new(false)),
             sni_item_count: Arc::new(AtomicUsize::new(0)),
             last_tooltip: Arc::new(Mutex::new(String::new())),
+            last_alert_level: Arc::new(Mutex::new(TrayAlertLevel::Normal)),
             tooltip_template: "CPU {cpu}% | MEM {memory}%".into(),
             control_tx,
             thread_handle: Arc::new(Mutex::new(None)),
@@ -2035,6 +2158,150 @@ mod tests {
             Some(ControlMessage::TooltipUpdate("CPU 12% | MEM 48%".into()))
         );
         assert_eq!(control_rx.try_recv(), None);
+    }
+
+    #[test]
+    fn tint_tray_pixmap_normal_is_byte_identical() {
+        let synthetic: IconPixmap = (2, 1, vec![0xff, 76, 194, 255, 0x80, 31, 34, 40]);
+        assert_eq!(
+            tint_tray_pixmap(&synthetic, TrayAlertLevel::Normal),
+            synthetic
+        );
+
+        for pixmap in load_tray_pixmaps() {
+            assert_eq!(tint_tray_pixmap(&pixmap, TrayAlertLevel::Normal), pixmap);
+        }
+    }
+
+    #[test]
+    fn tint_tray_pixmap_recolors_accent_and_bars_preserving_bg_and_alpha() {
+        // Pixels in ARGB32 order: [a, r, g, b].
+        let pixmap: IconPixmap = (
+            6,
+            1,
+            vec![
+                0x00, 76, 194, 255, // transparent cyan (untouched)
+                0xff, 31, 34, 40, // dark tile background #1f2228 (untouched)
+                0xff, 54, 57, 63, // dim grid dot (untouched)
+                0xff, 76, 194, 255, // bright cyan accent #4cc2ff
+                0x80, 53, 114, 148, // anti-aliased cyan edge over #1f2228
+                0xc0, 223, 225, 229, // bright white bar #dfe1e5
+            ],
+        );
+
+        let high = tint_tray_pixmap(&pixmap, TrayAlertLevel::High);
+        assert_eq!((high.0, high.1), (6, 1));
+        assert_eq!(&high.2[0..4], &[0x00, 76, 194, 255]);
+        assert_eq!(&high.2[4..8], &[0xff, 31, 34, 40]);
+        assert_eq!(&high.2[8..12], &[0xff, 54, 57, 63]);
+        // Exact amber target (245, 158, 11) with R > G > B.
+        assert_eq!(&high.2[12..16], &[0xff, 245, 158, 11]);
+        assert!(high.2[13] > high.2[14] && high.2[14] > high.2[15]);
+        // Anti-aliased cyan edge retains alpha 0x80 and shifts toward amber without halo.
+        assert_eq!(high.2[16], 0x80);
+        assert!(high.2[17] > high.2[18] && high.2[18] > high.2[19]);
+        // Bright white bar is warmly tinted and preserves alpha 0xc0.
+        assert_eq!(high.2[20], 0xc0);
+        assert!(high.2[21] > 223 && high.2[23] < 229);
+
+        let critical = tint_tray_pixmap(&pixmap, TrayAlertLevel::Critical);
+        assert_eq!((critical.0, critical.1), (6, 1));
+        assert_eq!(&critical.2[0..4], &[0x00, 76, 194, 255]);
+        assert_eq!(&critical.2[4..8], &[0xff, 31, 34, 40]);
+        assert_eq!(&critical.2[8..12], &[0xff, 54, 57, 63]);
+        // Exact red target (239, 68, 68) with R >> G, B.
+        assert_eq!(&critical.2[12..16], &[0xff, 239, 68, 68]);
+        assert!(critical.2[13] > critical.2[14].saturating_mul(3));
+        assert_eq!(critical.2[16], 0x80);
+        assert!(critical.2[17] > critical.2[18]);
+        // Bright white bar shifts toward warm red and preserves alpha 0xc0.
+        assert_eq!(critical.2[20], 0xc0);
+        assert!(critical.2[21] > 223 && critical.2[22] < 225 && critical.2[23] < 229);
+
+        // Verify all embedded PNG resolutions preserve dimensions and alpha channels.
+        for normal in load_tray_pixmaps() {
+            let high_emb = tint_tray_pixmap(&normal, TrayAlertLevel::High);
+            let crit_emb = tint_tray_pixmap(&normal, TrayAlertLevel::Critical);
+            assert_eq!((high_emb.0, high_emb.1), (normal.0, normal.1));
+            assert_eq!((crit_emb.0, crit_emb.1), (normal.0, normal.1));
+            assert_ne!(high_emb.2, normal.2);
+            assert_ne!(crit_emb.2, normal.2);
+            assert_ne!(high_emb.2, crit_emb.2);
+            for ((n_px, h_px), c_px) in normal
+                .2
+                .chunks_exact(4)
+                .zip(high_emb.2.chunks_exact(4))
+                .zip(crit_emb.2.chunks_exact(4))
+            {
+                assert_eq!(h_px[0], n_px[0]);
+                assert_eq!(c_px[0], n_px[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn tray_handle_deduplicates_alert_level() {
+        let (control_tx, control_rx) = control_channel();
+        let handle = TrayHandle {
+            cmd_tx: tray_command_channel().0,
+            active: Arc::new(AtomicBool::new(false)),
+            sni_item_count: Arc::new(AtomicUsize::new(0)),
+            last_tooltip: Arc::new(Mutex::new(String::new())),
+            last_alert_level: Arc::new(Mutex::new(TrayAlertLevel::Normal)),
+            tooltip_template: "CPU {cpu}% | MEM {memory}%".into(),
+            control_tx,
+            thread_handle: Arc::new(Mutex::new(None)),
+            finished: Arc::new((Mutex::new(true), Condvar::new())),
+            sock_shutting_down: Arc::new(AtomicBool::new(true)),
+            sock_thread: Arc::new(Mutex::new(None)),
+            sock_finished: Arc::new((Mutex::new(true), Condvar::new())),
+            lock_files: Arc::new(Mutex::new(LockFiles::default())),
+        };
+
+        handle.update_alert_level(TrayAlertLevel::Normal);
+        assert_eq!(control_rx.try_recv(), None);
+
+        handle.update_alert_level(TrayAlertLevel::High);
+        handle.update_alert_level(TrayAlertLevel::High);
+        assert_eq!(
+            control_rx.try_recv(),
+            Some(ControlMessage::AlertLevelUpdate(TrayAlertLevel::High))
+        );
+        assert_eq!(control_rx.try_recv(), None);
+
+        handle.update_alert_level(TrayAlertLevel::Critical);
+        handle.update_alert_level(TrayAlertLevel::Critical);
+        handle.update_alert_level(TrayAlertLevel::Normal);
+        assert_eq!(
+            control_rx.try_recv(),
+            Some(ControlMessage::AlertLevelUpdate(TrayAlertLevel::Critical))
+        );
+        assert_eq!(
+            control_rx.try_recv(),
+            Some(ControlMessage::AlertLevelUpdate(TrayAlertLevel::Normal))
+        );
+        assert_eq!(control_rx.try_recv(), None);
+    }
+
+    #[test]
+    fn sni_service_selects_pixmaps_by_alert_level() {
+        let (cmd_tx, _) = tray_command_channel();
+        let alert_level = Arc::new(Mutex::new(TrayAlertLevel::Normal));
+        let normal = vec![(1, 1, vec![0xff, 76, 194, 255])];
+        let sni = StatusNotifierItemService {
+            pixmaps: TrayIconPixmaps::from_normal(normal.clone()),
+            alert_level: alert_level.clone(),
+            tooltip: Arc::new(Mutex::new(String::new())),
+            cmd_tx,
+        };
+
+        assert_eq!(sni.icon_pixmap(), normal);
+
+        *alert_level.lock().unwrap() = TrayAlertLevel::High;
+        assert_eq!(sni.icon_pixmap(), vec![(1, 1, vec![0xff, 245, 158, 11])]);
+
+        *alert_level.lock().unwrap() = TrayAlertLevel::Critical;
+        assert_eq!(sni.icon_pixmap(), vec![(1, 1, vec![0xff, 239, 68, 68])]);
     }
 
     fn encode_test_png(

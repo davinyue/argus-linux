@@ -24,6 +24,7 @@ pub struct Hardware {
     pub gpu_state: crate::gpu::State,
     pub disks: BTreeMap<String, crate::disk::Disk>,
     pub nics: Vec<crate::network::Adapter>,
+    pub battery: Option<f64>,
     pub uptime: String,
     pub cached: String,
     pub slab: String,
@@ -37,6 +38,32 @@ fn read(path: impl AsRef<Path>) -> String {
 }
 fn num(path: impl AsRef<Path>) -> Option<f64> {
     read(path).parse().ok()
+}
+fn collect_battery() -> Option<f64> {
+    collect_battery_from(Path::new("/sys/class/power_supply"))
+}
+
+fn collect_battery_from(dir: &Path) -> Option<f64> {
+    let mut lowest: Option<f64> = None;
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if read(path.join("type")) != "Battery" {
+            continue;
+        }
+        if read(path.join("scope")) == "Device" {
+            continue;
+        }
+        if read(path.join("present")) == "0" {
+            continue;
+        }
+        let Some(cap) = num(path.join("capacity")) else {
+            continue;
+        };
+        if cap.is_finite() && (0.0..=100.0).contains(&cap) {
+            lowest = Some(lowest.map_or(cap, |cur| cur.min(cap)));
+        }
+    }
+    lowest
 }
 fn unit(v: Option<f64>, suffix: &str) -> String {
     v.map_or_else(|| "—".into(), |x| format!("{x:.1} {suffix}"))
@@ -175,6 +202,7 @@ impl Hardware {
         }
         h.disks = crate::disk::Disk::collect(&old.disks, seconds);
         h.nics = crate::network::Adapter::collect(&old.nics, net_dev, seconds);
+        h.battery = collect_battery();
         for dir in fs::read_dir("/sys/class/hwmon")
             .into_iter()
             .flatten()
@@ -260,5 +288,102 @@ impl Hardware {
             .unwrap_or("—")
             .into();
         h
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_battery_from;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct TempPowerSupply {
+        root: PathBuf,
+    }
+
+    impl TempPowerSupply {
+        fn new() -> Self {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir()
+                .join(format!("argus-hardware-test-{}-{id}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            Self { root }
+        }
+
+        fn add_supply(
+            &self,
+            name: &str,
+            supply_type: &str,
+            scope: Option<&str>,
+            present: Option<&str>,
+            capacity: Option<&str>,
+        ) {
+            let dir = self.root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("type"), format!("{supply_type}\n")).unwrap();
+            if let Some(scope) = scope {
+                fs::write(dir.join("scope"), format!("{scope}\n")).unwrap();
+            }
+            if let Some(present) = present {
+                fs::write(dir.join("present"), format!("{present}\n")).unwrap();
+            }
+            if let Some(capacity) = capacity {
+                fs::write(dir.join("capacity"), format!("{capacity}\n")).unwrap();
+            }
+        }
+    }
+
+    impl Drop for TempPowerSupply {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn collect_battery_includes_system_and_missing_scope() {
+        let sys = TempPowerSupply::new();
+        sys.add_supply("BAT0", "Battery", None, Some("1"), Some("72"));
+        assert_eq!(collect_battery_from(&sys.root), Some(72.0));
+
+        let sys_explicit = TempPowerSupply::new();
+        sys_explicit.add_supply("BAT1", "Battery", Some("System"), Some("1"), Some("64"));
+        assert_eq!(collect_battery_from(&sys_explicit.root), Some(64.0));
+    }
+
+    #[test]
+    fn collect_battery_ignores_device_scope_and_absent_slots() {
+        let sys = TempPowerSupply::new();
+        sys.add_supply("AC", "Mains", None, Some("1"), None);
+        sys.add_supply(
+            "hidpp_battery_0",
+            "Battery",
+            Some("Device"),
+            Some("1"),
+            Some("15"),
+        );
+        sys.add_supply("BAT1", "Battery", Some("System"), Some("0"), Some("5"));
+        assert_eq!(collect_battery_from(&sys.root), None);
+    }
+
+    #[test]
+    fn collect_battery_picks_lowest_valid_system_battery() {
+        let sys = TempPowerSupply::new();
+        sys.add_supply(
+            "hidpp_battery_0",
+            "Battery",
+            Some("Device"),
+            Some("1"),
+            Some("10"),
+        );
+        sys.add_supply("BAT0", "Battery", None, Some("1"), Some("85"));
+        sys.add_supply("BAT1", "Battery", Some("System"), Some("1"), Some("42"));
+        sys.add_supply("BAT2", "Battery", Some("System"), Some("0"), Some("12"));
+        assert_eq!(collect_battery_from(&sys.root), Some(42.0));
     }
 }

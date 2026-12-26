@@ -547,7 +547,9 @@ impl Monitor {
                 (false, true) => true,
                 _ => false,
             };
-            let groups = ["cpu", "memory", "gpu", "disk", "network", "other"];
+            let groups = [
+                "cpu", "memory", "gpu", "disk", "network", "battery", "other",
+            ];
             let mut choices = horizontal().flex_wrap().gap_1();
             for (i, key) in groups.into_iter().enumerate() {
                 choices = choices.child(
@@ -569,7 +571,7 @@ impl Monitor {
                         })),
                 );
             }
-            let group = groups[self.components_ui.task_color_group.min(5)];
+            let group = groups[self.components_ui.task_color_group.min(groups.len() - 1)];
             let color_map = if editing_value {
                 &s.value_colors
             } else {

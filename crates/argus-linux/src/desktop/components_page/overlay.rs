@@ -21,6 +21,7 @@ struct Item {
     reading: Option<c::Reading>,
     history: Vec<f64>,
     color: u32,
+    severity: crate::thresholds::Severity,
 }
 
 struct NativeX11 {
@@ -191,6 +192,7 @@ pub(super) fn group_name(metric: &Metric, sample: &Sample) -> String {
         }
         "network" if !metric.device.is_empty() => metric.device.clone(),
         "network" => tr("network").into(),
+        "battery" => tr("battery").into(),
         _ => tr("other").into(),
     }
 }
@@ -222,6 +224,7 @@ fn items(m: &Monitor) -> Vec<Item> {
                 "gpu" => COLORS[4],
                 "disk" => COLORS[2],
                 "network" => COLORS[3],
+                "battery" => 0x7ba415,
                 _ => INK,
             };
             let color = if m.component_settings.custom_colors {
@@ -237,6 +240,7 @@ fn items(m: &Monitor) -> Vec<Item> {
                 metric: metric.clone(),
                 name,
                 color,
+                severity: m.threshold_tracker.metric_severity(metric),
                 reading: c::reading(metric, &m.sample),
                 history: m
                     .component_history
@@ -804,6 +808,14 @@ fn gauge_fraction(item: &Item) -> f64 {
     (reading.value / limit).clamp(0., 1.)
 }
 
+fn alert_color(severity: crate::thresholds::Severity) -> Option<u32> {
+    match severity {
+        crate::thresholds::Severity::High => Some(0xd97706),
+        crate::thresholds::Severity::Critical => Some(0xdc2626),
+        crate::thresholds::Severity::Normal => None,
+    }
+}
+
 impl Overlay {
     fn drag_move(&mut self, event: &MouseMoveEvent, window: &mut Window) {
         if event.pressed_button != Some(MouseButton::Left) {
@@ -893,18 +905,20 @@ impl Overlay {
             .map_or("—", |r| r.text.as_str())
             .to_owned();
         let fraction = item.reading.as_ref().and_then(|r| r.fraction);
-        let color = item.color;
+        let alert = alert_color(item.severity);
+        let graphic_color = alert.unwrap_or(item.color);
+        let value_color = alert.unwrap_or(if self.settings.custom_colors {
+            item.color
+        } else {
+            INK
+        });
         let value = || {
             div()
                 .whitespace_nowrap()
                 .flex_shrink_0()
                 .text_size(px(16.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(if self.settings.custom_colors {
-                    color
-                } else {
-                    INK
-                }))
+                .text_color(rgb(value_color))
                 .child(text.clone())
         };
         let label = || div().min_w_0().truncate().child(item.name.clone());
@@ -920,7 +934,7 @@ impl Overlay {
                 d.bg(rgb(0xf7f8fa))
             })
             .when(self.settings.grouping == Grouping::Stripe, |d| {
-                d.border_l_2().border_color(rgb(color))
+                d.border_l_2().border_color(rgb(graphic_color))
             })
             .when(self.settings.grouping == Grouping::Divider, |d| {
                 d.border_b_1().border_color(rgb(0xd5d9de))
@@ -928,11 +942,13 @@ impl Overlay {
         if self.settings.layout == Layout::Bar {
             card = card.w(px(bar_width(item, self.settings.style))).h(px(72.));
             card = match self.settings.style {
-                Style::Gauge => {
-                    card.child(gauge(gauge_fraction(item), color).w(px(36.)).h(px(36.)))
-                }
+                Style::Gauge => card.child(
+                    gauge(gauge_fraction(item), graphic_color)
+                        .w(px(36.))
+                        .h(px(36.)),
+                ),
                 Style::Curve => card.child(
-                    sparkline(&item.history, color, fraction)
+                    sparkline(&item.history, graphic_color, fraction)
                         .w(px(64.))
                         .h(px(38.)),
                 ),
@@ -952,7 +968,7 @@ impl Overlay {
                                     .w_full()
                                     .h(px(36. * f.clamp(0., 1.) as f32))
                                     .rounded_full()
-                                    .bg(rgb(color)),
+                                    .bg(rgb(graphic_color)),
                             ),
                     )
                 }),
@@ -970,7 +986,7 @@ impl Overlay {
             return card
                 .w(px(196.))
                 .h(px(77.))
-                .child(gauge(gauge_fraction(item), color))
+                .child(gauge(gauge_fraction(item), graphic_color))
                 .child(
                     column()
                         .min_w_0()
@@ -980,35 +996,33 @@ impl Overlay {
                         .child(value()),
                 );
         }
-        card =
-            card.child(label())
-                .child(div().flex_1().min_w_0())
-                .child(value())
-                .when(
-                    self.settings.style == Style::List && fraction.is_some(),
-                    |d| {
-                        d.child(
-                            horizontal()
-                                .w(px(60.))
-                                .h(px(5.))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .bg(rgb(0xd5d9de))
-                                .child(div().h_full().rounded_full().bg(rgb(color)).w(
-                                    gpui::relative(
-                                        fraction.unwrap_or_default().clamp(0., 1.) as f32
-                                    ),
-                                )),
-                        )
-                    },
-                )
-                .when(self.settings.style == Style::Curve, |d| {
+        card = card
+            .child(label())
+            .child(div().flex_1().min_w_0())
+            .child(value())
+            .when(
+                self.settings.style == Style::List && fraction.is_some(),
+                |d| {
                     d.child(
-                        sparkline(&item.history, color, fraction)
-                            .w(px(100.))
-                            .h(px(45.)),
+                        horizontal()
+                            .w(px(60.))
+                            .h(px(5.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(rgb(0xd5d9de))
+                            .child(div().h_full().rounded_full().bg(rgb(graphic_color)).w(
+                                gpui::relative(fraction.unwrap_or_default().clamp(0., 1.) as f32),
+                            )),
                     )
-                });
+                },
+            )
+            .when(self.settings.style == Style::Curve, |d| {
+                d.child(
+                    sparkline(&item.history, graphic_color, fraction)
+                        .w(px(100.))
+                        .h(px(45.)),
+                )
+            });
         card.h(px(if self.settings.style == Style::Curve {
             64.
         } else {
@@ -1209,7 +1223,23 @@ mod tests {
             }),
             history: vec![10., 40.],
             color: 0x0088aa,
+            severity: crate::thresholds::Severity::Normal,
         }
+    }
+
+    #[test]
+    fn alert_color_and_battery_group_name() {
+        use crate::thresholds::Severity;
+
+        assert_eq!(alert_color(Severity::Normal), None);
+        assert_eq!(alert_color(Severity::High), Some(0xd97706));
+        assert_eq!(alert_color(Severity::Critical), Some(0xdc2626));
+
+        let metric = Metric {
+            kind: "battery.charge".into(),
+            device: String::new(),
+        };
+        assert_eq!(group_name(&metric, &Sample::default()), tr("battery"));
     }
 
     #[test]

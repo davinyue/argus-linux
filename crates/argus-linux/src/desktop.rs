@@ -121,6 +121,7 @@ struct Monitor {
     tray: crate::tray::TrayHandle,
     component_settings: crate::components::Settings,
     components_ui: components_page::ComponentsUi,
+    pub(super) threshold_tracker: crate::thresholds::ThresholdTracker,
     overlay: Option<WindowHandle<components_page::Overlay>>,
     overlay_generation: u64,
     overlay_fallback: bool,
@@ -699,6 +700,7 @@ impl Monitor {
             tray,
             component_settings: crate::components::Settings::load(),
             components_ui: Default::default(),
+            threshold_tracker: Default::default(),
             overlay: None,
             overlay_generation: 0,
             overlay_fallback: false,
@@ -2094,6 +2096,13 @@ impl Monitor {
             cx.notify();
             return;
         }
+        if k.key == "escape"
+            && self.page == Page::Components
+            && self.components_ui.threshold_duration_menu.take().is_some()
+        {
+            cx.notify();
+            return;
+        }
 
         if k.modifiers.control && !k.modifiers.shift && !k.modifiers.alt {
             match k.key.as_str() {
@@ -2491,6 +2500,7 @@ impl Monitor {
                 && !k.modifiers.platform
                 && k.key == "/")
         {
+            self.components_ui.clear_transient();
             self.page = Page::Processes;
             self.focus_search(cx);
             cx.notify();
@@ -2511,7 +2521,10 @@ impl Monitor {
         } else {
             match k.key.as_str() {
                 "escape" => {
-                    if self.page == Page::Components && !self.components_ui.label_edit_focused {
+                    if self.page == Page::Components
+                        && !self.components_ui.label_edit_focused
+                        && self.components_ui.threshold_edit.is_none()
+                    {
                         self.components_ui.query.clear();
                         self.blur_search();
                         cx.notify();

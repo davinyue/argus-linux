@@ -47,6 +47,8 @@ pub(super) struct ComponentsUi {
     pub(super) taskbar_panel_thickness: Option<f32>,
     cached_fonts: Option<Vec<String>>,
     pub(super) cached_screens: Option<Vec<taskbar::Screen>>,
+    pub(super) threshold_edit: Option<ThresholdEdit>,
+    pub(super) threshold_duration_menu: Option<ThresholdDurationMenu>,
 }
 
 impl ComponentsUi {
@@ -58,6 +60,8 @@ impl ComponentsUi {
         self.drag = None;
         self.task_font_menu = false;
         self.task_display_menu = false;
+        self.threshold_edit = None;
+        self.threshold_duration_menu = None;
     }
 }
 
@@ -80,6 +84,15 @@ pub(super) fn notice_banner(text: impl Into<gpui::SharedString>, error: bool) ->
 }
 
 impl Monitor {
+    fn sync_tray_alert(&self) {
+        let level = match self.threshold_tracker.cpu_usage_severity() {
+            crate::thresholds::Severity::Normal => crate::tray::TrayAlertLevel::Normal,
+            crate::thresholds::Severity::High => crate::tray::TrayAlertLevel::High,
+            crate::thresholds::Severity::Critical => crate::tray::TrayAlertLevel::Critical,
+        };
+        self.tray.update_alert_level(level);
+    }
+
     pub(super) fn record_components(&mut self) {
         self.component_settings.initialize_devices(&self.sample);
         let readings: std::collections::BTreeMap<_, _> = c::available(&self.sample)
@@ -98,6 +111,12 @@ impl Monitor {
         if self.component_history.len() > 60 {
             self.component_history.pop_front();
         }
+        self.threshold_tracker.update(
+            &self.component_settings.thresholds,
+            &self.sample,
+            std::time::Instant::now(),
+        );
+        self.sync_tray_alert();
     }
 
     pub(super) fn change_components(
@@ -125,6 +144,12 @@ impl Monitor {
             self.components_ui.cached_screens = Some(taskbar::screens(cx));
         }
         self.components_ui.error = self.component_settings.save().is_err();
+        self.threshold_tracker.update(
+            &self.component_settings.thresholds,
+            &self.sample,
+            std::time::Instant::now(),
+        );
+        self.sync_tray_alert();
         self.update_overlay(cx);
         self.update_taskbar(cx);
         cx.notify();
@@ -638,16 +663,21 @@ impl Monitor {
                     .when(!ui.query.is_empty(), |d| {
                         d.child(self.input_text(
                             &ui.query,
-                            self.search_caret.is_visible() && !ui.label_edit_focused,
+                            self.search_caret.is_visible()
+                                && !ui.label_edit_focused
+                                && ui.threshold_edit.is_none(),
                         ))
                     })
-                    .when(self.search && !ui.label_edit_focused, |d| {
-                        d.child(self.text_input_surface(cx, text_input::Target::Components))
-                    }),
+                    .when(
+                        self.search && !ui.label_edit_focused && ui.threshold_edit.is_none(),
+                        |d| d.child(self.text_input_surface(cx, text_input::Target::Components)),
+                    ),
             )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, w, cx| {
+                    this.finish_threshold_edit(true, cx);
+                    this.components_ui.threshold_duration_menu = None;
                     this.components_ui.label_edit_focused = false;
                     this.focus_search(cx);
                     this.focus.clone().focus(w, cx);
@@ -655,18 +685,36 @@ impl Monitor {
                 }),
             );
         let mut sidebar = column().w(px(155.)).flex_shrink_0().gap_2().child(search);
-        for (i, key) in ["tray", "desktop", "taskbar"].into_iter().enumerate() {
+        for (i, key) in ["tray", "desktop", "taskbar", "thresholds"]
+            .into_iter()
+            .enumerate()
+        {
+            let active = ui.section == i;
+            let icon = match i {
+                0 => "panel",
+                1 | 2 => "monitor",
+                _ => "alert",
+            };
             sidebar = sidebar.child(
                 horizontal()
                     .id(("component-section", i))
                     .gap_2()
                     .p_2()
                     .rounded_md()
+                    .border_1()
+                    .border_color(rgb(if active { EDGE } else { PANEL }))
                     .cursor_pointer()
-                    .bg(rgb(if ui.section == i { 0xffffff } else { PANEL }))
-                    .child(glyph(if i == 0 { "panel" } else { "monitor" }, 16.))
+                    .bg(rgb(if active { 0xffffff } else { PANEL }))
+                    .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(rgb(if active {
+                        BLUE
+                    } else {
+                        PANEL
+                    })))
+                    .child(glyph(icon, 16.))
                     .child(tr(key))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.finish_threshold_edit(true, cx);
+                        this.components_ui.threshold_duration_menu = None;
                         this.components_ui.section = i;
                         this.components_ui.query.clear();
                         this.components_ui.task_font_menu = false;
@@ -757,7 +805,9 @@ impl Monitor {
             ))
             .when(s.custom_colors, |d| {
                 let mut colors = column().gap_2().child(tr("colorPalette"));
-                let keys = ["cpu", "memory", "gpu", "disk", "network", "other"];
+                let keys = [
+                    "cpu", "memory", "gpu", "disk", "network", "battery", "other",
+                ];
                 let mut groups = horizontal().gap_2();
                 for (i, key) in keys.into_iter().enumerate() {
                     groups = groups.child(
@@ -897,12 +947,14 @@ impl Monitor {
                 "gpu",
                 "disk",
                 "network",
+                "battery",
                 "usage",
                 "temperature",
                 "frequency",
                 "power",
                 "fan",
                 "vram",
+                "charge",
             ]
             .iter()
             .any(|k| tr(k).to_lowercase().contains(&query) || k.contains(&query));
@@ -946,6 +998,7 @@ impl Monitor {
                 "gpu",
                 "disk",
                 "network",
+                "battery",
                 "other",
                 "usage",
                 "temperature",
@@ -953,7 +1006,40 @@ impl Monitor {
                 "power",
                 "fan",
                 "vram",
+                "charge",
                 "uptime",
+            ]
+            .iter()
+            .any(|k| tr(k).to_lowercase().contains(&query) || k.to_lowercase().contains(&query));
+        let show_thresholds = query.is_empty()
+            || [
+                "thresholds",
+                "thresholdsTitle",
+                "thresholdsHelp",
+                "thresholdMetric",
+                "thresholdCurrent",
+                "thresholdHigh",
+                "thresholdCritical",
+                "thresholdDuration",
+                "durationImmediate",
+                "auto",
+                "cpu",
+                "memory",
+                "gpu",
+                "disk",
+                "network",
+                "battery",
+                "usage",
+                "memoryUsage",
+                "temperature",
+                "frequency",
+                "power",
+                "vram",
+                "fan",
+                "diskRate",
+                "active",
+                "networkRate",
+                "charge",
             ]
             .iter()
             .any(|k| tr(k).to_lowercase().contains(&query) || k.to_lowercase().contains(&query));
@@ -967,7 +1053,8 @@ impl Monitor {
             .child(sidebar)
             .child(
                 column()
-                    .w_full()
+                    .flex_1()
+                    .min_w_0()
                     .max_w(px(850.))
                     .h_full()
                     .min_h_0()
@@ -978,6 +1065,11 @@ impl Monitor {
                             .id("component-scroll")
                             .track_scroll(&ui.scroll)
                             .overflow_y_scroll()
+                            .on_scroll(cx.listener(|this, _, _, cx| {
+                                if this.components_ui.threshold_duration_menu.take().is_some() {
+                                    cx.notify();
+                                }
+                            }))
                             .w_full()
                             .flex_1()
                             .min_h_0()
@@ -996,6 +1088,11 @@ impl Monitor {
                                 self.taskbar_settings(cx)
                             } else {
                                 column()
+                            })
+                            .child(if show_thresholds {
+                                self.thresholds_section(cx)
+                            } else {
+                                column()
                             }),
                     ),
             )
@@ -1008,3 +1105,5 @@ mod taskbar;
 pub(super) use taskbar::{Taskbar, TaskbarHoverState, TaskbarPopup};
 mod taskbar_hover;
 mod taskbar_settings;
+mod thresholds;
+pub(super) use thresholds::{ThresholdDurationMenu, ThresholdEdit};

@@ -236,6 +236,7 @@ pub struct Settings {
     pub order: Vec<Metric>,
     pub colors: BTreeMap<String, u32>,
     pub taskbar: TaskbarSettings,
+    pub thresholds: crate::thresholds::ThresholdSettings,
 }
 
 impl Default for Settings {
@@ -263,6 +264,7 @@ impl Default for Settings {
             order: Vec::new(),
             colors: BTreeMap::new(),
             taskbar: TaskbarSettings::default(),
+            thresholds: crate::thresholds::ThresholdSettings::default(),
         }
     }
 }
@@ -291,6 +293,7 @@ impl Settings {
         if ![3, 5, 10, 30, 60].contains(&settings.background_seconds) {
             settings.background_seconds = 5;
         }
+        settings.thresholds.sanitize();
         settings
     }
 
@@ -473,6 +476,15 @@ pub fn groups(s: &Sample) -> Vec<Group> {
             &["rate"],
         ));
     }
+    if s.hw.battery.is_some() {
+        groups.push(make(
+            "battery",
+            "",
+            tr("battery").into(),
+            String::new(),
+            &["charge"],
+        ));
+    }
     groups.push(make(
         "other",
         "",
@@ -527,6 +539,7 @@ pub fn metric_label(m: &Metric) -> &'static str {
         "disk.rate" => "diskRate",
         "disk.active" => "active",
         "network.rate" => "networkRate",
+        "battery.charge" => "charge",
         "other.uptime" => "uptime",
         _ => return "—",
     };
@@ -607,6 +620,7 @@ pub fn reading(m: &Metric, s: &Sample) -> Option<Reading> {
             let p = s.hw.nics.iter().find(|n| n.name == m.device)?.point;
             rate_pair(p.rx, p.tx, "↓", "↑")
         }
+        "battery.charge" => numeric(s.hw.battery, "%", true),
         "other.uptime" => Some(Reading {
             value: 0.,
             text: s.hw.uptime.clone(),
@@ -705,5 +719,20 @@ mod tests {
         assert_eq!(super_rate(42_000.), "42 KB/s");
         assert_eq!(super_rate(f64::NAN), "0 KB/s");
         assert_eq!(super_rate(-5.), "0 KB/s");
+    }
+
+    #[test]
+    fn battery_charge_group_and_reading() {
+        let mut s = Sample::default();
+        let battery_metric = Metric::new("battery.charge", "");
+        assert!(!available(&s).contains(&battery_metric));
+        assert!(reading(&battery_metric, &s).is_none());
+
+        s.hw.battery = Some(42.0);
+        assert!(available(&s).contains(&battery_metric));
+        let r = reading(&battery_metric, &s).unwrap();
+        assert_eq!(r.value, 42.0);
+        assert_eq!(r.text, "42%");
+        assert_eq!(r.fraction, Some(0.42));
     }
 }

@@ -13,6 +13,7 @@ pub(super) enum Target {
     Connections,
     Components,
     TaskbarLabel,
+    ThresholdValue,
     HistoryMetric,
     HistoryProcess,
     ServiceNote,
@@ -24,6 +25,9 @@ impl Target {
     fn limit(self) -> Option<usize> {
         if self == Self::TaskbarLabel {
             return Some(24);
+        }
+        if self == Self::ThresholdValue {
+            return Some(10);
         }
         matches!(
             self,
@@ -240,6 +244,12 @@ impl Monitor {
         {
             return Some(Target::TaskbarLabel);
         }
+        if self.page == Page::Components
+            && self.search
+            && self.components_ui.threshold_edit.is_some()
+        {
+            return Some(Target::ThresholdValue);
+        }
         if self.services_ui.note_modal.is_some() {
             return Some(Target::ServiceNote);
         }
@@ -277,6 +287,11 @@ impl Monitor {
                 .label_edit
                 .as_ref()
                 .map(|(_, s)| s.as_str()),
+            Target::ThresholdValue => self
+                .components_ui
+                .threshold_edit
+                .as_ref()
+                .map(|e| e.draft.as_str()),
             Target::HistoryMetric | Target::HistoryProcess => self.history_ui.text(target),
             Target::ServiceNote => self
                 .services_ui
@@ -304,6 +319,11 @@ impl Monitor {
             Target::Connections => Some(&mut self.connections_ui.query),
             Target::Components => Some(&mut self.components_ui.query),
             Target::TaskbarLabel => self.components_ui.label_edit.as_mut().map(|(_, s)| s),
+            Target::ThresholdValue => self
+                .components_ui
+                .threshold_edit
+                .as_mut()
+                .map(|e| &mut e.draft),
             Target::HistoryMetric | Target::HistoryProcess => self.history_ui.text_mut(target),
             Target::ServiceNote => self.services_ui.note_modal.as_mut().map(|m| &mut m.draft),
             Target::StartupNote => self.startup_ui.note_modal.as_mut().map(|m| &mut m.draft),
@@ -346,6 +366,9 @@ impl Monitor {
                 .connections_ui
                 .scroll
                 .scroll_to_item(0, ScrollStrategy::Top),
+            Target::Components => {
+                self.components_ui.threshold_duration_menu = None;
+            }
             _ => {}
         }
         if self.search {
@@ -395,6 +418,10 @@ impl Monitor {
         };
         if target == Target::TaskbarLabel && matches!(k.key.as_str(), "enter" | "escape") {
             self.finish_task_label(k.key == "enter", cx);
+            return true;
+        }
+        if target == Target::ThresholdValue && matches!(k.key.as_str(), "enter" | "escape") {
+            self.finish_threshold_edit(k.key == "enter", cx);
             return true;
         }
         self.sync_text(target);

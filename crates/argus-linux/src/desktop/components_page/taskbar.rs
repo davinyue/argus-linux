@@ -309,6 +309,7 @@ fn short_metric_label(metric: &Metric, ordered_selected: &[Metric], sample: &Sam
                 String::new()
             }
         }
+        "battery.charge" => "B".into(),
         "other.uptime" => "U".into(),
         _ => "?".into(),
     }
@@ -1670,6 +1671,7 @@ pub(super) fn default_group_color(group: &str) -> u32 {
         "disk" => COLORS[2],
         "network" => COLORS[3],
         "gpu" => COLORS[4],
+        "battery" => 0x7ba415,
         _ => INK,
     }
 }
@@ -1684,7 +1686,18 @@ pub(super) fn adaptive_group_color(group: &str, dark: bool) -> u32 {
         "disk" => DARK_COLORS[2],
         "network" => DARK_COLORS[3],
         "gpu" => DARK_COLORS[4],
+        "battery" => 0xa3e635,
         _ => 0xf1f5f9,
+    }
+}
+
+fn alert_color(severity: crate::thresholds::Severity, dark: bool) -> Option<u32> {
+    match (severity, dark) {
+        (crate::thresholds::Severity::High, false) => Some(0xd97706),
+        (crate::thresholds::Severity::High, true) => Some(0xfbbf24),
+        (crate::thresholds::Severity::Critical, false) => Some(0xdc2626),
+        (crate::thresholds::Severity::Critical, true) => Some(0xf87171),
+        (crate::thresholds::Severity::Normal, _) => None,
     }
 }
 
@@ -1722,6 +1735,8 @@ struct RatePair {
     bottom_val: String,
     top_history: Vec<f64>,
     bottom_history: Vec<f64>,
+    top_severity: crate::thresholds::Severity,
+    bottom_severity: crate::thresholds::Severity,
 }
 
 #[derive(Clone)]
@@ -1733,6 +1748,7 @@ struct TaskItem {
     split_rate: bool,
     history: Vec<f64>,
     ceiling: Option<f64>,
+    severity: crate::thresholds::Severity,
 }
 
 fn format_rate_values(
@@ -1874,7 +1890,10 @@ fn rate_direction_histories(
 }
 
 fn metric_ceiling(metric: &Metric, sample: &Sample) -> Option<f64> {
-    if metric.kind.ends_with(".usage") || metric.kind.ends_with(".active") {
+    if metric.kind.ends_with(".usage")
+        || metric.kind.ends_with(".active")
+        || metric.kind.ends_with(".charge")
+    {
         Some(100.)
     } else if metric.kind == "gpu.vram" {
         sample
@@ -2011,6 +2030,7 @@ fn task_items(m: &Monitor) -> Vec<TaskItem> {
                     first.to_owned()
                 };
                 let (top_history, bottom_history) = rate_direction_histories(m, metric, &recent);
+                let (top_severity, bottom_severity) = m.threshold_tracker.rate_severities(metric);
                 Some(RatePair {
                     top_tag,
                     top_val,
@@ -2018,6 +2038,8 @@ fn task_items(m: &Monitor) -> Vec<TaskItem> {
                     bottom_val,
                     top_history,
                     bottom_history,
+                    top_severity,
+                    bottom_severity,
                 })
             } else {
                 None
@@ -2034,6 +2056,7 @@ fn task_items(m: &Monitor) -> Vec<TaskItem> {
                     .filter_map(|v| v.get(metric).copied())
                     .collect(),
                 ceiling: metric_ceiling(metric, &m.sample),
+                severity: m.threshold_tracker.metric_severity(metric),
             }
         })
         .collect()
@@ -2153,6 +2176,7 @@ fn expand_display_items(
                 split_rate: true,
                 history: rp.top_history.clone(),
                 ceiling: None,
+                severity: rp.top_severity,
             });
             out.push(TaskItem {
                 metric: item.metric.clone(),
@@ -2162,6 +2186,7 @@ fn expand_display_items(
                 split_rate: true,
                 history: rp.bottom_history.clone(),
                 ceiling: None,
+                severity: rp.bottom_severity,
             });
         } else {
             out.push(item.clone());
@@ -2641,7 +2666,7 @@ impl Taskbar {
         };
         let group = item.metric.group();
         let label_color = resolve_label_color(s, group, dark);
-        let value_color = resolve_value_color(s, group, dark);
+        let base_value_color = resolve_value_color(s, group, dark);
         let mut base = div()
             .relative()
             .w(px(w))
@@ -2656,59 +2681,84 @@ impl Taskbar {
             });
 
         if stacked && let Some(rp) = &item.rate_pair {
+            let top_value_color = alert_color(rp.top_severity, dark).unwrap_or(base_value_color);
+            let bottom_value_color =
+                alert_color(rp.bottom_severity, dark).unwrap_or(base_value_color);
+            let top_curve_color = alert_color(rp.top_severity, dark).unwrap_or(label_color);
+            let bottom_curve_color = alert_color(rp.bottom_severity, dark).unwrap_or(label_color);
+            let stacked_alert = item.severity.max(rp.top_severity).max(rp.bottom_severity);
+            let stacked_accent = alert_color(stacked_alert, dark).unwrap_or(label_color);
+
             if hovered && s.style != TaskStyle::Capsule {
                 base = base
                     .rounded_md()
                     .bg(gpui::rgba(if dark { 0xffffff1c } else { 0x00000014 }));
             }
-            let rate_row = |tag: &str, val: &str, rh: f32, val_size: Option<f32>| {
-                let mut r = div()
-                    .relative()
-                    .w_full()
-                    .h(px(rh))
-                    .line_height(px(rh))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .px_1()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .whitespace_nowrap()
-                            .font_weight(if s.short_labels {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::MEDIUM
-                            })
-                            .text_color(rgb(label_color))
-                            .child(tag.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .whitespace_nowrap()
-                            .when_some(val_size, |d, sz| d.text_size(px(sz)))
-                            .text_color(rgb(value_color))
-                            .font_weight(weight)
-                            .child(val.to_owned()),
-                    );
-                if val_size.is_some() {
-                    r = r.line_height(px(rh));
-                }
-                r
-            };
+            let rate_row =
+                |tag: &str, val: &str, rh: f32, val_size: Option<f32>, row_value_color: u32| {
+                    let mut r = div()
+                        .relative()
+                        .w_full()
+                        .h(px(rh))
+                        .line_height(px(rh))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .px_1()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .font_weight(if s.short_labels {
+                                    gpui::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui::FontWeight::MEDIUM
+                                })
+                                .text_color(rgb(label_color))
+                                .child(tag.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .when_some(val_size, |d, sz| d.text_size(px(sz)))
+                                .text_color(rgb(row_value_color))
+                                .font_weight(weight)
+                                .child(val.to_owned()),
+                        );
+                    if val_size.is_some() {
+                        r = r.line_height(px(rh));
+                    }
+                    r
+                };
             return match s.style {
                 TaskStyle::Label => {
                     let rh = row_font + 4.;
                     base.flex_col()
                         .justify_center()
                         .gap(px(2.))
-                        .child(rate_row(&rp.top_tag, &rp.top_val, rh, None))
-                        .child(rate_row(&rp.bottom_tag, &rp.bottom_val, rh, None))
+                        .child(rate_row(
+                            &rp.top_tag,
+                            &rp.top_val,
+                            rh,
+                            None,
+                            top_value_color,
+                        ))
+                        .child(rate_row(
+                            &rp.bottom_tag,
+                            &rp.bottom_val,
+                            rh,
+                            None,
+                            bottom_value_color,
+                        ))
                 }
                 TaskStyle::DoubleCurve => {
                     let rh = row_font + 7.;
-                    let curve_row = |tag: &str, val: &str, hist: &[f64]| {
+                    let curve_row = |tag: &str,
+                                     val: &str,
+                                     hist: &[f64],
+                                     row_curve_color: u32,
+                                     row_value_color: u32| {
                         div()
                             .relative()
                             .w_full()
@@ -2722,7 +2772,7 @@ impl Taskbar {
                             .overflow_hidden()
                             .child(div().absolute().inset_0().child(taskbar_sparkline(
                                 hist,
-                                label_color,
+                                row_curve_color,
                                 None,
                                 true,
                             )))
@@ -2740,7 +2790,7 @@ impl Taskbar {
                             .child(
                                 div()
                                     .whitespace_nowrap()
-                                    .text_color(rgb(value_color))
+                                    .text_color(rgb(row_value_color))
                                     .font_weight(weight)
                                     .child(val.to_owned()),
                             )
@@ -2748,11 +2798,19 @@ impl Taskbar {
                     base.flex_col()
                         .justify_center()
                         .gap(px(2.))
-                        .child(curve_row(&rp.top_tag, &rp.top_val, &rp.top_history))
+                        .child(curve_row(
+                            &rp.top_tag,
+                            &rp.top_val,
+                            &rp.top_history,
+                            top_curve_color,
+                            top_value_color,
+                        ))
                         .child(curve_row(
                             &rp.bottom_tag,
                             &rp.bottom_val,
                             &rp.bottom_history,
+                            bottom_curve_color,
+                            bottom_value_color,
                         ))
                 }
                 TaskStyle::Large => {
@@ -2765,12 +2823,14 @@ impl Taskbar {
                             &rp.top_val,
                             rh,
                             Some(row_font * 1.05),
+                            top_value_color,
                         ))
                         .child(rate_row(
                             &rp.bottom_tag,
                             &rp.bottom_val,
                             rh,
                             Some(row_font * 1.05),
+                            bottom_value_color,
                         ))
                 }
                 TaskStyle::Curve => {
@@ -2778,10 +2838,22 @@ impl Taskbar {
                     base.flex_col()
                         .justify_center()
                         .gap(px(1.))
-                        .child(rate_row(&rp.top_tag, &rp.top_val, rh, None))
-                        .child(rate_row(&rp.bottom_tag, &rp.bottom_val, rh, None))
+                        .child(rate_row(
+                            &rp.top_tag,
+                            &rp.top_val,
+                            rh,
+                            None,
+                            top_value_color,
+                        ))
+                        .child(rate_row(
+                            &rp.bottom_tag,
+                            &rp.bottom_val,
+                            rh,
+                            None,
+                            bottom_value_color,
+                        ))
                         .child(
-                            taskbar_sparkline(&item.history, label_color, item.ceiling, false)
+                            taskbar_sparkline(&item.history, stacked_accent, item.ceiling, false)
                                 .w(px((w - 8.).max(24.)))
                                 .h(px(14.)),
                         )
@@ -2802,9 +2874,9 @@ impl Taskbar {
                             (false, false) => 0x16,
                         };
                         let border_alpha = if dark { 0x68 } else { 0x55 };
-                        pill.bg(gpui::rgba((label_color << 8) | bg_alpha))
+                        pill.bg(gpui::rgba((stacked_accent << 8) | bg_alpha))
                             .border_1()
-                            .border_color(gpui::rgba((label_color << 8) | border_alpha))
+                            .border_color(gpui::rgba((stacked_accent << 8) | border_alpha))
                     } else {
                         pill.bg(gpui::rgba(match (dark, hovered) {
                             (true, true) => 0xffffff34,
@@ -2813,12 +2885,27 @@ impl Taskbar {
                             (false, false) => 0x00000018,
                         }))
                     };
-                    pill.child(rate_row(&rp.top_tag, &rp.top_val, rh, None))
-                        .child(rate_row(&rp.bottom_tag, &rp.bottom_val, rh, None))
+                    pill.child(rate_row(
+                        &rp.top_tag,
+                        &rp.top_val,
+                        rh,
+                        None,
+                        top_value_color,
+                    ))
+                    .child(rate_row(
+                        &rp.bottom_tag,
+                        &rp.bottom_val,
+                        rh,
+                        None,
+                        bottom_value_color,
+                    ))
                 }
             };
         }
 
+        let item_alert = alert_color(item.severity, dark);
+        let value_color = item_alert.unwrap_or(base_value_color);
+        let accent_color = item_alert.unwrap_or(label_color);
         let has_label = !item.name.is_empty();
         let label_weight = if s.short_labels {
             gpui::FontWeight::BOLD
@@ -2861,7 +2948,7 @@ impl Taskbar {
                 .when(item.metric.kind != "other.uptime", |d| {
                     d.child(div().absolute().inset_0().child(taskbar_sparkline(
                         &item.history,
-                        label_color,
+                        accent_color,
                         item.ceiling,
                         true,
                     )))
@@ -2883,7 +2970,7 @@ impl Taskbar {
                 .child(if item.metric.kind == "other.uptime" {
                     div().w(px((w - 8.).max(24.))).h(px(14.))
                 } else {
-                    taskbar_sparkline(&item.history, label_color, item.ceiling, false)
+                    taskbar_sparkline(&item.history, accent_color, item.ceiling, false)
                         .w(px((w - 8.).max(24.)))
                         .h(px(14.))
                 }),
@@ -2900,14 +2987,14 @@ impl Taskbar {
                     .when(!has_label, |d| d.justify_center())
                     .px_2()
                     .rounded_md()
-                    .bg(gpui::rgba((label_color << 8) | bg_alpha))
+                    .bg(gpui::rgba((accent_color << 8) | bg_alpha))
                     .border_1()
-                    .border_color(gpui::rgba((label_color << 8) | border_alpha))
+                    .border_color(gpui::rgba((accent_color << 8) | border_alpha))
                     .when(has_label, |d| d.child(label()))
                     .child(value())
             }
             TaskStyle::Capsule => {
-                let dot = div().size(px(6.)).rounded_full().bg(rgb(label_color));
+                let dot = div().size(px(6.)).rounded_full().bg(rgb(accent_color));
                 let pill = base
                     .px_2()
                     .rounded_full()
@@ -3096,6 +3183,7 @@ pub(super) fn style_preview(style: TaskStyle, short_labels: bool) -> gpui::Div {
             split_rate: false,
             history: vec![4., 7., 5., 9., 6., 8., 6.],
             ceiling: Some(100.),
+            severity: crate::thresholds::Severity::Normal,
         },
         TaskItem {
             metric: Metric {
@@ -3112,6 +3200,7 @@ pub(super) fn style_preview(style: TaskStyle, short_labels: bool) -> gpui::Div {
             split_rate: false,
             history: vec![48., 50., 49., 53., 51., 52.],
             ceiling: None,
+            severity: crate::thresholds::Severity::Normal,
         },
     ];
     let preview = if matches!(style, TaskStyle::Label | TaskStyle::DoubleCurve) {
@@ -4698,6 +4787,7 @@ mod tests {
             split_rate: false,
             history: vec![],
             ceiling: None,
+            severity: crate::thresholds::Severity::Normal,
         }
     }
 
@@ -4723,10 +4813,13 @@ mod tests {
                 bottom_val: bot_val.into(),
                 top_history: vec![10., 20.],
                 bottom_history: vec![5., 15.],
+                top_severity: crate::thresholds::Severity::Normal,
+                bottom_severity: crate::thresholds::Severity::Normal,
             }),
             split_rate: false,
             history: vec![15., 35.],
             ceiling: None,
+            severity: crate::thresholds::Severity::Normal,
         }
     }
 
@@ -5998,5 +6091,51 @@ plugin=org.kde.plasma.digitalclock
             rate_direction_histories_from(&nics_hist, &disks_hist, &m("network.rate", ""), &[]);
         assert_eq!(agg_rx, vec![100., 250.]);
         assert_eq!(agg_tx, vec![10., 25.]);
+    }
+
+    #[test]
+    fn threshold_alert_colors_split_rates_and_battery_support() {
+        use crate::thresholds::Severity;
+
+        assert_eq!(alert_color(Severity::Normal, false), None);
+        assert_eq!(alert_color(Severity::Normal, true), None);
+        assert_eq!(alert_color(Severity::High, false), Some(0xd97706));
+        assert_eq!(alert_color(Severity::High, true), Some(0xfbbf24));
+        assert_eq!(alert_color(Severity::Critical, false), Some(0xdc2626));
+        assert_eq!(alert_color(Severity::Critical, true), Some(0xf87171));
+
+        let mut net = make_rate_item("network.rate", "", "↓", "22 KB/s", "↑", "228 KB/s");
+        net.severity = Severity::Critical;
+        if let Some(rp) = &mut net.rate_pair {
+            rp.top_severity = Severity::High;
+            rp.bottom_severity = Severity::Critical;
+        }
+        let capsule = TaskbarSettings {
+            style: TaskStyle::Capsule,
+            short_labels: true,
+            ..Default::default()
+        };
+        let split = expand_display_items(std::slice::from_ref(&net), &capsule, false, false);
+        assert_eq!(split.len(), 2);
+        assert_eq!(split[0].severity, Severity::High);
+        assert_eq!(split[1].severity, Severity::Critical);
+
+        let battery_metric = Metric {
+            kind: "battery.charge".into(),
+            device: String::new(),
+        };
+        let sample = Sample::default();
+        assert_eq!(
+            short_metric_label(
+                &battery_metric,
+                std::slice::from_ref(&battery_metric),
+                &sample
+            ),
+            "B"
+        );
+        assert_eq!(metric_ceiling(&battery_metric, &sample), Some(100.));
+        assert_eq!(default_group_color("battery"), 0x7ba415);
+        assert_eq!(adaptive_group_color("battery", false), 0x7ba415);
+        assert_eq!(adaptive_group_color("battery", true), 0xa3e635);
     }
 }
