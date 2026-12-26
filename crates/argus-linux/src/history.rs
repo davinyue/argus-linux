@@ -1,21 +1,113 @@
 //! Unprivileged system and process history, stored in hourly files.
 use crate::sample::Sample;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, SyncSender},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        Arc, OnceLock,
+        mpsc::{self, Receiver, SyncSender},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub const SECOND: u64 = 1000;
 pub const DETAIL: u64 = 600 * SECOND;
 pub const RETENTION: u64 = 86400 * SECOND;
 const PERIOD: u64 = 5 * SECOND;
+pub const PROCESS_PERIOD: u64 = PERIOD;
 const HOUR: u64 = 3600 * SECOND;
+const INTERNER_LIMIT: usize = 8192;
+
+mod arc_str_serde {
+    use super::*;
+    use serde::de::Visitor;
+
+    pub fn serialize<S>(value: &Arc<str>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(value)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Arc<str>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ArcStrVisitor;
+
+        impl<'de> Visitor<'de> for ArcStrVisitor {
+            type Value = Arc<str>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a string")
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Arc::from(v))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(Arc::from(v))
+            }
+        }
+
+        deserializer.deserialize_str(ArcStrVisitor)
+    }
+}
+
+#[derive(Default)]
+struct NameInterner(HashSet<Arc<str>>);
+
+impl NameInterner {
+    fn intern(&mut self, s: &str) -> Arc<str> {
+        if let Some(existing) = self.0.get(s) {
+            return Arc::clone(existing);
+        }
+        if self.0.len() > INTERNER_LIMIT {
+            self.0.clear();
+        }
+        let arc: Arc<str> = Arc::from(s);
+        self.0.insert(Arc::clone(&arc));
+        arc
+    }
+
+    fn intern_arc(&mut self, value: &mut Arc<str>) {
+        if let Some(existing) = self.0.get(value.as_ref()) {
+            *value = Arc::clone(existing);
+            return;
+        }
+        if self.0.len() > INTERNER_LIMIT {
+            self.0.clear();
+        }
+        self.0.insert(Arc::clone(value));
+    }
+
+    fn intern_record(&mut self, record: &mut Record) {
+        for (metric, _) in &mut record.metrics {
+            self.intern_arc(&mut metric.device);
+        }
+        for process in &mut record.processes {
+            self.intern_arc(&mut process.name);
+        }
+    }
+}
+
+fn empty_arc_str() -> Arc<str> {
+    static EMPTY: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from("")))
+}
+
+fn is_empty_io(io: &[Option<f32>; 3]) -> bool {
+    io.iter().all(Option::is_none)
+}
+
+fn finite_f32(value: Option<f64>) -> Option<f32> {
+    value.filter(|v| v.is_finite()).map(|v| v as f32)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Group {
@@ -195,7 +287,8 @@ fn bytes(n: f64) -> String {
 pub struct Metric {
     pub group: Group,
     pub kind: Kind,
-    pub device: String,
+    #[serde(with = "arc_str_serde")]
+    pub device: Arc<str>,
 }
 
 impl Metric {
@@ -203,7 +296,11 @@ impl Metric {
         Self {
             group,
             kind,
-            device: device.into(),
+            device: if device.is_empty() {
+                empty_arc_str()
+            } else {
+                Arc::from(device)
+            },
         }
     }
     pub fn unit(&self) -> Unit {
@@ -222,14 +319,20 @@ impl Metric {
 pub struct Process {
     pub pid: u32,
     pub start: u64,
-    pub name: String,
-    pub cpu: Option<f64>,
-    #[serde(default)]
-    pub gpu: Option<f64>,
+    #[serde(with = "arc_str_serde")]
+    pub name: Arc<str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rss: Option<u64>,
-    pub io: [Option<f64>; 3],
-    pub threads: Option<u64>,
-    pub handles: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_empty_io")]
+    pub io: [Option<f32>; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handles: Option<u32>,
 }
 
 impl Process {
@@ -242,11 +345,18 @@ impl Process {
 pub struct Record {
     pub time: u64,
     pub metrics: Vec<(Metric, f64)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<Process>,
 }
 
+#[derive(Deserialize)]
+struct MetricsOnlyRecord {
+    time: u64,
+    metrics: Vec<(Metric, f64)>,
+}
+
 impl Record {
-    pub fn from_sample(s: &Sample, time: u64) -> Self {
+    pub fn from_sample(s: &Sample, time: u64, include_processes: bool) -> Self {
         use Group::*;
         use Kind::*;
         let mut metrics = Vec::new();
@@ -366,21 +476,30 @@ impl Record {
             Some(s.rows.iter().filter_map(|r| r.threads).sum::<u64>() as f64),
         );
         add(System, Handles, "", s.hw.handles.parse::<f64>().ok());
-        let processes = s
-            .rows
-            .iter()
-            .map(|r| Process {
-                pid: r.pid,
-                start: r.start,
-                name: r.name.clone(),
-                cpu: r.cpu,
-                gpu: r.gpu,
-                rss: r.rss_kib.map(|v| v.saturating_mul(1024)),
-                io: r.io,
-                threads: r.threads,
-                handles: r.fds,
-            })
-            .collect();
+        let processes = if include_processes {
+            s.rows
+                .iter()
+                .filter(|r| {
+                    !(r.rss_kib.is_none()
+                        && r.cpu.is_none_or(|v| v <= 0.0)
+                        && r.gpu.is_none_or(|v| v <= 0.0)
+                        && r.io.iter().all(|v| v.is_none_or(|x| x <= 0.0)))
+                })
+                .map(|r| Process {
+                    pid: r.pid,
+                    start: r.start,
+                    name: Arc::from(r.name.as_str()),
+                    cpu: finite_f32(r.cpu),
+                    gpu: finite_f32(r.gpu),
+                    rss: r.rss_kib.map(|v| v.saturating_mul(1024)),
+                    io: r.io.map(finite_f32),
+                    threads: r.threads.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+                    handles: r.fds.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             time,
             metrics,
@@ -444,25 +563,75 @@ fn hour_path(dir: &Path, time: u64) -> PathBuf {
     dir.join(format!("{}.jsonl", time / HOUR))
 }
 
+/// Extracts the leading `"time": <u64>` field from a JSONL record without allocating.
+fn extract_json_time(line: &str) -> Option<u64> {
+    let rest = line.trim_start().strip_prefix('{')?.trim_start();
+    let after_key = rest.strip_prefix("\"time\"")?.trim_start();
+    let after_colon = after_key.strip_prefix(':')?.trim_start();
+    let digits_len = after_colon
+        .bytes()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if digits_len == 0 {
+        return None;
+    }
+    let next = after_colon.as_bytes().get(digits_len).copied();
+    if next.is_some_and(|b| b != b',' && b != b'}' && !b.is_ascii_whitespace()) {
+        return None;
+    }
+    after_colon[..digits_len].parse::<u64>().ok()
+}
+
 fn load(dir: &Path, time: u64) -> Vec<Record> {
+    let cutoff = time.saturating_sub(RETENTION);
+    let detail = time.saturating_sub(DETAIL);
+    let mut interner = NameInterner::default();
     let mut records = VecDeque::new();
-    for hour in time.saturating_sub(RETENTION) / HOUR..=time / HOUR {
+    let mut since_compact = 0usize;
+    for hour in cutoff / HOUR..=time / HOUR {
         let Ok(file) = File::open(dir.join(format!("{hour}.jsonl"))) else {
             continue;
         };
+        let old_hour = hour < detail / HOUR;
         for line in BufReader::new(file).lines().map_while(Result::ok) {
-            if let Ok(record) = serde_json::from_str::<Record>(&line)
-                && record.time >= time.saturating_sub(RETENTION)
+            let is_old = old_hour || extract_json_time(&line).is_some_and(|t| t < detail);
+            if is_old {
+                if let Ok(mut parsed) = serde_json::from_str::<MetricsOnlyRecord>(&line)
+                    && parsed.time >= cutoff
+                    && parsed.time <= time
+                {
+                    for (metric, _) in &mut parsed.metrics {
+                        interner.intern_arc(&mut metric.device);
+                    }
+                    records.push_back(Record {
+                        time: parsed.time,
+                        metrics: parsed.metrics,
+                        processes: Vec::new(),
+                    });
+                    since_compact += 1;
+                    if since_compact >= 2048 {
+                        compact_memory(&mut records, time);
+                        since_compact = 0;
+                    }
+                }
+            } else if let Ok(mut record) = serde_json::from_str::<Record>(&line)
+                && record.time >= cutoff
                 && record.time <= time
             {
+                if record.time < detail {
+                    record.processes = Vec::new();
+                }
+                interner.intern_record(&mut record);
                 records.push_back(record);
-                if records.len() >= 4096 {
-                    compact(&mut records, time);
+                since_compact += 1;
+                if since_compact >= 2048 {
+                    compact_memory(&mut records, time);
+                    since_compact = 0;
                 }
             }
         }
     }
-    compact(&mut records, time);
+    compact_memory(&mut records, time);
     let mut records: Vec<_> = records.into_iter().collect();
     records.sort_by_key(|r| r.time);
     records.dedup_by_key(|r| r.time);
@@ -500,9 +669,9 @@ fn append(dir: &Path, record: &Record) -> std::io::Result<()> {
     file.write_all(&line)
 }
 
-// Keep every recent sample, then one system point per 30 seconds and one
-// process snapshot per minute. Hourly files are compacted after rotation.
-fn compact(records: &mut VecDeque<Record>, time: u64) {
+/// Compacts in-memory history: keeps 1s system metrics within `DETAIL`, at most 1 process
+/// snapshot per `PROCESS_PERIOD` within `DETAIL`, and 30s system-only points older than `DETAIL`.
+fn compact_memory(records: &mut VecDeque<Record>, time: u64) {
     let cutoff = time.saturating_sub(RETENTION);
     while records.front().is_some_and(|r| r.time < cutoff) {
         records.pop_front();
@@ -511,19 +680,60 @@ fn compact(records: &mut VecDeque<Record>, time: u64) {
     let mut bucket = None;
     let mut process_bucket = None;
     records.retain_mut(|r| {
-        if r.time >= recent {
+        if r.time < recent {
+            let b = r.time / (30 * SECOND);
+            if bucket == Some(b) {
+                return false;
+            }
+            bucket = Some(b);
+            if !r.processes.is_empty() || r.processes.capacity() > 0 {
+                r.processes = Vec::new();
+            }
             return true;
         }
-        let b = r.time / (30 * SECOND);
-        if bucket == Some(b) {
-            return false;
+        if !r.processes.is_empty() {
+            let p = r.time / PROCESS_PERIOD;
+            if process_bucket == Some(p) {
+                r.processes = Vec::new();
+            } else {
+                process_bucket = Some(p);
+            }
         }
-        bucket = Some(b);
-        let p = r.time / (60 * SECOND);
-        if process_bucket == Some(p) {
-            r.processes.clear();
-        } else {
-            process_bucket = Some(p);
+        true
+    });
+    if records.capacity() > records.len().saturating_mul(2).max(4096) {
+        records.shrink_to_fit();
+    }
+}
+
+/// Compacts on-disk history: keeps every sample within `DETAIL`, and older than `DETAIL` keeps
+/// one system point per 30s and one process snapshot per 60s.
+fn compact_disk(records: &mut VecDeque<Record>, time: u64) {
+    let cutoff = time.saturating_sub(RETENTION);
+    while records.front().is_some_and(|r| r.time < cutoff) {
+        records.pop_front();
+    }
+    let recent = time.saturating_sub(DETAIL);
+    let mut bucket = None;
+    let mut process_bucket = None;
+    records.retain_mut(|r| {
+        if r.time < recent {
+            let b = r.time / (30 * SECOND);
+            if bucket == Some(b) {
+                return false;
+            }
+            bucket = Some(b);
+            if !r.processes.is_empty() {
+                let p = r.time / (60 * SECOND);
+                if process_bucket == Some(p) {
+                    r.processes = Vec::new();
+                } else {
+                    process_bucket = Some(p);
+                }
+            } else if r.processes.capacity() > 0 {
+                r.processes = Vec::new();
+            }
+            return true;
         }
         true
     });
@@ -534,13 +744,20 @@ fn compact_hour(dir: &Path, hour: u64, time: u64) -> std::io::Result<()> {
     let Ok(file) = File::open(&path) else {
         return Ok(());
     };
-    let mut records: VecDeque<_> = BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .filter_map(|line| serde_json::from_str::<Record>(&line).ok())
-        .collect();
-    compact(&mut records, time);
-    let tmp = path.with_extension("tmp");
+    let mut records = VecDeque::new();
+    let mut since_compact = 0usize;
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        if let Ok(record) = serde_json::from_str::<Record>(&line) {
+            records.push_back(record);
+            since_compact += 1;
+            if since_compact >= 512 {
+                compact_disk(&mut records, time);
+                since_compact = 0;
+            }
+        }
+    }
+    compact_disk(&mut records, time);
+    let tmp = dir.join(format!(".{hour}.{}.tmp", std::process::id()));
     let result = (|| {
         let mut file = OpenOptions::new()
             .create(true)
@@ -548,22 +765,331 @@ fn compact_hour(dir: &Path, hour: u64, time: u64) -> std::io::Result<()> {
             .write(true)
             .mode(0o600)
             .open(&tmp)?;
-        for record in records {
-            serde_json::to_writer(&mut file, &record)?;
+        for record in &records {
+            serde_json::to_writer(&mut file, record)?;
             file.write_all(b"\n")?;
         }
+        file.flush()?;
         drop(file);
         fs::rename(&tmp, &path)
     })();
     if result.is_err() {
-        let _ = fs::remove_file(tmp);
+        let _ = fs::remove_file(&tmp);
     }
+    drop(records);
+    crate::memory_tuning::trim_throttled(Duration::from_secs(5));
+    result
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessMetric {
+    Cpu,
+    Gpu,
+    Memory,
+    Read,
+    Write,
+    Io,
+    Threads,
+    Handles,
+}
+
+impl ProcessMetric {
+    pub fn value(self, p: &Process) -> Option<f64> {
+        match self {
+            Self::Cpu => p.cpu.map(f64::from),
+            Self::Gpu => p.gpu.map(f64::from),
+            Self::Memory => p.rss.map(|n| n as f64),
+            Self::Read => p.io[0].map(f64::from),
+            Self::Write => p.io[1].map(f64::from),
+            Self::Io => p.io[2].map(f64::from),
+            Self::Threads => p.threads.map(f64::from),
+            Self::Handles => p.handles.map(f64::from),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessQuery {
+    pub start: u64,
+    pub end: u64,
+    pub instant: u64,
+    pub range: bool,
+    pub need_trends: bool,
+    pub gpu_trend: bool,
+    pub observed_process: Option<(u32, u64)>,
+    pub observed_metric: ProcessMetric,
+    pub need_top_cpu: bool,
+    pub need_top_gpu: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProcessQueryResult {
+    pub processes: Vec<Process>,
+    pub trends: BTreeMap<(u32, u64), Vec<Option<f64>>>,
+    pub process_series: Vec<(u64, Option<f64>)>,
+    pub top_cpu_by_time: Vec<(u64, Vec<(Arc<str>, f64)>)>,
+    pub top_gpu_by_time: Vec<(u64, Vec<(Arc<str>, f64)>)>,
+}
+
+struct ProcessSum {
+    last: Option<Process>,
+    cpu: (f64, u64),
+    gpu: (f64, u64),
+    rss: (u64, u64),
+    io: [(f64, u64); 3],
+}
+
+fn top_processes(processes: &[Process], gpu: bool) -> Vec<(Arc<str>, f64)> {
+    let mut top: Vec<(Arc<str>, f64)> = processes
+        .iter()
+        .filter_map(|p| {
+            let v = if gpu { p.gpu } else { p.cpu }?;
+            Some((Arc::clone(&p.name), f64::from(v)))
+        })
+        .collect();
+    if top.len() > 3 {
+        top.select_nth_unstable_by(2, |a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        top.truncate(3);
+    }
+    top.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    top
+}
+
+struct QueryAccumulator<'a> {
+    query: &'a ProcessQuery,
+    best_instant: Option<(u64, Vec<Process>)>,
+    range_count: u64,
+    sums: BTreeMap<(u32, u64), ProcessSum>,
+    bucket_seen: [bool; 60],
+    trend_buckets: BTreeMap<(u32, u64), Vec<(u8, f32)>>,
+    process_series: Vec<(u64, Option<f64>)>,
+    top_cpu_by_time: Vec<(u64, Vec<(Arc<str>, f64)>)>,
+    top_gpu_by_time: Vec<(u64, Vec<(Arc<str>, f64)>)>,
+}
+
+impl<'a> QueryAccumulator<'a> {
+    fn new(query: &'a ProcessQuery) -> Self {
+        Self {
+            query,
+            best_instant: None,
+            range_count: 0,
+            sums: BTreeMap::new(),
+            bucket_seen: [false; 60],
+            trend_buckets: BTreeMap::new(),
+            process_series: Vec::new(),
+            top_cpu_by_time: Vec::new(),
+            top_gpu_by_time: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, record: &Record) {
+        if record.processes.is_empty() {
+            return;
+        }
+        if !self.query.range {
+            let dist = record.time.abs_diff(self.query.instant);
+            if dist <= 90 * SECOND
+                && self
+                    .best_instant
+                    .as_ref()
+                    .is_none_or(|(best, _)| dist < *best)
+            {
+                self.best_instant = Some((dist, record.processes.clone()));
+            }
+        }
+        if record.time < self.query.start || record.time > self.query.end {
+            return;
+        }
+        if self.query.range {
+            self.range_count += 1;
+            for p in &record.processes {
+                let sum = self.sums.entry(p.identity()).or_insert(ProcessSum {
+                    last: None,
+                    cpu: (0., 0),
+                    gpu: (0., 0),
+                    rss: (0, 0),
+                    io: [(0., 0); 3],
+                });
+                if let Some(v) = p.cpu {
+                    sum.cpu.0 += f64::from(v);
+                    sum.cpu.1 += 1;
+                }
+                if let Some(v) = p.gpu {
+                    sum.gpu.0 += f64::from(v);
+                    sum.gpu.1 += 1;
+                }
+                if let Some(v) = p.rss {
+                    sum.rss.0 = sum.rss.0.saturating_add(v);
+                    sum.rss.1 += 1;
+                }
+                for (slot, value) in sum.io.iter_mut().zip(p.io) {
+                    if let Some(v) = value {
+                        slot.0 += f64::from(v);
+                        slot.1 += 1;
+                    }
+                }
+                sum.last = Some(p.clone());
+            }
+        }
+        if self.query.need_trends {
+            let span = self.query.end.saturating_sub(self.query.start).max(1) as u128;
+            let b = (((record.time - self.query.start) as u128 * 60) / (span + 1)).min(59) as usize;
+            self.bucket_seen[b] = true;
+            let bucket_u8 = b as u8;
+            for p in &record.processes {
+                if let Some(v) = if self.query.gpu_trend { p.gpu } else { p.cpu } {
+                    let entries = self.trend_buckets.entry(p.identity()).or_default();
+                    if let Some(last) = entries
+                        .last_mut()
+                        .filter(|(prev_b, _)| *prev_b == bucket_u8)
+                    {
+                        last.1 = v;
+                    } else {
+                        entries.push((bucket_u8, v));
+                    }
+                }
+            }
+        }
+        if let Some(id) = self.query.observed_process {
+            let val = record
+                .processes
+                .iter()
+                .find(|p| p.identity() == id)
+                .and_then(|p| self.query.observed_metric.value(p));
+            self.process_series.push((record.time, val));
+        }
+        if self.query.need_top_cpu {
+            self.top_cpu_by_time
+                .push((record.time, top_processes(&record.processes, false)));
+        }
+        if self.query.need_top_gpu {
+            self.top_gpu_by_time
+                .push((record.time, top_processes(&record.processes, true)));
+        }
+    }
+
+    fn finish(mut self) -> ProcessQueryResult {
+        let processes = if self.query.range {
+            let count = self.range_count;
+            self.sums
+                .into_values()
+                .filter_map(|sum| {
+                    let mut p = sum.last?;
+                    // Processes that ended during the interval contribute zero after exit.
+                    p.cpu = (sum.cpu.1 > 0).then(|| (sum.cpu.0 / count as f64) as f32);
+                    p.gpu = (sum.gpu.1 > 0).then(|| (sum.gpu.0 / count as f64) as f32);
+                    p.rss = (sum.rss.1 > 0).then(|| sum.rss.0 / count);
+                    p.io = sum
+                        .io
+                        .map(|(v, n)| (n > 0).then(|| (v / count as f64) as f32));
+                    Some(p)
+                })
+                .collect()
+        } else {
+            self.best_instant.map_or_else(Vec::new, |(_, p)| p)
+        };
+        let mut trends = BTreeMap::new();
+        if self.query.need_trends {
+            let mut col_map = [None; 60];
+            let mut n = 0usize;
+            for (b, seen) in self.bucket_seen.iter().enumerate() {
+                if *seen {
+                    col_map[b] = Some(n);
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                for (id, entries) in self.trend_buckets {
+                    let mut vec = vec![None; n];
+                    for (b, v) in entries {
+                        if let Some(col) = col_map[b as usize] {
+                            vec[col] = Some(f64::from(v));
+                        }
+                    }
+                    trends.insert(id, vec);
+                }
+            }
+        }
+        self.process_series.sort_by_key(|(t, _)| *t);
+        self.top_cpu_by_time.sort_by_key(|(t, _)| *t);
+        self.top_gpu_by_time.sort_by_key(|(t, _)| *t);
+        ProcessQueryResult {
+            processes,
+            trends,
+            process_series: self.process_series,
+            top_cpu_by_time: self.top_cpu_by_time,
+            top_gpu_by_time: self.top_gpu_by_time,
+        }
+    }
+}
+
+/// Streams disk history files for timestamps older than `in_memory`'s earliest process snapshot
+/// and merges them with `in_memory` in a single pass.
+pub fn query_processes_with_disk(
+    dir: Option<&Path>,
+    in_memory: &[Record],
+    query: &ProcessQuery,
+) -> ProcessQueryResult {
+    let scan_start = query.start.min(query.instant.saturating_sub(90 * SECOND));
+    let scan_end = query.end.max(query.instant.saturating_add(90 * SECOND));
+    let mem_first = in_memory
+        .iter()
+        .filter(|r| !r.processes.is_empty())
+        .map(|r| r.time)
+        .min();
+    let mut acc = QueryAccumulator::new(query);
+    let mut seen_times = HashSet::new();
+    if let Some(dir) = dir {
+        let mut interner = NameInterner::default();
+        for hour in scan_start / HOUR..=scan_end / HOUR {
+            let Ok(file) = File::open(dir.join(format!("{hour}.jsonl"))) else {
+                continue;
+            };
+            for line in BufReader::new(file).lines().map_while(Result::ok) {
+                if let Some(t) = extract_json_time(&line)
+                    && (t < scan_start || t > scan_end || mem_first.is_some_and(|mf| t >= mf))
+                {
+                    continue;
+                }
+                let Ok(mut record) = serde_json::from_str::<Record>(&line) else {
+                    continue;
+                };
+                if record.processes.is_empty()
+                    || record.time < scan_start
+                    || record.time > scan_end
+                    || mem_first.is_some_and(|mf| record.time >= mf)
+                {
+                    continue;
+                }
+                if !seen_times.insert(record.time) {
+                    continue;
+                }
+                for p in &mut record.processes {
+                    p.name = interner.intern(&p.name);
+                }
+                acc.push(&record);
+            }
+        }
+    }
+    for record in in_memory {
+        if record.time >= scan_start
+            && record.time <= scan_end
+            && !record.processes.is_empty()
+            && seen_times.insert(record.time)
+        {
+            acc.push(record);
+        }
+    }
+    let result = acc.finish();
+    crate::memory_tuning::trim_throttled(Duration::from_secs(5));
     result
 }
 
 pub struct History {
     pub records: VecDeque<Record>,
     pub catalog: BTreeSet<Metric>,
+    dir: Option<PathBuf>,
+    interner: NameInterner,
     writer: Option<SyncSender<Record>>,
     initial: Receiver<Vec<Record>>,
     last_saved: Option<u64>,
@@ -574,17 +1100,30 @@ impl History {
     pub fn new() -> Self {
         let (send, receive) = mpsc::sync_channel::<Record>(32);
         let (loaded, initial) = mpsc::channel();
+        let dir = directory();
+        let bg_dir = dir.clone();
         std::thread::spawn(move || {
-            let dir = directory();
             let time = now();
-            let records = dir.as_ref().map_or_else(Vec::new, |d| load(d, time));
+            let records = bg_dir.as_ref().map_or_else(Vec::new, |d| load(d, time));
             let _ = loaded.send(records);
-            if let Some(dir) = &dir {
+            crate::memory_tuning::trim_now();
+            if let Some(dir) = &bg_dir {
                 cleanup(dir, time);
+                let oldest_hour = time.saturating_sub(RETENTION) / HOUR;
+                let current_hour = time / HOUR;
+                for h in oldest_hour..current_hour {
+                    let path = dir.join(format!("{h}.jsonl"));
+                    if let Ok(file) = File::open(&path)
+                        && BufReader::new(file).lines().take(141).count() > 140
+                        && let Err(err) = compact_hour(dir, h, time)
+                    {
+                        eprintln!("Unable to compact history: {err}");
+                    }
+                }
             }
             let mut hour = time / HOUR;
             while let Ok(record) = receive.recv() {
-                if let Some(dir) = &dir {
+                if let Some(dir) = &bg_dir {
                     if record.time / HOUR != hour {
                         hour = record.time / HOUR;
                         if let Err(err) = compact_hour(dir, hour.saturating_sub(1), record.time) {
@@ -601,6 +1140,8 @@ impl History {
         Self {
             records: VecDeque::new(),
             catalog: BTreeSet::new(),
+            dir,
+            interner: NameInterner::default(),
             writer: Some(send),
             initial,
             last_saved: None,
@@ -608,27 +1149,59 @@ impl History {
         }
     }
 
-    pub fn record(&mut self, record: Record) {
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    pub fn in_memory_process_cutoff(&self) -> Option<u64> {
+        self.records
+            .iter()
+            .find(|r| !r.processes.is_empty())
+            .map(|r| r.time)
+    }
+
+    pub fn query_processes_in_memory(&self, query: &ProcessQuery) -> ProcessQueryResult {
+        let scan_start = query.start.min(query.instant.saturating_sub(90 * SECOND));
+        let scan_end = query.end.max(query.instant.saturating_add(90 * SECOND));
+        let mut acc = QueryAccumulator::new(query);
+        for record in &self.records {
+            if record.time >= scan_start && record.time <= scan_end && !record.processes.is_empty()
+            {
+                acc.push(record);
+            }
+        }
+        acc.finish()
+    }
+
+    pub fn record(&mut self, mut record: Record) {
         if let Ok(loaded) = self.initial.try_recv() {
             let mut merged: Vec<_> = loaded.into_iter().chain(self.records.drain(..)).collect();
             merged.sort_by_key(|r| r.time);
             merged.dedup_by_key(|r| r.time);
+            for r in &mut merged {
+                self.interner.intern_record(r);
+            }
             self.catalog.extend(
                 merged
                     .iter()
                     .flat_map(|r| r.metrics.iter().map(|(k, _)| k.clone())),
             );
             self.records = merged.into();
-            compact(&mut self.records, record.time);
+            compact_memory(&mut self.records, record.time);
         }
-        if self
+        self.interner.intern_record(&mut record);
+        let due = self
             .last_saved
-            .is_none_or(|t| record.time < t || record.time - t >= PERIOD)
+            .is_none_or(|t| record.time < t || record.time - t >= PERIOD);
+        let overdue = self
+            .last_saved
+            .is_none_or(|t| record.time < t || record.time - t >= PERIOD * 2);
+        if due
+            && (!record.processes.is_empty() || overdue)
             && let Some(writer) = &self.writer
+            && writer.try_send(record.clone()).is_ok()
         {
-            if writer.try_send(record.clone()).is_ok() {
-                self.last_saved = Some(record.time);
-            }
+            self.last_saved = Some(record.time);
         }
         self.catalog
             .extend(record.metrics.iter().map(|(k, _)| k.clone()));
@@ -637,50 +1210,9 @@ impl History {
             self.records.push_back(record);
         }
         if time < self.last_compact || time - self.last_compact >= 30 * SECOND {
-            compact(&mut self.records, time);
+            compact_memory(&mut self.records, time);
             self.last_compact = time;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn record(time: u64) -> Record {
-        Record {
-            time,
-            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 42.)],
-            processes: vec![],
-        }
-    }
-    #[test]
-    fn compaction_keeps_detail_and_bounds_retention() {
-        let time = RETENTION * 2;
-        let mut records: VecDeque<_> = (0..=time / SECOND).map(|s| record(s * SECOND)).collect();
-        compact(&mut records, time);
-        assert!(records.front().unwrap().time >= time - RETENTION);
-        assert!(records.iter().filter(|r| r.time >= time - DETAIL).count() >= 600);
-        assert!(records.len() < 4000);
-    }
-    #[test]
-    fn storage_roundtrip_and_corrupt_lines() {
-        let dir = std::env::temp_dir().join(format!("argus-history-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let time = now();
-        append(&dir, &record(time)).unwrap();
-        OpenOptions::new()
-            .append(true)
-            .open(hour_path(&dir, time))
-            .unwrap()
-            .write_all(b"bad\n")
-            .unwrap();
-        let records = load(&dir, time);
-        assert_eq!(records.len(), 1);
-        assert_eq!(
-            records[0].value(&Metric::new(Group::Cpu, Kind::Usage, "")),
-            Some(42.)
-        );
-        fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -765,9 +1297,120 @@ impl Axis {
     }
 }
 
+pub fn process_record(records: &VecDeque<Record>, time: u64) -> Option<&Record> {
+    let i = records.partition_point(|r| r.time < time);
+    records
+        .iter()
+        .take(i)
+        .rev()
+        .find(|r| !r.processes.is_empty())
+        .into_iter()
+        .chain(records.iter().skip(i).find(|r| !r.processes.is_empty()))
+        .min_by_key(|r| r.time.abs_diff(time))
+        .filter(|r| r.time.abs_diff(time) <= 90 * SECOND)
+}
+
+#[cfg(test)]
+pub fn process_average(records: &VecDeque<Record>, start: u64, end: u64) -> Vec<Process> {
+    let mut sums = BTreeMap::new();
+    let mut count = 0u64;
+    for record in records
+        .iter()
+        .filter(|r| r.time >= start && r.time <= end && !r.processes.is_empty())
+    {
+        count += 1;
+        for p in &record.processes {
+            let sum: &mut ProcessSum = sums.entry(p.identity()).or_insert(ProcessSum {
+                last: None,
+                cpu: (0., 0),
+                gpu: (0., 0),
+                rss: (0, 0),
+                io: [(0., 0); 3],
+            });
+            if let Some(v) = p.cpu {
+                sum.cpu.0 += f64::from(v);
+                sum.cpu.1 += 1;
+            }
+            if let Some(v) = p.gpu {
+                sum.gpu.0 += f64::from(v);
+                sum.gpu.1 += 1;
+            }
+            if let Some(v) = p.rss {
+                sum.rss.0 = sum.rss.0.saturating_add(v);
+                sum.rss.1 += 1;
+            }
+            for (slot, value) in sum.io.iter_mut().zip(p.io) {
+                if let Some(v) = value {
+                    slot.0 += f64::from(v);
+                    slot.1 += 1;
+                }
+            }
+            sum.last = Some(p.clone());
+        }
+    }
+    sums.into_values()
+        .filter_map(|sum| {
+            let mut p = sum.last?;
+            // Processes that ended during the interval contribute zero after exit.
+            p.cpu = (sum.cpu.1 > 0).then(|| (sum.cpu.0 / count as f64) as f32);
+            p.gpu = (sum.gpu.1 > 0).then(|| (sum.gpu.0 / count as f64) as f32);
+            p.rss = (sum.rss.1 > 0).then(|| sum.rss.0 / count);
+            p.io = sum
+                .io
+                .map(|(v, n)| (n > 0).then(|| (v / count as f64) as f32));
+            Some(p)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(time: u64) -> Record {
+        Record {
+            time,
+            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 42.)],
+            processes: vec![],
+        }
+    }
+
+    #[test]
+    fn compaction_keeps_detail_and_bounds_retention() {
+        let time = RETENTION * 2;
+        let mut records: VecDeque<_> = (0..=time / SECOND).map(|s| record(s * SECOND)).collect();
+        compact_memory(&mut records, time);
+        assert!(records.front().unwrap().time >= time - RETENTION);
+        assert!(records.iter().filter(|r| r.time >= time - DETAIL).count() >= 600);
+        assert!(records.len() < 4000);
+    }
+
+    #[test]
+    fn storage_roundtrip_and_corrupt_lines() {
+        let dir = std::env::temp_dir().join(format!("argus-history-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let time = now();
+        append(&dir, &record(time)).unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(hour_path(&dir, time))
+            .unwrap()
+            .write_all(b"bad\n")
+            .unwrap();
+        let records = load(&dir, time);
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].value(&Metric::new(Group::Cpu, Kind::Usage, "")),
+            Some(42.)
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod axis_tests {
     use super::*;
+
     #[test]
     fn axes_and_nearest() {
         let axis = Axis::for_values(Unit::Percent, [35.].into_iter());
@@ -787,86 +1430,53 @@ mod axis_tests {
     }
 }
 
-pub fn process_record(records: &VecDeque<Record>, time: u64) -> Option<&Record> {
-    let i = records.partition_point(|r| r.time < time);
-    records
-        .iter()
-        .take(i)
-        .rev()
-        .find(|r| !r.processes.is_empty())
-        .into_iter()
-        .chain(records.iter().skip(i).find(|r| !r.processes.is_empty()))
-        .min_by_key(|r| r.time.abs_diff(time))
-        .filter(|r| r.time.abs_diff(time) <= 90 * SECOND)
-}
-
-pub fn process_average(records: &VecDeque<Record>, start: u64, end: u64) -> Vec<Process> {
-    #[derive(Default)]
-    struct Sum {
-        last: Option<Process>,
-        cpu: (f64, u64),
-        gpu: (f64, u64),
-        rss: (u64, u64),
-        io: [(f64, u64); 3],
-    }
-    let mut sums = BTreeMap::new();
-    let mut count = 0;
-    for record in records
-        .iter()
-        .filter(|r| r.time >= start && r.time <= end && !r.processes.is_empty())
-    {
-        count += 1;
-        for p in &record.processes {
-            let sum: &mut Sum = sums.entry(p.identity()).or_default();
-            if let Some(v) = p.cpu {
-                sum.cpu.0 += v;
-                sum.cpu.1 += 1;
-            }
-            if let Some(v) = p.gpu {
-                sum.gpu.0 += v;
-                sum.gpu.1 += 1;
-            }
-            if let Some(v) = p.rss {
-                sum.rss.0 = sum.rss.0.saturating_add(v);
-                sum.rss.1 += 1;
-            }
-            for (slot, value) in sum.io.iter_mut().zip(p.io) {
-                if let Some(v) = value {
-                    slot.0 += v;
-                    slot.1 += 1;
-                }
-            }
-            sum.last = Some(p.clone());
-        }
-    }
-    sums.into_values()
-        .filter_map(|sum| {
-            let mut p = sum.last?;
-            // Processes that ended during the interval contribute zero after exit.
-            p.cpu = (sum.cpu.1 > 0).then(|| sum.cpu.0 / count as f64);
-            p.gpu = (sum.gpu.1 > 0).then(|| sum.gpu.0 / count as f64);
-            p.rss = (sum.rss.1 > 0).then(|| sum.rss.0 / count);
-            p.io = sum.io.map(|(v, n)| (n > 0).then(|| v / count as f64));
-            Some(p)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod process_tests {
     use super::*;
+    use crate::sample::Row;
 
-    fn process(pid: u32, start: u64, cpu: Option<f64>) -> Process {
+    fn process(pid: u32, start: u64, cpu: Option<f32>) -> Process {
         Process {
             pid,
             start,
-            name: format!("process-{pid}"),
+            name: Arc::from(format!("process-{pid}")),
             cpu,
             gpu: cpu,
             rss: Some(1024),
             io: [Some(10.), None, None],
             threads: Some(2),
             handles: None,
+        }
+    }
+
+    fn process_with_gpu(pid: u32, start: u64, cpu: Option<f32>, gpu: Option<f32>) -> Process {
+        Process {
+            pid,
+            start,
+            name: Arc::from(format!("process-{pid}")),
+            cpu,
+            gpu,
+            rss: Some(1024),
+            io: [Some(10.), None, None],
+            threads: Some(2),
+            handles: None,
+        }
+    }
+
+    fn row(pid: u32, name: &str, cpu: Option<f64>, rss_kib: Option<u64>) -> Row {
+        Row {
+            io: [None, None, None],
+            fds: Some(10),
+            executable: String::new(),
+            service: String::new(),
+            start: 100,
+            parent: Some(1),
+            threads: Some(1),
+            pid,
+            name: name.into(),
+            cpu,
+            gpu: None,
+            rss_kib,
         }
     }
 
@@ -912,8 +1522,463 @@ mod process_tests {
         assert!(records.len() <= 3);
         assert_eq!(
             records.iter().filter(|r| !r.processes.is_empty()).count(),
+            0
+        );
+        // Verify on-disk compaction kept 1 process snapshot in the compacted hour.
+        let on_disk = fs::read_to_string(dir.join("0.jsonl")).unwrap();
+        let disk_records: Vec<Record> = on_disk
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        assert!(disk_records.len() <= 3);
+        assert_eq!(
+            disk_records
+                .iter()
+                .filter(|r| !r.processes.is_empty())
+                .count(),
             1
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn compact_memory_frees_old_process_capacity_and_dedups_detail() {
+        let now_t = DETAIL + 120 * SECOND;
+        let mut records = VecDeque::new();
+        // Old record with non-empty processes vec (capacity > 0)
+        records.push_back(Record {
+            time: 10 * SECOND,
+            metrics: vec![],
+            processes: vec![process(1, 1, Some(5.0))],
+        });
+        // Recent records inside DETAIL at 1s intervals
+        for s in 0..15 {
+            records.push_back(Record {
+                time: now_t - 14 * SECOND + s * SECOND,
+                metrics: vec![],
+                processes: vec![process(2, 2, Some(s as f32))],
+            });
+        }
+        compact_memory(&mut records, now_t);
+        assert_eq!(records[0].processes.len(), 0);
+        assert_eq!(records[0].processes.capacity(), 0);
+        // All 15 recent 1s system records stay in memory, while process snapshots are 5s-bucketed.
+        let recent_count = records.iter().filter(|r| r.time >= now_t - DETAIL).count();
+        assert_eq!(recent_count, 15);
+        let proc_snapshots = records
+            .iter()
+            .filter(|r| r.time >= now_t - DETAIL && !r.processes.is_empty())
+            .count();
+        assert!(proc_snapshots <= 4 && proc_snapshots >= 3);
+        for r in records.iter().filter(|r| r.processes.is_empty()) {
+            assert_eq!(r.processes.capacity(), 0);
+        }
+    }
+
+    #[test]
+    fn backward_compatibility_legacy_and_compact_jsonl() {
+        // Legacy line missing "gpu" and containing explicit nulls + f64 precision
+        let legacy_no_gpu = r#"{"time":1000,"metrics":[[{"group":"Cpu","kind":"Usage","device":""},12.5]],"processes":[{"pid":42,"start":99,"name":"bash","cpu":0.0,"rss":2048,"io":[null,null,null],"threads":2,"handles":null}]}"#;
+        let r1: Record = serde_json::from_str(legacy_no_gpu).unwrap();
+        assert_eq!(r1.time, 1000);
+        assert_eq!(r1.processes.len(), 1);
+        assert_eq!(r1.processes[0].gpu, None);
+        assert_eq!(r1.processes[0].cpu, Some(0.0));
+        assert_eq!(r1.processes[0].io, [None, None, None]);
+        assert_eq!(r1.processes[0].threads, Some(2));
+        assert_eq!(r1.processes[0].handles, None);
+
+        // Legacy line with explicit "gpu": null
+        let legacy_null_gpu = r#"{"time":2000,"metrics":[],"processes":[{"pid":7,"start":1,"name":"init","cpu":1.25,"gpu":null,"rss":null,"io":[1.5,null,2.5],"threads":1,"handles":5}]}"#;
+        let r2: Record = serde_json::from_str(legacy_null_gpu).unwrap();
+        assert_eq!(r2.processes[0].gpu, None);
+        assert_eq!(r2.processes[0].io, [Some(1.5), None, Some(2.5)]);
+        assert_eq!(r2.processes[0].handles, Some(5));
+
+        // Compact roundtrip omits null fields and empty processes
+        let empty_proc_record = Record {
+            time: 3000,
+            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 5.0)],
+            processes: Vec::new(),
+        };
+        let serialized = serde_json::to_string(&empty_proc_record).unwrap();
+        assert!(!serialized.contains("processes"));
+        let r3: Record = serde_json::from_str(&serialized).unwrap();
+        assert!(r3.processes.is_empty());
+
+        let compact_proc = Record {
+            time: 4000,
+            metrics: vec![],
+            processes: vec![Process {
+                pid: 9,
+                start: 10,
+                name: Arc::from("proc"),
+                cpu: Some(3.0),
+                gpu: None,
+                rss: None,
+                io: [None, None, None],
+                threads: None,
+                handles: None,
+            }],
+        };
+        let serialized_proc = serde_json::to_string(&compact_proc).unwrap();
+        assert!(!serialized_proc.contains("\"gpu\""));
+        assert!(!serialized_proc.contains("\"io\""));
+        assert!(!serialized_proc.contains("\"handles\""));
+        let r4: Record = serde_json::from_str(&serialized_proc).unwrap();
+        assert_eq!(r4.processes[0].cpu, Some(3.0));
+        assert_eq!(r4.processes[0].io, [None, None, None]);
+    }
+
+    #[test]
+    fn from_sample_filters_inert_kernel_threads() {
+        let mut sample = Sample::default();
+        sample.rows.push(row(2, "kthreadd", Some(0.0), None));
+        sample.rows.push(row(3, "kworker/0:0", None, None));
+        let mut active_kthread = row(4, "kswapd0", Some(1.5), None);
+        active_kthread.io = [Some(0.0), Some(0.0), Some(0.0)];
+        sample.rows.push(active_kthread);
+        let mut io_kthread = row(5, "jbd2/nvme0", Some(0.0), None);
+        io_kthread.io = [None, Some(1024.0), Some(1024.0)];
+        sample.rows.push(io_kthread);
+        sample.rows.push(row(100, "firefox", Some(0.0), Some(500)));
+
+        let skipped = Record::from_sample(&sample, 1000, false);
+        assert!(skipped.processes.is_empty());
+
+        let kept = Record::from_sample(&sample, 1000, true);
+        let names: Vec<_> = kept.processes.iter().map(|p| p.name.as_ref()).collect();
+        assert_eq!(names, vec!["kswapd0", "jbd2/nvme0", "firefox"]);
+    }
+
+    #[test]
+    fn load_skips_processes_older_than_detail_and_keeps_recent() {
+        let dir =
+            std::env::temp_dir().join(format!("argus-history-load-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let now_t = DETAIL + 200 * SECOND;
+        let old_record = Record {
+            time: 100 * SECOND,
+            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 11.)],
+            processes: vec![process(1, 1, Some(5.))],
+        };
+        let recent_record = Record {
+            time: now_t - 10 * SECOND,
+            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 22.)],
+            processes: vec![process(2, 2, Some(9.))],
+        };
+        append(&dir, &old_record).unwrap();
+        append(&dir, &recent_record).unwrap();
+
+        let loaded = load(&dir, now_t);
+        assert_eq!(loaded.len(), 2);
+        assert!(loaded[0].processes.is_empty());
+        assert_eq!(loaded[0].processes.capacity(), 0);
+        assert_eq!(loaded[1].processes.len(), 1);
+        assert_eq!(loaded[1].processes[0].pid, 2);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn query_processes_with_disk_merges_disk_and_memory() {
+        let dir =
+            std::env::temp_dir().join(format!("argus-history-query-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        // Disk records at t=60s and t=120s (process 1 exits after t=60s, process 2 runs both)
+        let d1 = Record {
+            time: 60 * SECOND,
+            metrics: vec![],
+            processes: vec![
+                process_with_gpu(1, 1, Some(20.), Some(10.)),
+                process_with_gpu(2, 2, Some(40.), Some(30.)),
+            ],
+        };
+        let d2 = Record {
+            time: 120 * SECOND,
+            metrics: vec![],
+            processes: vec![process_with_gpu(2, 2, Some(60.), Some(50.))],
+        };
+        append(&dir, &d1).unwrap();
+        append(&dir, &d2).unwrap();
+
+        // Overlapping duplicate in memory at t=120s + newer in-memory records at t=180s and t=240s
+        let in_mem = vec![
+            Record {
+                time: 120 * SECOND,
+                metrics: vec![],
+                processes: vec![process_with_gpu(2, 2, Some(60.), Some(50.))],
+            },
+            Record {
+                time: 180 * SECOND,
+                metrics: vec![],
+                processes: vec![
+                    process_with_gpu(2, 2, Some(20.), Some(10.)),
+                    process_with_gpu(3, 3, Some(80.), Some(70.)),
+                ],
+            },
+            Record {
+                time: 240 * SECOND,
+                metrics: vec![],
+                processes: vec![process_with_gpu(3, 3, Some(40.), Some(30.))],
+            },
+        ];
+
+        // 1. Range query across [60s, 240s] (4 distinct timestamps: 60s, 120s, 180s, 240s)
+        let range_query = ProcessQuery {
+            start: 60 * SECOND,
+            end: 240 * SECOND,
+            instant: 240 * SECOND,
+            range: true,
+            need_trends: true,
+            gpu_trend: false,
+            observed_process: Some((2, 2)),
+            observed_metric: ProcessMetric::Cpu,
+            need_top_cpu: true,
+            need_top_gpu: false,
+        };
+        let res = query_processes_with_disk(Some(&dir), &in_mem, &range_query);
+        assert_eq!(res.processes.len(), 3);
+        let p1 = res.processes.iter().find(|p| p.pid == 1).unwrap();
+        let p2 = res.processes.iter().find(|p| p.pid == 2).unwrap();
+        let p3 = res.processes.iter().find(|p| p.pid == 3).unwrap();
+        assert_eq!(p1.cpu, Some(5.0)); // 20 / 4
+        assert_eq!(p2.cpu, Some(30.0)); // (40 + 60 + 20) / 4
+        assert_eq!(p3.cpu, Some(30.0)); // (80 + 40) / 4
+
+        // Trends: 4 populated buckets
+        assert_eq!(res.trends.get(&(2, 2)).unwrap().len(), 4);
+        assert_eq!(
+            res.trends.get(&(2, 2)).unwrap(),
+            &vec![Some(40.), Some(60.), Some(20.), None]
+        );
+
+        // Single-process series (deduped t=120s)
+        assert_eq!(
+            res.process_series,
+            vec![
+                (60 * SECOND, Some(40.)),
+                (120 * SECOND, Some(60.)),
+                (180 * SECOND, Some(20.)),
+                (240 * SECOND, None),
+            ]
+        );
+
+        // Top-by-time
+        assert_eq!(res.top_cpu_by_time.len(), 4);
+        assert_eq!(res.top_cpu_by_time[0].1[0].1, 40.);
+        assert_eq!(res.top_cpu_by_time[2].1[0].1, 80.);
+        assert!(res.top_gpu_by_time.is_empty());
+
+        // 2. Instant query at t=70s (closest to d1 at 60s)
+        let instant_query = ProcessQuery {
+            start: 0,
+            end: 240 * SECOND,
+            instant: 70 * SECOND,
+            range: false,
+            need_trends: false,
+            gpu_trend: false,
+            observed_process: None,
+            observed_metric: ProcessMetric::Cpu,
+            need_top_cpu: false,
+            need_top_gpu: true,
+        };
+        let inst_res = query_processes_with_disk(Some(&dir), &in_mem, &instant_query);
+        assert_eq!(inst_res.processes.len(), 2);
+        assert!(inst_res.top_cpu_by_time.is_empty());
+        assert_eq!(inst_res.top_gpu_by_time[0].1[0].1, 30.);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn load_handles_24h_30s_buckets_over_2860_records() {
+        let dir = std::env::temp_dir().join(format!(
+            "argus-history-load-24h-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let now_t = 25 * HOUR;
+        let cutoff = now_t - RETENTION;
+        let mut current_hour = u64::MAX;
+        let mut writer: Option<std::io::BufWriter<File>> = None;
+        let mut t = cutoff;
+        while t <= now_t {
+            let hour = t / HOUR;
+            if hour != current_hour {
+                if let Some(mut w) = writer.take() {
+                    w.flush().unwrap();
+                }
+                let file = File::create(hour_path(&dir, t)).unwrap();
+                writer = Some(std::io::BufWriter::new(file));
+                current_hour = hour;
+            }
+            let record = Record {
+                time: t,
+                metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 25.0)],
+                processes: Vec::new(),
+            };
+            let w = writer.as_mut().unwrap();
+            serde_json::to_writer(&mut *w, &record).unwrap();
+            w.write_all(b"\n").unwrap();
+            t += 30 * SECOND;
+        }
+        if let Some(mut w) = writer.take() {
+            w.flush().unwrap();
+        }
+
+        let loaded = load(&dir, now_t);
+        assert!(loaded.len() > 2860);
+        assert_eq!(loaded.len(), 2881);
+        assert_eq!(loaded.first().unwrap().time, cutoff);
+        assert_eq!(loaded.last().unwrap().time, now_t);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn query_processes_with_disk_separates_top_cpu_and_top_gpu() {
+        let dir = std::env::temp_dir().join(format!(
+            "argus-history-top-cpu-gpu-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+
+        let d1 = Record {
+            time: 60 * SECOND,
+            metrics: vec![],
+            processes: vec![
+                process_with_gpu(1, 1, Some(90.), Some(10.)),
+                process_with_gpu(2, 2, Some(20.), Some(80.)),
+            ],
+        };
+        append(&dir, &d1).unwrap();
+
+        let both_query = ProcessQuery {
+            start: 0,
+            end: 120 * SECOND,
+            instant: 60 * SECOND,
+            range: false,
+            need_trends: false,
+            gpu_trend: false,
+            observed_process: None,
+            observed_metric: ProcessMetric::Cpu,
+            need_top_cpu: true,
+            need_top_gpu: true,
+        };
+        let both = query_processes_with_disk(Some(&dir), &[], &both_query);
+        assert_eq!(both.top_cpu_by_time.len(), 1);
+        assert_eq!(both.top_gpu_by_time.len(), 1);
+        assert_eq!(both.top_cpu_by_time[0].1[0].0.as_ref(), "process-1");
+        assert_eq!(both.top_cpu_by_time[0].1[0].1, 90.);
+        assert_eq!(both.top_gpu_by_time[0].1[0].0.as_ref(), "process-2");
+        assert_eq!(both.top_gpu_by_time[0].1[0].1, 80.);
+
+        let none_query = ProcessQuery {
+            need_top_cpu: false,
+            need_top_gpu: false,
+            ..both_query
+        };
+        let none = query_processes_with_disk(Some(&dir), &[], &none_query);
+        assert!(none.top_cpu_by_time.is_empty());
+        assert!(none.top_gpu_by_time.is_empty());
+        assert!(none.process_series.is_empty());
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn query_processes_with_disk_handles_unsorted_in_memory() {
+        let dir = std::env::temp_dir().join(format!(
+            "argus-history-unsorted-mem-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+
+        append(
+            &dir,
+            &Record {
+                time: 60 * SECOND,
+                metrics: vec![],
+                processes: vec![process_with_gpu(1, 1, Some(10.), None)],
+            },
+        )
+        .unwrap();
+        // Sentinel value at t=120s on disk that must be shadowed by in_memory's min timestamp (120s).
+        append(
+            &dir,
+            &Record {
+                time: 120 * SECOND,
+                metrics: vec![],
+                processes: vec![process_with_gpu(1, 1, Some(999.), None)],
+            },
+        )
+        .unwrap();
+
+        let in_mem = vec![
+            Record {
+                time: 240 * SECOND,
+                metrics: vec![],
+                processes: vec![process_with_gpu(1, 1, Some(40.), None)],
+            },
+            Record {
+                time: 120 * SECOND,
+                metrics: vec![],
+                processes: vec![process_with_gpu(1, 1, Some(20.), None)],
+            },
+            Record {
+                time: 180 * SECOND,
+                metrics: vec![],
+                processes: vec![process_with_gpu(1, 1, Some(30.), None)],
+            },
+        ];
+
+        let query = ProcessQuery {
+            start: 60 * SECOND,
+            end: 240 * SECOND,
+            instant: 240 * SECOND,
+            range: true,
+            need_trends: false,
+            gpu_trend: false,
+            observed_process: Some((1, 1)),
+            observed_metric: ProcessMetric::Cpu,
+            need_top_cpu: true,
+            need_top_gpu: false,
+        };
+        let res = query_processes_with_disk(Some(&dir), &in_mem, &query);
+        assert_eq!(
+            res.process_series,
+            vec![
+                (60 * SECOND, Some(10.)),
+                (120 * SECOND, Some(20.)),
+                (180 * SECOND, Some(30.)),
+                (240 * SECOND, Some(40.)),
+            ]
+        );
+        assert_eq!(res.top_cpu_by_time.len(), 4);
+        assert_eq!(res.top_cpu_by_time[1].1[0].1, 20.);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn extract_json_time_handles_edge_cases() {
+        assert_eq!(
+            extract_json_time(r#"{"time":1700000000000,"metrics":[]}"#),
+            Some(1700000000000)
+        );
+        assert_eq!(
+            extract_json_time(r#"  {  "time" :  42 , "metrics":[]}"#),
+            Some(42)
+        );
+        assert_eq!(extract_json_time(r#"{"time":0}"#), Some(0));
+        assert_eq!(extract_json_time(r#"{"other_time":123,"time":456}"#), None);
+        assert_eq!(extract_json_time(r#"{"time":-5}"#), None);
+        assert_eq!(extract_json_time(r#"{"time":12.5}"#), None);
+        assert_eq!(extract_json_time(r#"{"time":"123"}"#), None);
+        assert_eq!(extract_json_time("bad"), None);
     }
 }

@@ -936,7 +936,11 @@ fn hover_sparkline(
     )
 }
 
-fn render_row_icon(icon: &RowIcon, accent: u32) -> gpui::AnyElement {
+fn render_row_icon(
+    icon: &RowIcon,
+    accent: u32,
+    icon_cache: &Entity<crate::desktop::icon_cache::LruIconCache>,
+) -> gpui::AnyElement {
     match icon {
         RowIcon::SelfLogo(image) => img(image.clone())
             .size(px(18.))
@@ -944,6 +948,7 @@ fn render_row_icon(icon: &RowIcon, accent: u32) -> gpui::AnyElement {
             .flex_shrink_0()
             .into_any_element(),
         RowIcon::File(path) => img(path.clone())
+            .image_cache(icon_cache)
             .size(px(18.))
             .rounded(px(4.))
             .flex_shrink_0()
@@ -975,6 +980,7 @@ fn render_row_icon(icon: &RowIcon, accent: u32) -> gpui::AnyElement {
 pub(super) fn render_hover_card(
     card: &HoverCard,
     dark: bool,
+    icon_cache: &Entity<crate::desktop::icon_cache::LruIconCache>,
     on_performance: impl Fn(&mut Window, &mut gpui::App) + 'static,
     on_history: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Div {
@@ -1221,7 +1227,7 @@ pub(super) fn render_hover_card(
                 .h(px(20.))
                 .gap_2()
                 .items_center()
-                .child(render_row_icon(&row.icon, accent))
+                .child(render_row_icon(&row.icon, accent, icon_cache))
                 .child(
                     horizontal()
                         .flex_1()

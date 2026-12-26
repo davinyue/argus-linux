@@ -2,7 +2,11 @@ use super::*;
 use crate::chart as history_chart;
 use crate::history::{self as h, Axis, Group, Kind, Metric, Process, Unit};
 use gpui::{Bounds, MouseButton, PathBuilder, Pixels, canvas, point, relative, rgba};
-use std::{cell::Cell, collections::BTreeMap};
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 const DURATIONS: [u64; 5] = [300_000, 900_000, 3_600_000, 21_600_000, 86_400_000];
 
@@ -70,15 +74,27 @@ impl Column {
     }
     fn value(self, p: &Process) -> Option<f64> {
         match self {
-            Self::Cpu => p.cpu,
-            Self::Gpu => p.gpu,
+            Self::Cpu => p.cpu.map(f64::from),
+            Self::Gpu => p.gpu.map(f64::from),
             Self::Memory => p.rss.map(|n| n as f64),
-            Self::Read => p.io[0],
-            Self::Write => p.io[1],
-            Self::Io => p.io[2],
-            Self::Threads => p.threads.map(|n| n as f64),
-            Self::Handles => p.handles.map(|n| n as f64),
+            Self::Read => p.io[0].map(f64::from),
+            Self::Write => p.io[1].map(f64::from),
+            Self::Io => p.io[2].map(f64::from),
+            Self::Threads => p.threads.map(f64::from),
+            Self::Handles => p.handles.map(f64::from),
             Self::Trend => None,
+        }
+    }
+    fn process_metric(self) -> h::ProcessMetric {
+        match self {
+            Self::Cpu | Self::Trend => h::ProcessMetric::Cpu,
+            Self::Gpu => h::ProcessMetric::Gpu,
+            Self::Memory => h::ProcessMetric::Memory,
+            Self::Read => h::ProcessMetric::Read,
+            Self::Write => h::ProcessMetric::Write,
+            Self::Io => h::ProcessMetric::Io,
+            Self::Threads => h::ProcessMetric::Threads,
+            Self::Handles => h::ProcessMetric::Handles,
         }
     }
     fn format(self, value: Option<f64>) -> String {
@@ -92,6 +108,20 @@ impl Column {
             },
         )
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DiskQueryKey {
+    start: u64,
+    end: u64,
+    instant: u64,
+    range: bool,
+    need_trends: bool,
+    gpu_trend: bool,
+    observed_process: Option<(u32, u64)>,
+    observed_metric: h::ProcessMetric,
+    need_top_cpu: bool,
+    need_top_gpu: bool,
 }
 
 pub(super) struct HistoryUi {
@@ -122,6 +152,13 @@ pub(super) struct HistoryUi {
     cached: Vec<Process>,
     trends: BTreeMap<(u32, u64), Vec<Option<f64>>>,
     trend_key: Option<(u64, u64, bool)>,
+    disk_query_seq: u64,
+    disk_query_key: Option<DiskQueryKey>,
+    disk_result_key: Option<DiskQueryKey>,
+    disk_in_flight: bool,
+    disk_process_series: Vec<(u64, Option<f64>)>,
+    disk_top_cpu_by_time: Vec<(u64, Vec<(Arc<str>, f64)>)>,
+    disk_top_gpu_by_time: Vec<(u64, Vec<(Arc<str>, f64)>)>,
 }
 
 impl Default for HistoryUi {
@@ -161,11 +198,32 @@ impl Default for HistoryUi {
             cached: vec![],
             trends: BTreeMap::new(),
             trend_key: None,
+            disk_query_seq: 0,
+            disk_query_key: None,
+            disk_result_key: None,
+            disk_in_flight: false,
+            disk_process_series: vec![],
+            disk_top_cpu_by_time: vec![],
+            disk_top_gpu_by_time: vec![],
         }
     }
 }
 
 impl HistoryUi {
+    pub(super) fn release_caches(&mut self) {
+        self.cached = Vec::new();
+        self.trends = BTreeMap::new();
+        self.disk_process_series = Vec::new();
+        self.disk_top_cpu_by_time = Vec::new();
+        self.disk_top_gpu_by_time = Vec::new();
+        self.cache_key = None;
+        self.trend_key = None;
+        self.disk_query_key = None;
+        self.disk_result_key = None;
+        self.disk_in_flight = false;
+        self.disk_query_seq = self.disk_query_seq.wrapping_add(1);
+    }
+
     pub(super) fn text_target(&self) -> Option<super::text_input::Target> {
         use super::text_input::Target;
         if self.search && self.menu.is_some() {
@@ -469,23 +527,83 @@ fn series_chart(
     .size_full()
 }
 
+fn nearest_time_entry<T>(entries: &[(u64, T)], time: u64, max_diff: u64) -> Option<&(u64, T)> {
+    let i = entries.partition_point(|(t, _)| *t < time);
+    match (
+        i.checked_sub(1).and_then(|n| entries.get(n)),
+        entries.get(i),
+    ) {
+        (Some(a), Some(b)) => Some(if time - a.0 <= b.0 - time { a } else { b }),
+        (a, b) => a.or(b),
+    }
+    .filter(|(t, _)| t.abs_diff(time) <= max_diff)
+}
+
+fn matching_disk_process_series(
+    disk_result_key: Option<&DiskQueryKey>,
+    disk_process_series: &[(u64, Option<f64>)],
+    observed: Option<(u32, u64)>,
+    observed_metric: h::ProcessMetric,
+    start: u64,
+    end: u64,
+) -> Option<Vec<(u64, Option<f64>)>> {
+    if disk_process_series.is_empty() || observed.is_none() {
+        return None;
+    }
+    let res = disk_result_key?;
+    if res.observed_process != observed
+        || res.observed_metric != observed_metric
+        || res.end < start
+        || res.start > end
+    {
+        return None;
+    }
+    let filtered: Vec<_> = disk_process_series
+        .iter()
+        .copied()
+        .filter(|(t, _)| *t >= start && *t <= end)
+        .collect();
+    (!filtered.is_empty()).then_some(filtered)
+}
+
+fn prefer_memory_candidate(time: u64, mem_time: Option<u64>, disk_time: Option<u64>) -> bool {
+    match (mem_time, disk_time) {
+        (Some(mt), Some(dt)) => mt.abs_diff(time) <= dt.abs_diff(time),
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
 impl Monitor {
     fn history_series(&self, metric: &Metric, start: u64, end: u64) -> Vec<(u64, Option<f64>)> {
+        let ui = &self.history_ui;
+        if ui.process_mode {
+            let observed = ui.process.as_ref().map(|(id, _)| *id);
+            let observed_metric = ui.process_kind.process_metric();
+            if let Some(series) = matching_disk_process_series(
+                ui.disk_result_key.as_ref(),
+                &ui.disk_process_series,
+                observed,
+                observed_metric,
+                start,
+                end,
+            ) {
+                return series;
+            }
+        }
         self.history_store
             .records
             .iter()
             .filter(|r| {
-                r.time >= start
-                    && r.time <= end
-                    && (!self.history_ui.process_mode || !r.processes.is_empty())
+                r.time >= start && r.time <= end && (!ui.process_mode || !r.processes.is_empty())
             })
             .map(|r| {
-                let value = if self.history_ui.process_mode {
-                    let id = self.history_ui.process.as_ref().map(|(id, _)| *id);
+                let value = if ui.process_mode {
+                    let id = ui.process.as_ref().map(|(id, _)| *id);
                     r.processes
                         .iter()
                         .find(|p| Some(p.identity()) == id)
-                        .and_then(|p| self.history_ui.process_kind.value(p))
+                        .and_then(|p| ui.process_kind.value(p))
                 } else {
                     r.value(metric)
                 };
@@ -539,9 +657,13 @@ impl Monitor {
         let latest = self.history_store.records.back();
         let current = if selected.is_some() { read } else { latest };
         let value = current.and_then(|r| {
-            data.iter()
-                .find(|(t, _)| *t == r.time)
-                .and_then(|(_, v)| *v)
+            if ui.process_mode {
+                nearest_time_entry(&data, r.time, 90 * h::SECOND).and_then(|(_, v)| *v)
+            } else {
+                data.iter()
+                    .find(|(t, _)| *t == r.time)
+                    .and_then(|(_, v)| *v)
+            }
         });
         let title = if ui.process_mode {
             ui.ui(ui.process_kind.label())
@@ -569,7 +691,7 @@ impl Monitor {
                 div()
                     .text_color(rgb(MUTED))
                     .truncate()
-                    .child(track.main.device.clone()),
+                    .child(track.main.device.to_string()),
             );
         }
         if ui.process_mode
@@ -727,14 +849,30 @@ impl Monitor {
                 .gap_1()
                 .child(div().text_color(rgb(INK)).child(time_label(r.time, true)));
             let v = if ui.process_mode {
-                r.processes
-                    .iter()
-                    .find(|p| {
-                        ui.process
-                            .as_ref()
-                            .is_some_and(|(id, _)| p.identity() == *id)
+                let observed = ui.process.as_ref().map(|(id, _)| *id);
+                let observed_metric = ui.process_kind.process_metric();
+                let mem_candidate = h::process_record(&self.history_store.records, r.time);
+                let disk_valid = observed.is_some()
+                    && ui.disk_result_key.as_ref().is_some_and(|res| {
+                        res.observed_process == observed && res.observed_metric == observed_metric
+                    });
+                let disk_candidate = disk_valid
+                    .then(|| nearest_time_entry(&ui.disk_process_series, r.time, 90 * h::SECOND))
+                    .flatten();
+                if prefer_memory_candidate(
+                    r.time,
+                    mem_candidate.map(|pr| pr.time),
+                    disk_candidate.map(|(t, _)| *t),
+                ) {
+                    mem_candidate.and_then(|pr| {
+                        pr.processes
+                            .iter()
+                            .find(|p| Some(p.identity()) == observed)
+                            .and_then(|p| ui.process_kind.value(p))
                     })
-                    .and_then(|p| ui.process_kind.value(p))
+                } else {
+                    disk_candidate.and_then(|(_, val)| *val)
+                }
             } else {
                 r.value(&track.main)
             };
@@ -762,33 +900,69 @@ impl Monitor {
                 );
             }
             let gpu = track.main.group == Group::Gpu;
-            let mut top: Vec<_> = r
-                .processes
-                .iter()
-                .filter(|p| {
-                    if gpu {
-                        p.gpu.is_some()
-                    } else {
-                        p.cpu.is_some()
-                    }
-                })
-                .collect();
-            top.sort_by(|a, b| {
-                (if gpu { b.gpu } else { b.cpu })
-                    .unwrap_or_default()
-                    .total_cmp(&(if gpu { a.gpu } else { a.cpu }).unwrap_or_default())
-            });
             if !ui.process_mode {
-                for p in top.into_iter().take(3) {
-                    tip = tip.child(div().text_color(rgb(MUTED)).child(format!(
-                        "{}  {}",
-                        p.name,
-                        if gpu {
-                            Column::Gpu.format(p.gpu)
-                        } else {
-                            Column::Cpu.format(p.cpu)
+                let mem_candidate = h::process_record(&self.history_store.records, r.time);
+                let disk_valid = ui.disk_result_key.as_ref().is_some_and(|res| {
+                    if gpu {
+                        res.need_top_gpu
+                    } else {
+                        res.need_top_cpu
+                    }
+                });
+                let disk_top = if gpu {
+                    &ui.disk_top_gpu_by_time
+                } else {
+                    &ui.disk_top_cpu_by_time
+                };
+                let disk_candidate = disk_valid
+                    .then(|| nearest_time_entry(disk_top, r.time, 90 * h::SECOND))
+                    .flatten();
+                if prefer_memory_candidate(
+                    r.time,
+                    mem_candidate.map(|pr| pr.time),
+                    disk_candidate.map(|(t, _)| *t),
+                ) {
+                    if let Some(pr) = mem_candidate {
+                        let mut top: Vec<_> = pr
+                            .processes
+                            .iter()
+                            .filter(|p| {
+                                if gpu {
+                                    p.gpu.is_some()
+                                } else {
+                                    p.cpu.is_some()
+                                }
+                            })
+                            .collect();
+                        top.sort_by(|a, b| {
+                            (if gpu { b.gpu } else { b.cpu })
+                                .unwrap_or_default()
+                                .total_cmp(&(if gpu { a.gpu } else { a.cpu }).unwrap_or_default())
+                        });
+                        for p in top.into_iter().take(3) {
+                            tip = tip.child(div().text_color(rgb(MUTED)).child(format!(
+                                "{}  {}",
+                                p.name,
+                                if gpu {
+                                    Column::Gpu.format(p.gpu.map(f64::from))
+                                } else {
+                                    Column::Cpu.format(p.cpu.map(f64::from))
+                                }
+                            )));
                         }
-                    )));
+                    }
+                } else if let Some((_, top)) = disk_candidate {
+                    for (name, val) in top {
+                        tip = tip.child(div().text_color(rgb(MUTED)).child(format!(
+                            "{}  {}",
+                            name,
+                            if gpu {
+                                Column::Gpu.format(Some(*val))
+                            } else {
+                                Column::Cpu.format(Some(*val))
+                            }
+                        )));
+                    }
                 }
             }
             tip = tip.child(
@@ -1121,55 +1295,232 @@ impl Monitor {
             )
     }
 
-    fn update_history_processes(&mut self, start: u64, end: u64) {
-        let ui = &mut self.history_ui;
-        let instant = ui.pin.unwrap_or(end);
-        let key = if ui.range {
-            (start, end, true)
+    fn update_history_processes(&mut self, start: u64, end: u64, cx: &mut Context<Self>) {
+        let instant = self.history_ui.pin.unwrap_or(end);
+        let need_trends = self.history_ui.columns.contains(&Column::Trend);
+        let gpu_trend = self
+            .history_ui
+            .tracks
+            .first()
+            .is_some_and(|t| t.main.group == Group::Gpu);
+        let observed_process = if self.history_ui.process_mode {
+            self.history_ui.process.as_ref().map(|(id, _)| *id)
         } else {
-            (instant, instant, false)
+            None
         };
-        if ui.cache_key != Some(key) {
-            ui.cached = if ui.range {
-                h::process_average(&self.history_store.records, start, end)
-            } else {
-                h::process_record(&self.history_store.records, instant)
-                    .map_or_else(Vec::new, |r| r.processes.clone())
-            };
-            ui.cache_key = Some(key);
-        }
-        let gpu_trend = ui.tracks[0].main.group == Group::Gpu;
-        let trend_key = Some((start, end, gpu_trend));
-        if ui.columns.contains(&Column::Trend) && ui.trend_key != trend_key {
-            ui.trends.clear();
-            let records: Vec<_> = self
-                .history_store
-                .records
+        let observed_metric = self.history_ui.process_kind.process_metric();
+        let need_top_cpu = !self.history_ui.process_mode
+            && self
+                .history_ui
+                .tracks
                 .iter()
-                .filter(|r| r.time >= start && r.time <= end && !r.processes.is_empty())
-                .collect();
-            let n = records.len().min(60);
-            for i in 0..n {
-                let r = records[i * records.len() / n];
-                for p in &r.processes {
-                    let values = ui
-                        .trends
-                        .entry(p.identity())
-                        .or_insert_with(|| vec![None; n]);
-                    values[i] = if gpu_trend { p.gpu } else { p.cpu };
+                .any(|t| t.main.group != Group::Gpu);
+        let need_top_gpu = !self.history_ui.process_mode
+            && self
+                .history_ui
+                .tracks
+                .iter()
+                .any(|t| t.main.group == Group::Gpu);
+        let cutoff = self.history_store.in_memory_process_cutoff();
+        let oldest = self.history_store.records.front().map(|r| r.time);
+        let has_older_records = oldest.is_some_and(|t| cutoff.is_none_or(|c| t < c));
+        let need_disk = self.history_store.dir().is_some()
+            && has_older_records
+            && cutoff.is_none_or(|c| start < c || (!self.history_ui.range && instant < c));
+
+        if !need_disk {
+            let ui = &mut self.history_ui;
+            if !ui.disk_process_series.is_empty() {
+                ui.disk_process_series = Vec::new();
+            }
+            if !ui.disk_top_cpu_by_time.is_empty() {
+                ui.disk_top_cpu_by_time = Vec::new();
+            }
+            if !ui.disk_top_gpu_by_time.is_empty() {
+                ui.disk_top_gpu_by_time = Vec::new();
+            }
+            ui.disk_result_key = None;
+            if ui.disk_query_key.is_some() || ui.disk_in_flight {
+                ui.disk_query_key = None;
+                ui.disk_in_flight = false;
+                ui.disk_query_seq = ui.disk_query_seq.wrapping_add(1);
+            }
+            let key = if ui.range {
+                (start, end, true)
+            } else {
+                (instant, instant, false)
+            };
+            let trend_key = Some((start, end, gpu_trend));
+            let need_cache = ui.cache_key != Some(key);
+            let need_trend_update = need_trends && ui.trend_key != trend_key;
+            if need_cache || need_trend_update {
+                let in_mem_query = h::ProcessQuery {
+                    start,
+                    end,
+                    instant,
+                    range: ui.range,
+                    need_trends,
+                    gpu_trend,
+                    observed_process: None,
+                    observed_metric,
+                    need_top_cpu: false,
+                    need_top_gpu: false,
+                };
+                let res = self.history_store.query_processes_in_memory(&in_mem_query);
+                let ui = &mut self.history_ui;
+                if need_cache {
+                    ui.cached = res.processes;
+                    ui.cache_key = Some(key);
+                }
+                if need_trend_update {
+                    ui.trends = res.trends;
+                    ui.trend_key = trend_key;
                 }
             }
-            ui.trend_key = trend_key;
+            return;
         }
+
+        let query = h::ProcessQuery {
+            start,
+            end,
+            instant,
+            range: self.history_ui.range,
+            need_trends,
+            gpu_trend,
+            observed_process,
+            observed_metric,
+            need_top_cpu,
+            need_top_gpu,
+        };
+
+        // Keep live instant process rows responsive from memory while disk trends refresh asynchronously.
+        if !self.history_ui.range && cutoff.is_some_and(|c| instant >= c) {
+            let cache_key = (instant, instant, false);
+            if self.history_ui.cache_key != Some(cache_key) {
+                self.history_ui.cached = h::process_record(&self.history_store.records, instant)
+                    .map_or_else(Vec::new, |r| r.processes.clone());
+                self.history_ui.cache_key = Some(cache_key);
+            }
+        }
+
+        let key = DiskQueryKey {
+            start,
+            end,
+            instant,
+            range: query.range,
+            need_trends: query.need_trends,
+            gpu_trend: query.gpu_trend,
+            observed_process: query.observed_process,
+            observed_metric: query.observed_metric,
+            need_top_cpu: query.need_top_cpu,
+            need_top_gpu: query.need_top_gpu,
+        };
+        if self.history_ui.disk_query_key.as_ref() == Some(&key) {
+            return;
+        }
+        let same_params = self.history_ui.disk_query_key.as_ref().is_some_and(|prev| {
+            prev.range == key.range
+                && prev.need_trends == key.need_trends
+                && prev.gpu_trend == key.gpu_trend
+                && prev.observed_process == key.observed_process
+                && prev.observed_metric == key.observed_metric
+                && prev.need_top_cpu == key.need_top_cpu
+                && prev.need_top_gpu == key.need_top_gpu
+        });
+        let span = end.saturating_sub(start);
+        let drift_threshold = if span <= 15 * 60 * h::SECOND {
+            h::PROCESS_PERIOD
+        } else if span <= 3600 * h::SECOND {
+            15 * h::SECOND
+        } else if key.range || self.history_ui.process_mode {
+            15 * h::SECOND
+        } else {
+            30 * h::SECOND
+        };
+        let live_drift_only = self.history_ui.end.is_none()
+            && same_params
+            && self.history_ui.disk_query_key.as_ref().is_some_and(|prev| {
+                (self.history_ui.pin.is_none() || prev.instant == key.instant)
+                    && key.end >= prev.end
+                    && key.end - prev.end < drift_threshold
+                    && key.start >= prev.start
+                    && key.start - prev.start < drift_threshold
+            });
+        if live_drift_only || (self.history_ui.disk_in_flight && same_params) {
+            return;
+        }
+
+        if self.history_ui.disk_result_key.as_ref().is_some_and(|res| {
+            !self.history_ui.process_mode
+                || res.observed_process != key.observed_process
+                || res.observed_metric != key.observed_metric
+        }) {
+            self.history_ui.disk_process_series.clear();
+        }
+        if !key.need_top_cpu {
+            self.history_ui.disk_top_cpu_by_time.clear();
+        }
+        if !key.need_top_gpu {
+            self.history_ui.disk_top_gpu_by_time.clear();
+        }
+
+        self.history_ui.disk_query_seq = self.history_ui.disk_query_seq.wrapping_add(1);
+        let seq = self.history_ui.disk_query_seq;
+        self.history_ui.disk_query_key = Some(key.clone());
+        self.history_ui.disk_in_flight = true;
+
+        let dir: Option<PathBuf> = self.history_store.dir().map(Path::to_path_buf);
+        let scan_start = start.min(instant.saturating_sub(90 * h::SECOND));
+        let scan_end = end.max(instant.saturating_add(90 * h::SECOND));
+        let in_mem: Vec<h::Record> = self
+            .history_store
+            .records
+            .iter()
+            .filter(|r| !r.processes.is_empty() && r.time >= scan_start && r.time <= scan_end)
+            .cloned()
+            .collect();
+
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { h::query_processes_with_disk(dir.as_deref(), &in_mem, &query) })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                if this.page != Page::History || this.history_ui.disk_query_seq != seq {
+                    return;
+                }
+                let latest = this
+                    .history_store
+                    .records
+                    .back()
+                    .map_or_else(h::now, |r| r.time);
+                let (_, live_end) = this.history_ui.window(latest);
+                let cur_instant = this.history_ui.pin.unwrap_or(live_end);
+                let cutoff = this.history_store.in_memory_process_cutoff();
+                let keep_live_cached =
+                    !this.history_ui.range && cutoff.is_some_and(|c| cur_instant >= c);
+                if !keep_live_cached {
+                    this.history_ui.cached = result.processes;
+                    this.history_ui.cache_key = Some(if this.history_ui.range {
+                        (start, end, true)
+                    } else {
+                        (instant, instant, false)
+                    });
+                }
+                this.history_ui.trends = result.trends;
+                this.history_ui.disk_process_series = result.process_series;
+                this.history_ui.disk_top_cpu_by_time = result.top_cpu_by_time;
+                this.history_ui.disk_top_gpu_by_time = result.top_gpu_by_time;
+                this.history_ui.trend_key = Some((start, end, gpu_trend));
+                this.history_ui.disk_result_key = Some(key);
+                this.history_ui.disk_in_flight = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn history_process_table(
-        &mut self,
-        start: u64,
-        end: u64,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        self.update_history_processes(start, end);
+    fn history_process_table(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let ui = &self.history_ui;
         let mut header = horizontal()
             .h(px(34.))
@@ -1365,7 +1716,7 @@ impl Monitor {
                     row.on_mouse_down(MouseButton::Left, move |e: &gpui::MouseDownEvent, _, cx| {
                         let double = e.click_count >= 2;
                         let _ = v.update(cx, |this, cx| {
-                            this.history_ui.process = Some((id, name.clone()));
+                            this.history_ui.process = Some((id, name.to_string()));
                             this.history_ui.process_search = false;
                             if double {
                                 this.history_ui.process_mode = true;
@@ -1375,7 +1726,7 @@ impl Monitor {
                     })
                     .on_click(move |_, _, cx| {
                         let _ = v2.update(cx, |this, cx| {
-                            this.history_ui.process = Some((id, name2.clone()));
+                            this.history_ui.process = Some((id, name2.to_string()));
                             cx.notify();
                         });
                     })
@@ -1628,7 +1979,7 @@ impl Monitor {
                         .flex_1()
                         .overflow_y_scroll()
                         .gap_1();
-                    let mut prev_device: Option<(Group, String)> = None;
+                    let mut prev_device: Option<(Group, Arc<str>)> = None;
                     for (i, metric) in catalog
                         .into_iter()
                         .filter(|m| ui.group.is_none_or(|g| m.group == g))
@@ -1641,7 +1992,7 @@ impl Monitor {
                                     .px_2()
                                     .pt_1()
                                     .text_color(rgb(MUTED))
-                                    .child(metric.device.clone()),
+                                    .child(metric.device.to_string()),
                             );
                         }
                         prev_device = Some(device);
@@ -1714,6 +2065,7 @@ impl Monitor {
             .back()
             .map_or_else(h::now, |r| r.time);
         let (start, end) = self.history_ui.window(latest);
+        self.update_history_processes(start, end, cx);
         let mut tracks = column()
             .id("history-tracks")
             .overflow_y_scroll()
@@ -1782,7 +2134,7 @@ impl Monitor {
             .child(tracks)
             .child(splitter)
             .child(
-                self.history_process_table(start, end, cx)
+                self.history_process_table(cx)
                     .flex_grow(1. - self.history_ui.split_share),
             );
         let mut page = column()
@@ -1897,5 +2249,124 @@ mod tests {
         ui.select_group(Group::Gpu, &catalog);
         assert_eq!(ui.tracks[0].main, gpu_dev);
         assert_eq!(ui.tracks[0].right, None);
+    }
+
+    #[test]
+    fn disk_result_key_guards_stale_series_and_bounds() {
+        let key = DiskQueryKey {
+            start: 100 * h::SECOND,
+            end: 200 * h::SECOND,
+            instant: 200 * h::SECOND,
+            range: true,
+            need_trends: false,
+            gpu_trend: false,
+            observed_process: Some((42, 7)),
+            observed_metric: h::ProcessMetric::Cpu,
+            need_top_cpu: false,
+            need_top_gpu: false,
+        };
+        let series = vec![
+            (100 * h::SECOND, Some(10.0)),
+            (150 * h::SECOND, Some(20.0)),
+            (200 * h::SECOND, Some(30.0)),
+        ];
+
+        // Mismatched metric or process must be rejected even if series is non-empty.
+        assert_eq!(
+            matching_disk_process_series(
+                Some(&key),
+                &series,
+                Some((42, 7)),
+                h::ProcessMetric::Memory,
+                100 * h::SECOND,
+                200 * h::SECOND,
+            ),
+            None
+        );
+        assert_eq!(
+            matching_disk_process_series(
+                Some(&key),
+                &series,
+                Some((99, 7)),
+                h::ProcessMetric::Cpu,
+                100 * h::SECOND,
+                200 * h::SECOND,
+            ),
+            None
+        );
+        assert_eq!(
+            matching_disk_process_series(
+                None,
+                &series,
+                Some((42, 7)),
+                h::ProcessMetric::Cpu,
+                100 * h::SECOND,
+                200 * h::SECOND,
+            ),
+            None
+        );
+
+        // Non-overlapping window must be rejected.
+        assert_eq!(
+            matching_disk_process_series(
+                Some(&key),
+                &series,
+                Some((42, 7)),
+                h::ProcessMetric::Cpu,
+                201 * h::SECOND,
+                300 * h::SECOND,
+            ),
+            None
+        );
+
+        // Live-drifted overlapping window filters out points outside [start, end].
+        assert_eq!(
+            matching_disk_process_series(
+                Some(&key),
+                &series,
+                Some((42, 7)),
+                h::ProcessMetric::Cpu,
+                105 * h::SECOND,
+                205 * h::SECOND,
+            ),
+            Some(vec![
+                (150 * h::SECOND, Some(20.0)),
+                (200 * h::SECOND, Some(30.0)),
+            ])
+        );
+    }
+
+    #[test]
+    fn prefer_memory_candidate_picks_closer_timestamp_and_prefers_memory_on_tie() {
+        // Disk has exact match while memory is 5s away -> pick disk.
+        assert!(!prefer_memory_candidate(
+            95 * h::SECOND,
+            Some(100 * h::SECOND),
+            Some(95 * h::SECOND)
+        ));
+        // Memory is closer -> pick memory.
+        assert!(prefer_memory_candidate(
+            90 * h::SECOND,
+            Some(100 * h::SECOND),
+            Some(60 * h::SECOND)
+        ));
+        // Tie -> prefer memory.
+        assert!(prefer_memory_candidate(
+            80 * h::SECOND,
+            Some(100 * h::SECOND),
+            Some(60 * h::SECOND)
+        ));
+        // Missing disk or missing memory.
+        assert!(prefer_memory_candidate(
+            80 * h::SECOND,
+            Some(100 * h::SECOND),
+            None
+        ));
+        assert!(!prefer_memory_candidate(
+            80 * h::SECOND,
+            None,
+            Some(60 * h::SECOND)
+        ));
+        assert!(!prefer_memory_candidate(80 * h::SECOND, None, None));
     }
 }

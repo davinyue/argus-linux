@@ -25,6 +25,8 @@ mod memory;
 #[cfg(target_os = "linux")]
 mod memory_setup;
 #[cfg(target_os = "linux")]
+mod memory_tuning;
+#[cfg(target_os = "linux")]
 mod network;
 #[cfg(target_os = "linux")]
 mod process_view;
@@ -49,6 +51,7 @@ mod tray;
 
 #[cfg(target_os = "linux")]
 fn main() {
+    memory_tuning::init_allocator();
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(memory_setup::INSTALL)) {
         if let Err(error) = memory_setup::install() {
             eprintln!("Memory setup failed: {error}");

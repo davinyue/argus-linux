@@ -3846,6 +3846,7 @@ impl Render for Taskbar {
 pub(in crate::desktop) struct TaskbarPopup {
     settings: TaskbarSettings,
     card: HoverCard,
+    icon_cache: Entity<crate::desktop::icon_cache::LruIconCache>,
     detected_dark: Option<bool>,
     bounds: Bounds<Pixels>,
     hovered: bool,
@@ -3924,6 +3925,7 @@ impl Render for TaskbarPopup {
                     .child(render_hover_card(
                         &self.card,
                         dark,
+                        &self.icon_cache,
                         move |_, cx| {
                             if let Some(m) = perf_monitor.upgrade() {
                                 let target = perf_target.clone();
@@ -4713,6 +4715,7 @@ impl Monitor {
             options.kind = WindowKind::PopUp;
         }
         let monitor = cx.weak_entity();
+        let icon_cache = self.icon_cache.clone();
         let opened_target = target;
         let opening = cx.open_window(options, move |window, cx| {
             let win_scale = window.scale_factor();
@@ -4729,6 +4732,7 @@ impl Monitor {
             cx.new(|_: &mut Context<TaskbarPopup>| TaskbarPopup {
                 settings,
                 card,
+                icon_cache,
                 detected_dark,
                 bounds: pbounds,
                 hovered: false,

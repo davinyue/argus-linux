@@ -85,6 +85,7 @@ struct Monitor {
     input_layout: std::rc::Rc<std::cell::RefCell<text_input::InputLayout>>,
     scroll: UniformListScrollHandle,
     icons: Arc<icons::Icons>,
+    icon_cache: Entity<icon_cache::LruIconCache>,
     empty: String,
     sample: Arc<Sample>,
     history: Vec<[Option<f64>; 6]>,
@@ -303,105 +304,109 @@ impl Monitor {
         })
         .detach();
         cx.spawn(async move |view, cx| {
+            let mut last_process_sample: Option<u64> = None;
             loop {
                 let old = previous.clone();
+                let now = crate::history::now();
+                let include_processes = last_process_sample
+                    .is_none_or(|t| now < t || now - t >= crate::history::PROCESS_PERIOD);
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        Sample::read(&old).map(|sample| {
-                            let record =
-                                crate::history::Record::from_sample(&sample, crate::history::now());
+                        let out = Sample::read(&old).map(|sample| {
+                            let record = crate::history::Record::from_sample(
+                                &sample,
+                                now,
+                                include_processes,
+                            );
                             (sample, record)
-                        })
+                        });
+                        crate::memory_tuning::trim_throttled(Duration::from_secs(300));
+                        out
                     })
                     .await;
                 if let Ok((current, record)) = result {
                     previous = Arc::new(current);
-                    if view
-                        .update(cx, |this, cx| {
-                            if !this.paused {
-                                this.sample = previous.clone();
-                                this.history_store.record(record);
-                                let s = this.sample.clone();
-                                let mem_pct = (s.capacity > 0)
-                                    .then(|| s.memory_kib as f64 * 100. / s.capacity as f64);
-                                this.tray.update_tooltip(s.cpu, mem_pct);
-                                this.record_components();
-                                let sum = |i: usize| Some(s.rates[i]? + s.rates[i + 1]?);
-                                this.cpu_ui.record(&s.hw);
-                                if matches!(
-                                    this.rapl_setup,
-                                    crate::rapl::Setup::Offer | crate::rapl::Setup::Failed
-                                ) && s.hw.telemetry.power[0].is_some()
-                                {
-                                    this.rapl_setup = crate::rapl::Setup::Hidden;
-                                }
-                                this.history.push([
-                                    s.cpu,
-                                    mem_pct,
-                                    sum(0),
-                                    sum(2),
-                                    s.hw.busy,
-                                    s.kernel,
-                                ]);
-                                this.disks.retain(|id, _| s.hw.disks.contains_key(id));
-                                for (key, disk) in &s.hw.disks {
-                                    let (seq, v) = this.disks.entry(key.clone()).or_default();
-                                    if *seq != disk.sequence {
-                                        v.clear();
-                                        seq.clone_from(&disk.sequence);
-                                    }
-                                    v.push(disk.point);
-                                    if v.len() > 60 {
-                                        v.remove(0);
-                                    }
-                                }
-                                this.nics
-                                    .retain(|name, _| s.hw.nics.iter().any(|n| n.name == *name));
-                                for nic in &s.hw.nics {
-                                    let (ifindex, v) =
-                                        this.nics.entry(nic.name.clone()).or_default();
-                                    if *ifindex != nic.ifindex {
-                                        v.clear();
-                                        *ifindex = nic.ifindex;
-                                    }
-                                    v.push(nic.point);
-                                    if v.len() > 60 {
-                                        v.remove(0);
-                                    }
-                                }
-                                this.gpus
-                                    .retain(|id, _| s.hw.gpus.iter().any(|g| g.id == *id));
-                                for gpu in &s.hw.gpus {
-                                    let v = this.gpus.entry(gpu.id.clone()).or_default();
-                                    v.push(gpu.point.clone());
-                                    if v.len() > 60 {
-                                        v.remove(0);
-                                    }
-                                }
-                                if this.history.len() > 60 {
-                                    this.history.remove(0);
-                                }
-                                this.update_overlay(cx);
-                                this.update_taskbar(cx);
-                                let current = s
-                                    .rows
-                                    .iter()
-                                    .find(|r| Some((r.pid, r.start)) == this.selected);
-                                if let Some(r) = current {
-                                    this.trace.push([r.cpu, r.rss_kib.map(|v| v as f64)]);
-                                    if this.trace.len() > 60 {
-                                        this.trace.remove(0);
-                                    }
-                                }
-                                if this.window_open {
-                                    cx.notify();
-                                }
+                    let Ok(recorded) = view.update(cx, |this, cx| {
+                        if this.paused {
+                            return false;
+                        }
+                        this.sample = previous.clone();
+                        this.history_store.record(record);
+                        let s = this.sample.clone();
+                        let mem_pct = (s.capacity > 0)
+                            .then(|| s.memory_kib as f64 * 100. / s.capacity as f64);
+                        this.tray.update_tooltip(s.cpu, mem_pct);
+                        this.record_components();
+                        let sum = |i: usize| Some(s.rates[i]? + s.rates[i + 1]?);
+                        this.cpu_ui.record(&s.hw);
+                        if matches!(
+                            this.rapl_setup,
+                            crate::rapl::Setup::Offer | crate::rapl::Setup::Failed
+                        ) && s.hw.telemetry.power[0].is_some()
+                        {
+                            this.rapl_setup = crate::rapl::Setup::Hidden;
+                        }
+                        this.history
+                            .push([s.cpu, mem_pct, sum(0), sum(2), s.hw.busy, s.kernel]);
+                        this.disks.retain(|id, _| s.hw.disks.contains_key(id));
+                        for (key, disk) in &s.hw.disks {
+                            let (seq, v) = this.disks.entry(key.clone()).or_default();
+                            if *seq != disk.sequence {
+                                v.clear();
+                                seq.clone_from(&disk.sequence);
                             }
-                        })
-                        .is_err()
-                    {
+                            v.push(disk.point);
+                            if v.len() > 60 {
+                                v.remove(0);
+                            }
+                        }
+                        this.nics
+                            .retain(|name, _| s.hw.nics.iter().any(|n| n.name == *name));
+                        for nic in &s.hw.nics {
+                            let (ifindex, v) = this.nics.entry(nic.name.clone()).or_default();
+                            if *ifindex != nic.ifindex {
+                                v.clear();
+                                *ifindex = nic.ifindex;
+                            }
+                            v.push(nic.point);
+                            if v.len() > 60 {
+                                v.remove(0);
+                            }
+                        }
+                        this.gpus
+                            .retain(|id, _| s.hw.gpus.iter().any(|g| g.id == *id));
+                        for gpu in &s.hw.gpus {
+                            let v = this.gpus.entry(gpu.id.clone()).or_default();
+                            v.push(gpu.point.clone());
+                            if v.len() > 60 {
+                                v.remove(0);
+                            }
+                        }
+                        if this.history.len() > 60 {
+                            this.history.remove(0);
+                        }
+                        this.update_overlay(cx);
+                        this.update_taskbar(cx);
+                        let current = s
+                            .rows
+                            .iter()
+                            .find(|r| Some((r.pid, r.start)) == this.selected);
+                        if let Some(r) = current {
+                            this.trace.push([r.cpu, r.rss_kib.map(|v| v as f64)]);
+                            if this.trace.len() > 60 {
+                                this.trace.remove(0);
+                            }
+                        }
+                        if this.window_open {
+                            cx.notify();
+                        }
+                        true
+                    }) else {
                         break;
+                    };
+                    if recorded && include_processes {
+                        last_process_sample = Some(now);
                     }
                 } else {
                     eprintln!("Failed to sample procfs");
@@ -629,6 +634,7 @@ impl Monitor {
         .detach();
         let connections_ui = connections_page::ConnectionsUi::new();
         let app_settings = crate::settings::AppSettings::load();
+        let icon_cache = icon_cache::LruIconCache::new(cx);
         Self {
             memory_setup: crate::memory_setup::detect(),
             rapl_setup: crate::rapl::detect(),
@@ -656,6 +662,7 @@ impl Monitor {
             input_layout: Default::default(),
             scroll: UniformListScrollHandle::new(),
             icons: Arc::default(),
+            icon_cache,
             empty,
             sample,
             page: Page::from(app_settings.default_page),
@@ -794,7 +801,7 @@ impl Monitor {
         self.held || self.scrollbar_held.get()
     }
 
-    fn on_window_hidden(&mut self) {
+    fn on_window_hidden(&mut self, cx: &mut Context<Self>) {
         self.window_open = false;
         self.blur_search();
         self.held = false;
@@ -807,6 +814,15 @@ impl Monitor {
         self.connections_ui.clear_transient();
         self.components_ui.clear_transient();
         self.settings_ui.clear_transient();
+        self.history_ui.release_caches();
+        let keep = if self.component_settings.taskbar.enabled {
+            16
+        } else {
+            0
+        };
+        self.icon_cache
+            .update(cx, |cache, cx| cache.trim_to(keep, cx));
+        crate::memory_tuning::trim_now();
     }
 
     pub(super) fn remember_window_size(&mut self, window: &Window) {
@@ -830,6 +846,7 @@ mod disk_health;
 mod disk_page;
 mod gpu_page;
 mod history_page;
+mod icon_cache;
 mod memory_page;
 mod network_page;
 mod performance;
@@ -1070,6 +1087,7 @@ impl Monitor {
         let tree = (self.view.tree || apps) && self.view.query.trim().is_empty();
         let collapsed = self.view.collapsed.clone();
         let icons = self.icons.clone();
+        let icon_cache = self.icon_cache.clone();
         let logo = self.logo.clone();
         let list = uniform_list("processes", indices.len(), move |range, _, _| {
             range
@@ -1082,7 +1100,7 @@ impl Monitor {
                     } else {
                         icons
                             .get(&r.name.to_lowercase())
-                            .map(|path| img(path.clone()))
+                            .map(|path| img(path.clone()).image_cache(&icon_cache))
                     };
                     let branch = entry.branch;
                     let name = r.name.clone();
@@ -1291,6 +1309,18 @@ impl Monitor {
     }
 
     fn switch_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page == Page::History && page != Page::History {
+            self.history_ui.release_caches();
+            crate::memory_tuning::trim_throttled(Duration::from_secs(5));
+        }
+        if matches!(
+            self.page,
+            Page::Processes | Page::Connections | Page::Startup
+        ) && page != self.page
+        {
+            self.icon_cache
+                .update(cx, |cache, cx| cache.trim_to(32, cx));
+        }
         self.page = page;
         self.components_ui.clear_transient();
         self.settings_ui.clear_transient();
@@ -2963,7 +2993,7 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
                         st.quitting = true;
                     }
                     drop(st);
-                    monitor_closed.update(cx, |m, _| m.on_window_hidden());
+                    monitor_closed.update(cx, |m, cx| m.on_window_hidden(cx));
                     if should_quit {
                         tray_closed.shutdown();
                         cx.quit();

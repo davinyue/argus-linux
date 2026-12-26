@@ -642,6 +642,7 @@ pub(super) fn clicked_column_copy_item(
 
 fn resolve_connection_icon(
     icons: &crate::icons::Icons,
+    icon_cache: &gpui::Entity<super::icon_cache::LruIconCache>,
     pid: Option<u32>,
     icon_keys: &[String],
     logo: &Arc<gpui::Image>,
@@ -649,9 +650,11 @@ fn resolve_connection_icon(
     if pid == Some(std::process::id()) {
         return Some(img(logo.clone()));
     }
-    icon_keys
-        .iter()
-        .find_map(|key| icons.get(key).map(|p| img(p.clone())))
+    icon_keys.iter().find_map(|key| {
+        icons
+            .get(key)
+            .map(|p| img(p.clone()).image_cache(icon_cache))
+    })
 }
 
 fn state_dot_color(state: Option<TcpState>) -> u32 {
@@ -1173,6 +1176,7 @@ impl Monitor {
             let total_visible = visible.rows.len();
             let selected = self.connections_ui.selected.clone();
             let icons = self.icons.clone();
+            let icon_cache = self.icon_cache.clone();
             let logo = self.logo.clone();
             let common = self.common.clone();
             let l10n = Arc::clone(&self.connections_l10n);
@@ -1203,7 +1207,13 @@ impl Monitor {
                                 has_pinned,
                             } => {
                                 let is_selected = selected.as_deref() == Some(key.as_str());
-                                let icon = resolve_connection_icon(&icons, *pid, icon_keys, &logo);
+                                let icon = resolve_connection_icon(
+                                    &icons,
+                                    &icon_cache,
+                                    *pid,
+                                    icon_keys,
+                                    &logo,
+                                );
                                 let missing_icon = icon.is_none();
                                 let fallback_color =
                                     if *pid == Some(0) { UNOWNED_INK } else { MUTED };
@@ -1428,8 +1438,13 @@ impl Monitor {
                                 let pid = item.pid;
 
                                 let icon_keys = item.icon_lookup_keys();
-                                let icon =
-                                    resolve_connection_icon(&icons, Some(pid), &icon_keys, &logo);
+                                let icon = resolve_connection_icon(
+                                    &icons,
+                                    &icon_cache,
+                                    Some(pid),
+                                    &icon_keys,
+                                    &logo,
+                                );
                                 let missing_icon = icon.is_none();
                                 let is_dimmed_name = pid == 0 || item.process_name.is_empty();
                                 let fallback_color = if pid == 0 { UNOWNED_INK } else { MUTED };

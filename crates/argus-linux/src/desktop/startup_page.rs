@@ -339,15 +339,19 @@ fn close_copy_hover(
     })
 }
 
-fn resolve_item_icon(icons: &crate::icons::Icons, icon_key: Option<&str>) -> Option<gpui::Img> {
+fn resolve_item_icon(
+    icons: &crate::icons::Icons,
+    icon_cache: &gpui::Entity<super::icon_cache::LruIconCache>,
+    icon_key: Option<&str>,
+) -> Option<gpui::Img> {
     let key = icon_key?;
     if key.starts_with('/') {
-        return Some(img(PathBuf::from(key)));
+        return Some(img(PathBuf::from(key)).image_cache(icon_cache));
     }
     icons
         .get(key)
         .or_else(|| icons.get(&key.to_lowercase()))
-        .map(|p| img(p.clone()))
+        .map(|p| img(p.clone()).image_cache(icon_cache))
 }
 
 impl Monitor {
@@ -630,6 +634,7 @@ impl Monitor {
             let total_visible = visible.rows.len();
             let selected = self.startup_ui.selected.clone();
             let icons = self.icons.clone();
+            let icon_cache = self.icon_cache.clone();
             let common = self.common.clone();
             let l10n = Arc::clone(&self.startup_l10n);
             let busy = self.startup_ui.busy;
@@ -658,7 +663,7 @@ impl Monitor {
                         let show_pin_sep = visible.last_pinned_index == Some(row_idx)
                             && row_idx + 1 < total_visible;
 
-                        let icon = resolve_item_icon(&icons, item.icon_key.as_deref());
+                        let icon = resolve_item_icon(&icons, &icon_cache, item.icon_key.as_deref());
                         let missing_icon = icon.is_none();
                         let name_tip = if item.entry != item.name {
                             format!("{}\n{}", item.name, item.entry)

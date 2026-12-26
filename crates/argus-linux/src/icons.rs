@@ -82,23 +82,34 @@ fn scan_applications_dir(dir: &Path, icons: &mut Icons) {
     }
 }
 
+const SYSTEM_ICON_DIRS: &[&str] = &[
+    "/usr/share/icons/hicolor/32x32/apps",
+    "/usr/share/icons/hicolor/48x48/apps",
+    "/usr/share/icons/breeze/apps/32",
+    "/usr/share/icons/breeze/apps/48",
+    "/usr/share/icons/breeze/preferences/32",
+    "/usr/share/icons/hicolor/64x64/apps",
+    "/usr/share/icons/hicolor/128x128/apps",
+    "/usr/share/icons/hicolor/scalable/apps",
+    "/usr/share/pixmaps",
+    "/usr/share/icons/hicolor/256x256/apps",
+    "/usr/share/icons/hicolor/256x256@2/apps",
+    "/usr/share/icons/breeze/status/22",
+];
+
+const HICOLOR_SIZES: &[&str] = &["32x32", "48x48", "64x64", "128x128", "scalable", "256x256"];
+
+fn scan_hicolor_root(root: &Path, icons: &mut Icons) {
+    for size in HICOLOR_SIZES {
+        let dir = root.join("icons/hicolor").join(size).join("apps");
+        scan_icon_dir(&dir, icons);
+    }
+}
+
 // Only resolve installed icons. Never treat a process name as a filesystem path.
 pub fn installed() -> Icons {
     let mut icons = Icons::new();
-    for dir in [
-        "/usr/share/icons/hicolor/48x48/apps",
-        "/usr/share/icons/hicolor/64x64/apps",
-        "/usr/share/icons/hicolor/128x128/apps",
-        "/usr/share/icons/hicolor/scalable/apps",
-        "/usr/share/icons/breeze/apps/48",
-        "/usr/share/pixmaps",
-        "/usr/share/icons/hicolor/256x256/apps",
-        "/usr/share/icons/hicolor/256x256@2/apps",
-        "/usr/share/icons/hicolor/32x32/apps",
-        "/usr/share/icons/breeze/apps/32",
-        "/usr/share/icons/breeze/preferences/32",
-        "/usr/share/icons/breeze/status/22",
-    ] {
+    for dir in SYSTEM_ICON_DIRS {
         scan_icon_dir(Path::new(dir), &mut icons);
     }
 
@@ -108,33 +119,17 @@ pub fn installed() -> Icons {
 
     let data_home = xdg_data_home();
     if let Some(data_dir) = data_home.as_ref() {
-        for size in ["48x48", "64x64", "128x128", "256x256", "scalable"] {
-            let dir = data_dir.join("icons/hicolor").join(size).join("apps");
-            scan_icon_dir(&dir, &mut icons);
-        }
+        scan_hicolor_root(data_dir, &mut icons);
     }
 
     let flatpak_system_share = Path::new("/var/lib/flatpak/exports/share");
-    for size in ["48x48", "64x64", "128x128", "256x256", "scalable"] {
-        scan_icon_dir(
-            &flatpak_system_share
-                .join("icons/hicolor")
-                .join(size)
-                .join("apps"),
-            &mut icons,
-        );
-    }
+    scan_hicolor_root(flatpak_system_share, &mut icons);
 
     let flatpak_user_share = home_dir
         .as_ref()
         .map(|h| h.join(".local/share/flatpak/exports/share"));
     if let Some(fp_share) = flatpak_user_share.as_ref() {
-        for size in ["48x48", "64x64", "128x128", "256x256", "scalable"] {
-            scan_icon_dir(
-                &fp_share.join("icons/hicolor").join(size).join("apps"),
-                &mut icons,
-            );
-        }
+        scan_hicolor_root(fp_share, &mut icons);
     }
 
     scan_applications_dir(Path::new("/usr/share/applications"), &mut icons);
@@ -147,4 +142,92 @@ pub fn installed() -> Icons {
     }
 
     icons
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = env::temp_dir().join(format!(
+                "argus-icons-test-{prefix}-{}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_icon(root: &Path, size: &str, file: &str) -> PathBuf {
+        let dir = root.join("icons/hicolor").join(size).join("apps");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(file);
+        fs::write(&path, b"icon").unwrap();
+        path
+    }
+
+    #[test]
+    fn scan_hicolor_root_prefers_compact_sizes_before_large_and_scalable() {
+        let tmp = TempDirGuard::new("compact-first");
+        let p32 = write_icon(&tmp.0, "32x32", "demo.png");
+        let _p48 = write_icon(&tmp.0, "48x48", "demo.png");
+        let _p256 = write_icon(&tmp.0, "256x256", "demo.png");
+        let _psvg = write_icon(&tmp.0, "scalable", "demo.svg");
+
+        let p48_only = write_icon(&tmp.0, "48x48", "medium.png");
+        let _p256_only = write_icon(&tmp.0, "256x256", "medium.png");
+
+        let p256_fallback = write_icon(&tmp.0, "256x256", "huge.png");
+
+        let mut icons = Icons::new();
+        scan_hicolor_root(&tmp.0, &mut icons);
+
+        assert_eq!(icons.get("demo"), Some(&p32));
+        assert_eq!(icons.get("medium"), Some(&p48_only));
+        assert_eq!(icons.get("huge"), Some(&p256_fallback));
+    }
+
+    #[test]
+    fn system_icon_dirs_prefer_compact_apps_and_place_breeze_status_last() {
+        let pos = |needle: &str| {
+            SYSTEM_ICON_DIRS
+                .iter()
+                .position(|dir| *dir == needle)
+                .unwrap_or_else(|| panic!("missing {needle} in SYSTEM_ICON_DIRS"))
+        };
+
+        let i32 = pos("/usr/share/icons/hicolor/32x32/apps");
+        let i48 = pos("/usr/share/icons/hicolor/48x48/apps");
+        let i128 = pos("/usr/share/icons/hicolor/128x128/apps");
+        let i256 = pos("/usr/share/icons/hicolor/256x256/apps");
+        let i256_2x = pos("/usr/share/icons/hicolor/256x256@2/apps");
+        let breeze_status = pos("/usr/share/icons/breeze/status/22");
+
+        assert!(i32 < i128);
+        assert!(i32 < i256);
+        assert!(i48 < i128);
+        assert!(i48 < i256);
+        assert!(i256 < i256_2x);
+        assert_eq!(breeze_status, SYSTEM_ICON_DIRS.len() - 1);
+        for (idx, dir) in SYSTEM_ICON_DIRS.iter().enumerate() {
+            if dir.contains("/apps") || *dir == "/usr/share/pixmaps" {
+                assert!(
+                    idx < breeze_status,
+                    "{dir} must come before breeze/status/22"
+                );
+            }
+        }
+    }
 }
