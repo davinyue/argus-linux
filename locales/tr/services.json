@@ -1,0 +1,70 @@
+{
+  "state": {
+    "running": "Çalışıyor",
+    "stopped": "Durduruldu",
+    "startPending": "Başlatılıyor",
+    "stopPending": "Durduruluyor",
+    "failed": "Başarısız"
+  },
+  "startType": {
+    "auto": "Otomatik",
+    "manual": "Elle",
+    "disabled": "Devre dışı",
+    "static": "Statik"
+  },
+  "filter": {
+    "all": "Tümü",
+    "running": "Çalışıyor",
+    "stopped": "Durduruldu"
+  },
+  "search": "Hizmet adı, açıklama veya PID ara",
+  "control": {
+    "start": "Hizmeti başlat",
+    "stop": "Hizmeti durdur",
+    "restart": "Hizmeti yeniden başlat"
+  },
+  "menu": {
+    "startType": "Başlangıç türü: {type}"
+  },
+  "delete": {
+    "title": "{name} hizmeti silinsin mi?",
+    "userTitle": "{name} kullanıcı hizmeti silinsin mi?",
+    "body": "{service} hizmeti ve yapılandırması silinecek; bu işlem geri alınamaz. Hizmetin program dosyaları korunacaktır.",
+    "runningHint": "Bu hizmet şu anda çalışıyor; silinmeden önce durdurulacak ve devre dışı bırakılacaktır.",
+    "systemHint": "Bu hizmetin birim dosyası sistem dizininde bulunuyor. Silinmesi sistem işlevlerinin bozulmasına ve hatta sistemin düzgün başlatılamamasına yol açabilir.",
+    "done": "{name} hizmeti silindi.",
+    "error": {
+      "accessDenied": "{name} hizmetini silme yetkisi yok. Lütfen sistem yetkilendirmesini onaylayın veya Argus'u yönetici olarak çalıştırın.",
+      "notFound": "{name} hizmeti bulunamadı.",
+      "generic": "{name} hizmeti silinemedi: {error}"
+    }
+  },
+  "scope": {
+    "user": "Kullanıcı",
+    "userLine": "Kapsam: Kullanıcı",
+    "unitWithUser": "{unit} (kullanıcı)"
+  },
+  "manageHint": "Çoğu hizmeti yönetmek için yönetici yetkisi gerekir.",
+  "actionError": {
+    "notFound": "İlgili hizmet veya birim dosyası bulunamadı",
+    "invalidUnit": "Geçersiz hizmet birim adı"
+  },
+  "copied": {
+    "name": "Hizmet adı"
+  },
+  "column": {
+    "display": "Hizmet",
+    "startType": "Başlangıç türü",
+    "description": "Açıklama"
+  },
+  "loading": "Hizmetler okunuyor…",
+  "noMatch": "Eşleşen hizmet yok",
+  "clearFilter": "Filtreyi temizle",
+  "summary": "{running} çalışıyor / toplam {total} hizmet",
+  "failed": {
+    "start": "{name} hizmeti başlatılamadı: {error}",
+    "stop": "{name} hizmeti durdurulamadı: {error}",
+    "restart": "{name} hizmeti yeniden başlatılamadı: {error}",
+    "startType": "{name} hizmetinin başlangıç türü değiştirilemedi: {error}"
+  }
+}

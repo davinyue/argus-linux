@@ -1,0 +1,63 @@
+{
+  "delete": {
+    "title": "Excluir item de inicialização {name}?",
+    "done": "Item de inicialização {name} excluído.",
+    "disableOnly": "Apenas desabilitar",
+    "systemTimerHint": "Esta unidade de timer está em um diretório do sistema. Excluí-la pode fazer com que tarefas agendadas relacionadas deixem de ser executadas; confirme antes de continuar.",
+    "bodyUserAutostart": "\"{entry}\" será excluído da pasta de inicialização automática (usuário atual). Esta ação não pode ser desfeita; o programa em si será mantido.",
+    "bodyUserScriptSymlink": "O link simbólico \"{entry}\" será excluído dos scripts de inicialização (usuário atual). Esta ação não pode ser desfeita; o arquivo de script original será mantido.",
+    "bodyUserScript": "O script \"{entry}\" será excluído dos scripts de inicialização (usuário atual). Esta ação não pode ser desfeita.",
+    "bodyTimer": "A unidade de timer \"{unit}\" será parada e excluída. Esta ação não pode ser desfeita; o programa em si será mantido.",
+    "bodyCron": "Esta entrada de inicialização @reboot será removida do crontab do usuário atual. Esta ação não pode ser desfeita; o programa em si será mantido.",
+    "bodyGeneric": "O item de inicialização \"{name}\" será excluído. Esta ação não pode ser desfeita; o programa em si será mantido."
+  },
+  "copied": {
+    "command": "Comando"
+  },
+  "search": "Pesquisar nome, fornecedor ou comando",
+  "column": {
+    "publisher": "Fornecedor",
+    "location": "Local"
+  },
+  "missing": {
+    "label": "Arquivo não encontrado",
+    "title": "O programa apontado pelo comando não existe mais; você pode desabilitar este item"
+  },
+  "blocked": {
+    "unavailable": "Não foi possível ler o status deste item de inicialização no momento; nenhuma alteração foi feita."
+  },
+  "stateUnavailable": "Indisponível",
+  "loading": "Lendo itens de inicialização…",
+  "noMatch": "Nenhum item de inicialização correspondente",
+  "summary": "Habilitados: {enabled} de {total}",
+  "note": "Itens desabilitados podem ser reativados. Alterar itens de \"Todos os usuários\" requer privilégios de administrador.",
+  "clearFilter": "Limpar filtro",
+  "location": {
+    "userAutostart": "Pasta de inicialização (usuário atual)",
+    "systemAutostart": "Pasta de inicialização (todos os usuários)",
+    "flatpakAutostart": "Pacote de aplicativo (usuário atual)",
+    "userScript": "Script de inicialização (usuário atual)",
+    "userTask": "Tarefa agendada (usuário atual)",
+    "systemTask": "Tarefa agendada (todos os usuários)"
+  },
+  "locationFilter": {
+    "all": "Todos",
+    "autostart": "Pasta de inicialização",
+    "package": "Pacote de aplicativo",
+    "script": "Script de inicialização",
+    "task": "Tarefa agendada"
+  },
+  "error": {
+    "toggleAccessDenied": "Sem permissão para alterar o item de inicialização {name}. Modificar tarefas agendadas ou configurações do sistema requer autorização do sistema ou executar o Argus como administrador.",
+    "toggleAuthCancelled": "A autorização para o item de inicialização {name} foi cancelada.",
+    "toggleNotFound": "Item de inicialização {name} não encontrado.",
+    "toggleInvalid": "O caminho de destino ou nome da unidade do item de inicialização {name} é inválido; alteração recusada.",
+    "toggleFailed": "Não foi possível alterar o item de inicialização {name}: {reason}",
+    "deleteDisableOnly": "Não é possível excluir o item de inicialização {name}; este item só pode ser desabilitado.",
+    "deleteAccessDenied": "Sem permissão para excluir o item de inicialização {name}. Autorize pelo sistema ou execute o Argus como administrador.",
+    "deleteAuthCancelled": "A autorização para excluir o item de inicialização {name} foi cancelada.",
+    "deleteNotFound": "Item de inicialização {name} não encontrado.",
+    "deleteInvalid": "O item de inicialização {name} não está em um diretório seguro permitido ou possui um nome de unidade inválido; exclusão recusada.",
+    "deleteFailed": "Não foi possível excluir o item de inicialização {name}: {reason}"
+  }
+}

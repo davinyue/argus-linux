@@ -1,0 +1,52 @@
+{
+  "cancel": "Cancelar",
+  "retry": "Reintentar",
+  "clearFilter": "Limpiar filtro",
+  "enable": "Habilitar",
+  "disable": "Deshabilitar",
+  "delete": "Eliminar",
+  "enabled": "Habilitado",
+  "disabled": "Deshabilitado",
+  "start": "Iniciar",
+  "stop": "Detener",
+  "restart": "Reiniciar",
+  "expand": "Expandir",
+  "collapse": "Contraer",
+  "name": "Nombre",
+  "status": "Estado",
+  "filterColumn": "Filtrar por «{column}»",
+  "command": "Comando",
+  "openFileLocation": "Abrir ubicación del archivo",
+  "openFileLocationFailed": "No se pudo abrir la ubicación del archivo: {error}",
+  "goToProcess": "Ir al proceso",
+  "endProcess": "Finalizar proceso",
+  "listSeparator": ", ",
+  "resource": {
+    "cpu": "CPU",
+    "memory": "Memoria",
+    "disk": "Disco",
+    "network": "Red",
+    "gpu": "GPU",
+    "temperature": "Temperatura"
+  },
+  "edit": {
+    "copy": "Copiar"
+  },
+  "marks": {
+    "pin": "Fijar",
+    "unpin": "Desfijar",
+    "pinned": "Fijado",
+    "addNote": "Añadir nota",
+    "editNote": "Editar nota",
+    "deleteNote": "Eliminar nota",
+    "note": "Nota",
+    "placeholder": "Describe brevemente el propósito de este elemento",
+    "save": "Guardar"
+  },
+  "errors": {
+    "actionFailed": "Error en la operación",
+    "permissionDenied": "Permisos insuficientes",
+    "permissionDeniedDetail": "Permisos insuficientes: {detail}",
+    "authCancelled": "Autorización cancelada"
+  }
+}

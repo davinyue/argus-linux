@@ -3,17 +3,22 @@ use crate::{
     chart::chart_filled,
     gpu::{Gpu, Policy, UtilSource, clock_mhz, gigabytes, pcie_link_text, power_ceiling, watts},
 };
-use gpui::{Bounds, FontWeight, MouseButton, Pixels, relative, rgba};
+use gpui::{Bounds, FontWeight, MouseButton, Pixels, relative};
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
-const PINK: u32 = COLORS[4];
-const OUTLINE: u32 = 0xe8a4be;
-const PLOT_BG: u32 = 0xfcfafb;
 const BUSY_PERCENT: f64 = 1.0;
 const SHARE_DEFAULT: f32 = 0.58;
 const SHARE_MIN: f32 = 0.30;
 const SHARE_MAX: f32 = 0.85;
 const SPLITTER_HEIGHT: f32 = 18.0;
+
+fn gpu_plot_outline() -> u32 {
+    if super::theme::is_dark() {
+        0x693449
+    } else {
+        0xe8a4be
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) enum EngineLayout {
@@ -124,16 +129,18 @@ struct HintTip(String);
 
 impl gpui::Render for HintTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = super::theme::palette();
         div()
-            .max_w(px(320.))
-            .px(px(10.))
-            .py(px(6.))
+            .max_w(super::theme::spx(320.))
+            .px(super::theme::spx(10.))
+            .py(super::theme::spx(6.))
             .rounded_md()
             .border_1()
-            .border_color(rgb(EDGE))
-            .bg(rgb(0xfafafd))
-            .text_size(px(11.))
-            .text_color(rgb(INK))
+            .border_color(rgb(p.edge))
+            .bg(rgb(p.menu_bg))
+            .when_some(super::theme::ui_font(), |d, f| d.font_family(f))
+            .text_size(super::theme::fpx(11.))
+            .text_color(rgb(p.ink))
             .child(self.0.clone())
     }
 }
@@ -353,14 +360,15 @@ fn policy_text(policy: &Policy, perf: &serde_json::Value, common: &serde_json::V
 }
 
 fn kpi(title: String, value: String, unit: &str, sub: Option<String>) -> gpui::Div {
+    let p = super::theme::palette();
     column()
         .flex_1()
         .min_w_0()
-        .gap(px(2.))
+        .gap(super::theme::spx(2.))
         .child(
             div()
-                .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_size(super::theme::fpx(12.))
+                .text_color(rgb(p.muted))
                 .truncate()
                 .child(title),
         )
@@ -371,16 +379,16 @@ fn kpi(title: String, value: String, unit: &str, sub: Option<String>) -> gpui::D
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(18.))
-                        .line_height(px(23.))
-                        .text_color(rgb(INK))
+                        .text_size(super::theme::fpx(18.))
+                        .line_height(super::theme::fpx(23.))
+                        .text_color(rgb(p.ink))
                         .child(value),
                 )
                 .when(!unit.is_empty(), |d| {
                     d.child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_size(super::theme::fpx(12.))
+                            .text_color(rgb(p.muted))
                             .child(unit.to_owned()),
                     )
                 }),
@@ -388,8 +396,8 @@ fn kpi(title: String, value: String, unit: &str, sub: Option<String>) -> gpui::D
         .when_some(sub, |d, note| {
             d.child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(rgb(0x7c8296))
+                    .text_size(super::theme::fpx(11.))
+                    .text_color(rgb(p.subtle))
                     .truncate()
                     .child(note),
             )
@@ -397,44 +405,48 @@ fn kpi(title: String, value: String, unit: &str, sub: Option<String>) -> gpui::D
 }
 
 fn spec_pair(title: String, value: gpui::AnyElement) -> gpui::Div {
+    let p = super::theme::palette();
     horizontal()
-        .min_h(px(24.))
-        .text_size(px(12.))
+        .min_h(super::theme::spx(24.))
+        .text_size(super::theme::fpx(12.))
+        .text_color(rgb(p.ink))
         .gap_2()
         .child(
             div()
-                .w(px(108.))
+                .w(super::theme::spx(108.))
                 .flex_shrink_0()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(p.muted))
                 .child(title),
         )
         .child(div().min_w_0().flex_1().child(value))
 }
 
 fn detail_card(title: String, right_summary: Option<String>) -> gpui::Div {
+    let p = super::theme::palette();
     column()
         .flex_shrink_0()
-        .bg(rgba(0xffffff88))
+        .bg(gpui::rgba(p.card_subtle_rgba))
         .border_1()
-        .border_color(rgb(EDGE))
+        .border_color(rgb(p.edge))
         .rounded_lg()
-        .p_4()
+        .p(super::theme::spx(16.))
         .gap_3()
+        .text_color(rgb(p.ink))
         .child(
             horizontal()
                 .justify_between()
                 .gap_2()
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(super::theme::fpx(14.))
                         .font_weight(FontWeight::MEDIUM)
                         .child(title),
                 )
                 .when_some(right_summary, |d, summary| {
                     d.child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_size(super::theme::fpx(12.))
+                            .text_color(rgb(p.muted))
                             .child(summary),
                     )
                 }),
@@ -442,14 +454,15 @@ fn detail_card(title: String, right_summary: Option<String>) -> gpui::Div {
 }
 
 fn sensor_reading(title: String, value: String, unit: &str) -> gpui::AnyElement {
+    let p = super::theme::palette();
     column()
         .flex_1()
         .min_w_0()
         .gap_1()
         .child(
             div()
-                .text_size(px(11.))
-                .text_color(rgb(MUTED))
+                .text_size(super::theme::fpx(11.))
+                .text_color(rgb(p.muted))
                 .truncate()
                 .child(title),
         )
@@ -458,12 +471,17 @@ fn sensor_reading(title: String, value: String, unit: &str) -> gpui::AnyElement 
                 .flex()
                 .items_baseline()
                 .gap_1()
-                .child(div().text_size(px(15.)).text_color(rgb(INK)).child(value))
+                .child(
+                    div()
+                        .text_size(super::theme::fpx(15.))
+                        .text_color(rgb(p.ink))
+                        .child(value),
+                )
                 .when(!unit.is_empty(), |d| {
                     d.child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_size(super::theme::fpx(11.))
+                            .text_color(rgb(p.muted))
                             .child(unit.to_owned()),
                     )
                 }),
@@ -473,10 +491,10 @@ fn sensor_reading(title: String, value: String, unit: &str) -> gpui::AnyElement 
 
 fn detail_grid(items: Vec<gpui::AnyElement>, width: f32) -> gpui::AnyElement {
     let cols = detail_columns(items.len(), width);
-    let mut rows = column().gap(px(12.));
+    let mut rows = column().gap(super::theme::spx(12.));
     let mut iter = items.into_iter().peekable();
     while iter.peek().is_some() {
-        let mut row = div().flex().gap(px(18.));
+        let mut row = div().flex().gap(super::theme::spx(18.));
         let mut count = 0;
         for _ in 0..cols {
             if let Some(item) = iter.next() {
@@ -492,17 +510,33 @@ fn detail_grid(items: Vec<gpui::AnyElement>, width: f32) -> gpui::AnyElement {
     rows.into_any_element()
 }
 
-fn swatch(dashed: bool) -> gpui::Div {
+fn swatch(dashed: bool, color: u32) -> gpui::Div {
     if dashed {
         horizontal()
-            .w(px(12.))
-            .gap(px(2.))
-            .child(div().w(px(5.)).h(px(2.)).rounded_full().bg(rgb(PINK)))
-            .child(div().w(px(5.)).h(px(2.)).rounded_full().bg(rgb(PINK)))
+            .w(super::theme::spx(12.))
+            .gap(super::theme::spx(2.))
+            .child(
+                div()
+                    .w(super::theme::spx(5.))
+                    .h(super::theme::spx(2.))
+                    .rounded_full()
+                    .bg(rgb(color)),
+            )
+            .child(
+                div()
+                    .w(super::theme::spx(5.))
+                    .h(super::theme::spx(2.))
+                    .rounded_full()
+                    .bg(rgb(color)),
+            )
     } else {
-        horizontal()
-            .w(px(12.))
-            .child(div().w(px(12.)).h(px(2.)).rounded_full().bg(rgb(PINK)))
+        horizontal().w(super::theme::spx(12.)).child(
+            div()
+                .w(super::theme::spx(12.))
+                .h(super::theme::spx(2.))
+                .rounded_full()
+                .bg(rgb(color)),
+        )
     }
 }
 
@@ -579,6 +613,9 @@ impl Monitor {
         engine_name: &str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let p = super::theme::palette();
+        let pink = p.colors[4];
+        let outline = gpu_plot_outline();
         let values = engine_history_values(self.gpus.get(&gpu.id).map(Vec::as_slice), engine_name);
         let current_text = gpu
             .point
@@ -593,15 +630,15 @@ impl Monitor {
 
         let selector = horizontal()
             .id(("gpu-engine-select", slot))
-            .px(px(4.))
-            .py(px(1.))
+            .px(super::theme::spx(4.))
+            .py(super::theme::spx(1.))
             .rounded_sm()
-            .text_size(px(12.))
-            .text_color(rgb(INK))
-            .gap(px(4.))
+            .text_size(super::theme::fpx(12.))
+            .text_color(rgb(p.ink))
+            .gap(super::theme::spx(4.))
             .when(multi_engine, |d| {
                 d.cursor_pointer()
-                    .hover(|d| d.bg(rgb(0xeef1f6)))
+                    .hover(move |d| d.bg(rgb(p.surface_hover)))
                     .child(
                         gpui::canvas(move |b, _, _| trigger_capture.set(b), |_, _, _, _| {})
                             .absolute()
@@ -630,20 +667,20 @@ impl Monitor {
             .relative()
             .child(engine_name.to_owned())
             .when(multi_engine, |d| {
-                d.child(div().text_color(rgb(MUTED)).child("⌄"))
+                d.child(div().text_color(rgb(p.muted)).child("⌄"))
             });
 
         let head = horizontal()
-            .h(px(22.))
+            .min_h(super::theme::spx(22.))
             .flex_shrink_0()
             .justify_between()
-            .px(px(1.))
+            .px(super::theme::spx(1.))
             .child(selector)
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(super::theme::fpx(12.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(INK))
+                    .text_color(rgb(p.ink))
                     .child(current_text),
             );
 
@@ -656,8 +693,8 @@ impl Monitor {
             .min_h_0()
             .rounded_sm()
             .border_1()
-            .border_color(rgb(OUTLINE))
-            .bg(rgb(PLOT_BG))
+            .border_color(rgb(outline))
+            .bg(rgb(p.panel))
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                     if this.gpu_ui.menu.is_some() || this.gpu_ui.dragging.is_some() {
@@ -698,7 +735,14 @@ impl Monitor {
                     .absolute()
                     .inset_0(),
             )
-            .child(chart_filled(values.clone(), PINK, 100., true, false, 0x0e));
+            .child(chart_filled(
+                values.clone(),
+                pink,
+                100.,
+                true,
+                false,
+                if super::theme::is_dark() { 0x1a } else { 0x0e },
+            ));
 
         if let Some(GpuHover::Engine {
             slot: s,
@@ -711,7 +755,7 @@ impl Monitor {
         {
             let x = point as f32 / 59.;
             let y = 1. - (value / 100.).clamp(0., 1.) as f32;
-            let tip_w = 118.;
+            let tip_w = 118. * super::theme::ui_scale();
             let tip_left = clamped_tip_left(x, plot_w, tip_w);
             plot = plot
                 .child(
@@ -721,43 +765,43 @@ impl Monitor {
                         .bottom_0()
                         .left(relative(x))
                         .w(px(1.))
-                        .bg(rgb(0xd4b6c3)),
+                        .bg(rgb(p.edge_strong)),
                 )
                 .child(
                     div()
                         .absolute()
                         .left(relative(x))
                         .top(relative(y))
-                        .ml(px(-3.5))
-                        .mt(px(-3.5))
-                        .size(px(7.))
+                        .ml(super::theme::spx(-3.5))
+                        .mt(super::theme::spx(-3.5))
+                        .size(super::theme::spx(7.))
                         .rounded_full()
-                        .bg(rgb(PINK))
+                        .bg(rgb(pink))
                         .border_1()
-                        .border_color(rgb(0xffffff)),
+                        .border_color(rgb(p.card)),
                 )
                 .child(
                     column()
                         .absolute()
-                        .top(px(6.))
+                        .top(super::theme::spx(6.))
                         .left(px(tip_left))
                         .w(px(tip_w))
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(0xd7d9e0))
-                        .bg(rgba(0xfffffffa))
-                        .px(px(8.))
-                        .py(px(5.))
-                        .gap(px(2.))
-                        .text_size(px(11.))
-                        .text_color(rgb(MUTED))
+                        .border_color(rgb(p.edge))
+                        .bg(rgb(p.menu_bg))
+                        .px(super::theme::spx(8.))
+                        .py(super::theme::spx(5.))
+                        .gap(super::theme::spx(2.))
+                        .text_size(super::theme::fpx(11.))
+                        .text_color(rgb(p.muted))
                         .child(self.ago_label(point))
                         .child(
                             horizontal()
                                 .justify_between()
                                 .gap_1()
                                 .child(div().truncate().child(engine_name.to_owned()))
-                                .child(div().text_color(rgb(INK)).child(format!("{value:.0}%"))),
+                                .child(div().text_color(rgb(p.ink)).child(format!("{value:.0}%"))),
                         ),
                 );
         }
@@ -780,6 +824,9 @@ impl Monitor {
         dedicated: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let p = super::theme::palette();
+        let pink = p.colors[4];
+        let outline = gpu_plot_outline();
         let cap_text = if total > 0 {
             format!("{} GB", gigabytes(total))
         } else {
@@ -795,8 +842,8 @@ impl Monitor {
             .min_h_0()
             .rounded_sm()
             .border_1()
-            .border_color(rgb(OUTLINE))
-            .bg(rgb(PLOT_BG))
+            .border_color(rgb(outline))
+            .bg(rgb(p.panel))
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                     if this.gpu_ui.menu.is_some() || this.gpu_ui.dragging.is_some() {
@@ -837,7 +884,7 @@ impl Monitor {
                     .absolute()
                     .inset_0(),
             )
-            .child(chart_filled(values.clone(), PINK, limit, true, false, 0x22));
+            .child(chart_filled(values.clone(), pink, limit, true, false, 0x22));
 
         let hovered_slot = match self.gpu_ui.hover {
             Some(GpuHover::Dedicated { slot, plot_w }) if dedicated => Some((slot, plot_w)),
@@ -850,7 +897,7 @@ impl Monitor {
         {
             let x = slot as f32 / 59.;
             let y = 1. - (used / limit).clamp(0., 1.) as f32;
-            let tip_w = 138.;
+            let tip_w = 138. * super::theme::ui_scale();
             let tip_left = clamped_tip_left(x, plot_w, tip_w);
             let text = if total > 0 {
                 format!(
@@ -869,38 +916,38 @@ impl Monitor {
                         .bottom_0()
                         .left(relative(x))
                         .w(px(1.))
-                        .bg(rgb(0xd4b6c3)),
+                        .bg(rgb(p.edge_strong)),
                 )
                 .child(
                     div()
                         .absolute()
                         .left(relative(x))
                         .top(relative(y))
-                        .ml(px(-3.5))
-                        .mt(px(-3.5))
-                        .size(px(7.))
+                        .ml(super::theme::spx(-3.5))
+                        .mt(super::theme::spx(-3.5))
+                        .size(super::theme::spx(7.))
                         .rounded_full()
-                        .bg(rgb(PINK))
+                        .bg(rgb(pink))
                         .border_1()
-                        .border_color(rgb(0xffffff)),
+                        .border_color(rgb(p.card)),
                 )
                 .child(
                     column()
                         .absolute()
-                        .top(px(6.))
+                        .top(super::theme::spx(6.))
                         .left(px(tip_left))
                         .w(px(tip_w))
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(0xd7d9e0))
-                        .bg(rgba(0xfffffffa))
-                        .px(px(8.))
-                        .py(px(5.))
-                        .gap(px(2.))
-                        .text_size(px(11.))
-                        .text_color(rgb(MUTED))
+                        .border_color(rgb(p.edge))
+                        .bg(rgb(p.menu_bg))
+                        .px(super::theme::spx(8.))
+                        .py(super::theme::spx(5.))
+                        .gap(super::theme::spx(2.))
+                        .text_size(super::theme::fpx(11.))
+                        .text_color(rgb(p.muted))
                         .child(self.ago_label(slot))
-                        .child(div().text_color(rgb(INK)).whitespace_nowrap().child(text)),
+                        .child(div().text_color(rgb(p.ink)).whitespace_nowrap().child(text)),
                 );
         }
 
@@ -909,8 +956,8 @@ impl Monitor {
             .min_w_0()
             .h_full()
             .gap_1()
-            .text_size(px(11.))
-            .text_color(rgb(MUTED))
+            .text_size(super::theme::fpx(11.))
+            .text_color(rgb(p.muted))
             .child(horizontal().justify_between().child(title).child(cap_text))
             .child(plot)
             .child(horizontal().justify_between().child(self.span()).child("0"))
@@ -922,6 +969,7 @@ impl Monitor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let p = super::theme::palette();
         let viewport = window.viewport_size();
         let g = &self.perf["gpu"];
         match menu {
@@ -972,11 +1020,11 @@ impl Monitor {
                     .w(menu_w)
                     .max_h(px(280.))
                     .overflow_y_scroll()
-                    .p_1()
+                    .p(super::theme::spx(4.))
                     .occlude()
-                    .bg(rgb(0xfafafc))
+                    .bg(rgb(p.menu_bg))
                     .border_1()
-                    .border_color(rgb(0xd4d6dd))
+                    .border_color(rgb(p.edge_strong))
                     .rounded_lg()
                     .shadow_md()
                     .on_mouse_down_out(cx.listener(
@@ -995,14 +1043,21 @@ impl Monitor {
                                 let id_gpu = gpu.id.clone();
                                 horizontal()
                                     .id(("gpu-count-opt", i))
-                                    .when(i == 1, |d| d.border_t_1().border_color(rgb(EDGE)).mt_1())
-                                    .px_2()
-                                    .h(px(30.))
+                                    .when(i == 1, |d| {
+                                        d.border_t_1().border_color(rgb(p.edge)).mt_1()
+                                    })
+                                    .px(super::theme::spx(8.))
+                                    .min_h(super::theme::row_height(30.))
                                     .rounded_md()
                                     .cursor_pointer()
-                                    .hover(|d| d.bg(rgb(0xe8edf3)))
-                                    .text_size(px(12.))
-                                    .child(div().w(px(22.)).child(if checked { "✓" } else { "" }))
+                                    .hover(move |d| d.bg(rgb(p.menu_hover)))
+                                    .text_size(super::theme::fpx(12.))
+                                    .text_color(rgb(p.ink))
+                                    .child(div().w(super::theme::spx(22.)).child(if checked {
+                                        "✓"
+                                    } else {
+                                        ""
+                                    }))
                                     .child(div().truncate().child(title))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.gpu_ui.choices.insert(id_gpu.clone(), next.clone());
@@ -1046,11 +1101,11 @@ impl Monitor {
                     .w(menu_w)
                     .max_h(px(280.))
                     .overflow_y_scroll()
-                    .p_1()
+                    .p(super::theme::spx(4.))
                     .occlude()
-                    .bg(rgb(0xfafafc))
+                    .bg(rgb(p.menu_bg))
                     .border_1()
-                    .border_color(rgb(0xd4d6dd))
+                    .border_color(rgb(p.edge_strong))
                     .rounded_lg()
                     .shadow_md()
                     .on_mouse_down_out(cx.listener(
@@ -1068,13 +1123,18 @@ impl Monitor {
                         let id_gpu = gpu.id.clone();
                         horizontal()
                             .id(("gpu-engine-opt", i))
-                            .px_2()
-                            .h(px(30.))
+                            .px(super::theme::spx(8.))
+                            .min_h(super::theme::row_height(30.))
                             .rounded_md()
                             .cursor_pointer()
-                            .hover(|d| d.bg(rgb(0xe8edf3)))
-                            .text_size(px(12.))
-                            .child(div().w(px(22.)).child(if checked { "✓" } else { "" }))
+                            .hover(move |d| d.bg(rgb(p.menu_hover)))
+                            .text_size(super::theme::fpx(12.))
+                            .text_color(rgb(p.ink))
+                            .child(div().w(super::theme::spx(22.)).child(if checked {
+                                "✓"
+                            } else {
+                                ""
+                            }))
                             .child(div().truncate().child(engine.clone()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.gpu_ui.choices.insert(id_gpu.clone(), next.clone());
@@ -1097,6 +1157,7 @@ impl Monitor {
     }
 
     fn gpu_overview(&self, gpu: &Gpu, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let p = super::theme::palette();
         let g = &self.perf["gpu"];
         let width = f32::from(window.viewport_size().width);
         let viewport_h = f32::from(window.viewport_size().height);
@@ -1129,16 +1190,17 @@ impl Monitor {
             let count_button = horizontal()
                 .id("gpu-engine-count-btn")
                 .relative()
-                .h(px(28.))
-                .px_3()
+                .h(super::theme::spx(28.))
+                .px(super::theme::spx(12.))
                 .gap_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(EDGE))
-                .bg(rgba(0xffffffd8))
-                .hover(|d| d.bg(rgb(0xffffff)))
+                .border_color(rgb(p.edge))
+                .bg(gpui::rgba(p.button_bg_rgba))
+                .hover(move |d| d.bg(rgb(p.button_hover)))
                 .cursor_pointer()
-                .text_size(px(12.))
+                .text_size(super::theme::fpx(12.))
+                .text_color(rgb(p.ink))
                 .when(smart && self.gpu_ui.menu.is_none(), |d| {
                     d.tooltip(move |_, cx| cx.new(|_| HintTip(smart_tip.clone())).into())
                 })
@@ -1148,7 +1210,7 @@ impl Monitor {
                         .inset_0(),
                 )
                 .child(count_label)
-                .child(div().text_color(rgb(MUTED)).child("⌄"))
+                .child(div().text_color(rgb(p.muted)).child("⌄"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let b = trigger_bounds.get();
                     let same = matches!(
@@ -1169,11 +1231,11 @@ impl Monitor {
 
             let expand_choice = expand_for_layout(&gpu.engines, choice, &shown);
             let mut layouts = horizontal()
-                .p(px(2.))
+                .p(super::theme::spx(2.))
                 .border_1()
-                .border_color(rgb(EDGE))
+                .border_color(rgb(p.edge))
                 .rounded_md()
-                .bg(rgba(0xf9f9f999));
+                .bg(gpui::rgba(p.segmented_bg_rgba));
             for (idx, (layout, key)) in [
                 (EngineLayout::Grid, "grid"),
                 (EngineLayout::Focus, "focus"),
@@ -1189,16 +1251,18 @@ impl Monitor {
                     div()
                         .id(("gpu-layout", idx))
                         .cursor_pointer()
-                        .py_1()
-                        .px_2()
+                        .py(super::theme::spx(4.))
+                        .px(super::theme::spx(8.))
                         .rounded_md()
-                        .text_size(px(12.))
+                        .text_size(super::theme::fpx(12.))
                         .when(active, |d| {
-                            d.bg(rgb(0xffffff))
+                            d.bg(rgb(p.card))
                                 .shadow_sm()
                                 .border_1()
-                                .border_color(rgb(EDGE))
+                                .border_color(rgb(p.edge))
+                                .text_color(rgb(p.ink))
                         })
+                        .when(!active, |d| d.text_color(rgb(p.muted)))
                         .child(label(&g["layouts"][key]))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.gpu_ui.layout = layout;
@@ -1225,8 +1289,8 @@ impl Monitor {
         let engine_header = horizontal()
             .flex_shrink_0()
             .justify_between()
-            .text_size(px(11.))
-            .text_color(rgb(MUTED))
+            .text_size(super::theme::fpx(11.))
+            .text_color(rgb(p.muted))
             .child(label(&g["engineUtilization"]))
             .child("100%");
 
@@ -1237,12 +1301,19 @@ impl Monitor {
                 let row_min = 96.0;
                 let total_h =
                     engine_area_h.max(rows as f32 * row_min + rows.saturating_sub(1) as f32 * 8.0);
-                let mut container = column().flex_shrink_0().h(px(total_h)).gap(px(8.));
+                let mut container = column()
+                    .flex_shrink_0()
+                    .h(px(total_h))
+                    .gap(super::theme::spx(8.));
                 if shown.is_empty() {
                     container = container.child(self.engine_tile(gpu, 0, "3D", cx));
                 } else {
                     for (row_idx, group) in shown.chunks(cols).enumerate() {
-                        let mut row = div().flex().flex_1().min_h(px(row_min)).gap(px(8.));
+                        let mut row = div()
+                            .flex()
+                            .flex_1()
+                            .min_h(px(row_min))
+                            .gap(super::theme::spx(8.));
                         for (col_idx, name) in group.iter().enumerate() {
                             let slot = row_idx * cols + col_idx;
                             row = row.child(self.engine_tile(gpu, slot, name, cx));
@@ -1271,7 +1342,11 @@ impl Monitor {
                         right_rows as f32 * min_right_row
                             + right_rows.saturating_sub(1) as f32 * 8.0,
                     );
-                    let mut right_col = column().flex_1().min_w_0().h_full().gap(px(8.));
+                    let mut right_col = column()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .gap(super::theme::spx(8.));
                     if right_cols == 1 {
                         for (offset, name) in shown[1..].iter().enumerate() {
                             right_col = right_col.child(
@@ -1283,8 +1358,11 @@ impl Monitor {
                         }
                     } else {
                         for (row_idx, group) in shown[1..].chunks(2).enumerate() {
-                            let mut row =
-                                div().flex().flex_1().min_h(px(min_right_row)).gap(px(8.));
+                            let mut row = div()
+                                .flex()
+                                .flex_1()
+                                .min_h(px(min_right_row))
+                                .gap(super::theme::spx(8.));
                             for (col_idx, name) in group.iter().enumerate() {
                                 let slot = 1 + row_idx * 2 + col_idx;
                                 row = row.child(self.engine_tile(gpu, slot, name, cx));
@@ -1299,7 +1377,7 @@ impl Monitor {
                         .flex()
                         .flex_shrink_0()
                         .h(px(total_h))
-                        .gap(px(8.))
+                        .gap(super::theme::spx(8.))
                         .child(
                             div()
                                 .w(relative(0.62))
@@ -1318,11 +1396,11 @@ impl Monitor {
                         .h(px(engine_area_h))
                         .child(self.engine_tile(gpu, 0, name, cx))
                 } else {
-                    let mut list = column().flex_shrink_0().gap(px(8.));
+                    let mut list = column().flex_shrink_0().gap(super::theme::spx(8.));
                     for (slot, name) in shown.iter().enumerate() {
                         list = list.child(
                             div()
-                                .h(px(110.))
+                                .h(super::theme::spx(110.))
                                 .flex_shrink_0()
                                 .child(self.engine_tile(gpu, slot, name, cx)),
                         );
@@ -1362,11 +1440,11 @@ impl Monitor {
             }))
             .child(
                 div()
-                    .w(px(36.))
-                    .h(px(4.))
+                    .w(super::theme::spx(36.))
+                    .h(super::theme::spx(4.))
                     .rounded_full()
-                    .bg(rgb(0xd4d7e0))
-                    .group_hover("gpu-splitter", |d| d.bg(rgb(0xb4b9c8))),
+                    .bg(rgb(p.edge_strong))
+                    .group_hover("gpu-splitter", move |d| d.bg(rgb(p.edge_hover))),
             );
 
         let history = self.gpus.get(&gpu.id);
@@ -1516,7 +1594,7 @@ impl Monitor {
         } else {
             2
         };
-        let mut kpi_grid = column().gap(px(10.));
+        let mut kpi_grid = column().gap(super::theme::spx(10.));
         let mut stats_iter = stats.into_iter().peekable();
         while stats_iter.peek().is_some() {
             let mut row = div().flex().gap_4();
@@ -1546,9 +1624,14 @@ impl Monitor {
             ));
         }
         if let Some(src) = &gpu.power_source {
+            let src_label = if src == crate::gpu::NVML_BOARD_KEY {
+                label(&g["nvmlBoard"])
+            } else {
+                src.clone()
+            };
             spec = spec.child(spec_pair(
                 label(&g["powerSource"]),
-                div().child(src.clone()).into_any_element(),
+                div().child(src_label).into_any_element(),
             ));
         }
         spec = spec.child(spec_pair(
@@ -1574,8 +1657,13 @@ impl Monitor {
                 .into_any_element(),
         ));
         if let Some((api_label, api_val)) = &gpu.graphics_api {
+            let resolved_label = if api_label == crate::gpu::VULKAN_VERSION_KEY {
+                label(&g["vulkanVersion"])
+            } else {
+                api_label.clone()
+            };
             spec = spec.child(spec_pair(
-                api_label.clone(),
+                resolved_label,
                 div().child(api_val.clone()).into_any_element(),
             ));
         }
@@ -1626,6 +1714,7 @@ impl Monitor {
     }
 
     fn policy_row(&self, policy: &Policy) -> gpui::AnyElement {
+        let p = super::theme::palette();
         let g = &self.perf["gpu"];
         let title_key = if policy.last_interval {
             "lastPolicy"
@@ -1638,20 +1727,23 @@ impl Monitor {
             .id("gpu-policy-row")
             .flex_wrap()
             .gap_2()
-            .text_size(px(12.))
+            .text_size(super::theme::fpx(12.))
             .tooltip(move |_, cx| cx.new(|_| HintTip(source.clone())).into())
-            .child(div().text_color(rgb(MUTED)).child(label(&g[title_key])))
-            .child(div().min_w_0().text_color(rgb(INK)).child(text))
+            .child(div().text_color(rgb(p.muted)).child(label(&g[title_key])))
+            .child(div().min_w_0().text_color(rgb(p.ink)).child(text))
             .into_any_element()
     }
 
     fn gpu_details(&self, gpu: &Gpu, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let p = super::theme::palette();
+        let pink = p.colors[4];
+        let outline = gpu_plot_outline();
         let g = &self.perf["gpu"];
         if gpu.low_power {
             return column().flex_shrink_0().child(
                 div()
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_size(super::theme::fpx(12.))
+                    .text_color(rgb(p.muted))
                     .child(label(&g["lowPowerHint"])),
             );
         }
@@ -1687,7 +1779,7 @@ impl Monitor {
         }
         if !stats.is_empty() {
             let body = column()
-                .gap(px(12.))
+                .gap(super::theme::spx(12.))
                 .child(detail_grid(stats, width))
                 .children(policy_row.take());
             cards.push(
@@ -1737,7 +1829,7 @@ impl Monitor {
                 label(&self.common["resource"]["temperature"])
             };
             let body = column()
-                .gap(px(12.))
+                .gap(super::theme::spx(12.))
                 .child(detail_grid(thermal, width))
                 .children(policy_row.take());
             cards.push(detail_card(title, None).child(body).into_any_element());
@@ -1783,11 +1875,11 @@ impl Monitor {
             let mut plot = div()
                 .id("gpu-detail-power")
                 .relative()
-                .h(px(156.))
+                .h(super::theme::spx(156.))
                 .rounded_sm()
                 .border_1()
-                .border_color(rgb(OUTLINE))
-                .bg(rgb(PLOT_BG))
+                .border_color(rgb(outline))
+                .bg(rgb(p.panel))
                 .on_mouse_move(
                     cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                         let b = area.get();
@@ -1818,14 +1910,15 @@ impl Monitor {
                 );
 
             let mut grid_drawn = false;
+            let fill_alpha = if super::theme::is_dark() { 0x1a } else { 0x0e };
             if let Some((_, ref series, _)) = primary {
                 plot = plot.child(chart_filled(
                     series.clone(),
-                    PINK,
+                    pink,
                     ceiling,
                     !grid_drawn,
                     false,
-                    0x0e,
+                    fill_alpha,
                 ));
                 grid_drawn = true;
             }
@@ -1833,11 +1926,11 @@ impl Monitor {
                 let dashed = primary.is_some();
                 plot = plot.child(div().absolute().inset_0().child(chart_filled(
                     series.clone(),
-                    PINK,
+                    pink,
                     ceiling,
                     !grid_drawn,
                     dashed,
-                    if dashed { 0x00 } else { 0x0e },
+                    if dashed { 0x00 } else { fill_alpha },
                 )));
             }
 
@@ -1850,7 +1943,7 @@ impl Monitor {
                 let s_val = secondary.as_ref().and_then(|(_, s, _)| at_slot(s));
                 if p_val.is_some() || s_val.is_some() {
                     let x = slot as f32 / 59.;
-                    let tip_w = 174.;
+                    let tip_w = 174. * super::theme::ui_scale();
                     let tip_left = clamped_tip_left(x, plot_w, tip_w);
                     plot = plot.child(
                         div()
@@ -1859,7 +1952,7 @@ impl Monitor {
                             .bottom_0()
                             .left(relative(x))
                             .w(px(1.))
-                            .bg(rgb(0xd4b6c3)),
+                            .bg(rgb(p.edge_strong)),
                     );
                     for val in [p_val, s_val].into_iter().flatten() {
                         let y = 1. - (val / ceiling).clamp(0., 1.) as f32;
@@ -1868,39 +1961,39 @@ impl Monitor {
                                 .absolute()
                                 .left(relative(x))
                                 .top(relative(y))
-                                .ml(px(-3.5))
-                                .mt(px(-3.5))
-                                .size(px(7.))
+                                .ml(super::theme::spx(-3.5))
+                                .mt(super::theme::spx(-3.5))
+                                .size(super::theme::spx(7.))
                                 .rounded_full()
-                                .bg(rgb(PINK))
+                                .bg(rgb(pink))
                                 .border_1()
-                                .border_color(rgb(0xffffff)),
+                                .border_color(rgb(p.card)),
                         );
                     }
                     let mut tip = column()
                         .absolute()
-                        .top(px(8.))
+                        .top(super::theme::spx(8.))
                         .left(px(tip_left))
                         .w(px(tip_w))
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(0xd7d9e0))
-                        .bg(rgba(0xfffffffa))
-                        .px(px(9.))
-                        .py(px(6.))
-                        .gap(px(3.))
-                        .text_size(px(11.))
-                        .text_color(rgb(MUTED))
+                        .border_color(rgb(p.edge))
+                        .bg(rgb(p.menu_bg))
+                        .px(super::theme::spx(9.))
+                        .py(super::theme::spx(6.))
+                        .gap(super::theme::spx(3.))
+                        .text_size(super::theme::fpx(11.))
+                        .text_color(rgb(p.muted))
                         .child(self.ago_label(slot));
                     if let (Some((name, _, _)), Some(v)) = (&primary, p_val) {
                         tip = tip.child(
                             horizontal()
                                 .gap_2()
-                                .child(swatch(false))
+                                .child(swatch(false, pink))
                                 .child(div().flex_1().truncate().child(name.clone()))
                                 .child(
                                     div()
-                                        .text_color(rgb(INK))
+                                        .text_color(rgb(p.ink))
                                         .whitespace_nowrap()
                                         .child(format!("{} W", watts(v))),
                                 ),
@@ -1910,11 +2003,11 @@ impl Monitor {
                         tip = tip.child(
                             horizontal()
                                 .gap_2()
-                                .child(swatch(primary.is_some()))
+                                .child(swatch(primary.is_some(), pink))
                                 .child(div().flex_1().truncate().child(name.clone()))
                                 .child(
                                     div()
-                                        .text_color(rgb(INK))
+                                        .text_color(rgb(p.ink))
                                         .whitespace_nowrap()
                                         .child(format!("{} W", watts(v))),
                                 ),
@@ -1927,39 +2020,39 @@ impl Monitor {
             let show_legend = d.average_watts.is_some() || d.instant_watts.is_some();
             let mut legend = horizontal()
                 .gap_4()
-                .text_size(px(11.))
-                .text_color(rgb(MUTED));
+                .text_size(super::theme::fpx(11.))
+                .text_color(rgb(p.muted));
             if let Some((name, _, cur)) = &primary {
                 legend = legend.child(
                     horizontal()
-                        .gap(px(6.))
-                        .child(swatch(false))
+                        .gap(super::theme::spx(6.))
+                        .child(swatch(false, pink))
                         .child(format!("{name}  {} W", watts(*cur))),
                 );
             }
             if let Some((name, _, cur)) = &secondary {
                 legend = legend.child(
                     horizontal()
-                        .gap(px(6.))
-                        .child(swatch(primary.is_some()))
+                        .gap(super::theme::spx(6.))
+                        .child(swatch(primary.is_some(), pink))
                         .child(format!("{name}  {} W", watts(*cur))),
                 );
             }
 
             let chart_block = column()
-                .gap(px(4.))
-                .text_size(px(11.))
-                .text_color(rgb(MUTED))
+                .gap(super::theme::spx(4.))
+                .text_size(super::theme::fpx(11.))
+                .text_color(rgb(p.muted))
                 .child(horizontal().justify_end().child(format!("{ceiling:.0} W")))
                 .child(plot)
                 .child(horizontal().justify_between().child(self.span()).child("0"))
-                .when(show_legend, |c| c.child(legend.mt(px(2.))));
+                .when(show_legend, |c| c.child(legend.mt(super::theme::spx(2.))));
 
             cards.push(
                 detail_card(label(&self.perf["cpu"]["charts"]["power"]), None)
                     .child(
                         column()
-                            .gap(px(10.))
+                            .gap(super::theme::spx(10.))
                             .child(chart_block)
                             .children(policy_row.take()),
                     )
@@ -1972,11 +2065,11 @@ impl Monitor {
             cards.push(
                 column()
                     .flex_shrink_0()
-                    .bg(rgba(0xffffff88))
+                    .bg(gpui::rgba(p.card_subtle_rgba))
                     .border_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(p.edge))
                     .rounded_lg()
-                    .p_4()
+                    .p(super::theme::spx(16.))
                     .child(row)
                     .into_any_element(),
             );
@@ -2021,8 +2114,8 @@ impl Monitor {
         if cards.is_empty() {
             return column().flex_shrink_0().child(
                 div()
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_size(super::theme::fpx(12.))
+                    .text_color(rgb(p.muted))
                     .child(label(&g["noSensors"])),
             );
         }

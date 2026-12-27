@@ -21,6 +21,9 @@
     "apps": {
       "label": "按应用"
     },
+    "tree": {
+      "label": "进程树"
+    },
     "list": {
       "label": "列表"
     }

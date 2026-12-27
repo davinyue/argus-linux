@@ -62,28 +62,35 @@ mod tests {
     }
 }
 fn field(k: String, v: String) -> gpui::Div {
+    let p = super::theme::palette();
     horizontal()
-        .text_size(px(12.))
-        .h(px(24.))
-        .child(div().w(px(100.)).text_color(rgb(MUTED)).child(k))
-        .child(v)
+        .text_size(super::theme::fpx(12.))
+        .min_h(super::theme::spx(24.))
+        .child(
+            div()
+                .w(super::theme::spx(100.))
+                .text_color(rgb(p.muted))
+                .child(k),
+        )
+        .child(div().text_color(rgb(p.ink)).child(v))
 }
 impl Monitor {
     pub(super) fn span(&self) -> String {
         label(&self.perf["span"]["seconds"]).replace("{count}", &(60 * self.interval).to_string())
     }
     pub(super) fn cpu_menu(&self, pos: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = super::theme::palette();
         let c = &self.perf["cpu"];
         column()
             .absolute()
             .top(pos.y)
             .left(pos.x)
-            .w(px(220.))
-            .p_1()
+            .w(super::theme::spx(220.))
+            .p(super::theme::spx(4.))
             .occlude()
-            .bg(rgb(0xfafafc))
+            .bg(rgb(p.menu_bg))
             .border_1()
-            .border_color(rgb(0xd4d6dd))
+            .border_color(rgb(p.edge_strong))
             .rounded_lg()
             .shadow_md()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -101,11 +108,18 @@ impl Monitor {
                 .map(|(i, (title, checked))| {
                     horizontal()
                         .id(("cpu-mode", i))
-                        .when(i == 2, |d| d.border_t_1().border_color(rgb(EDGE)).mt_1())
-                        .px_3()
-                        .h(px(32.))
-                        .hover(|d| d.bg(rgb(0xe8edf3)))
-                        .child(div().w(px(24.)).child(if checked { "✓" } else { "" }))
+                        .when(i == 2, |d| d.border_t_1().border_color(rgb(p.edge)).mt_1())
+                        .px(super::theme::spx(12.))
+                        .min_h(super::theme::row_height(32.))
+                        .rounded_md()
+                        .text_size(super::theme::fpx(13.))
+                        .text_color(rgb(p.ink))
+                        .hover(move |d| d.bg(rgb(p.menu_hover)))
+                        .child(div().w(super::theme::spx(24.)).child(if checked {
+                            "✓"
+                        } else {
+                            ""
+                        }))
                         .child(label(title))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if i == 2 {
@@ -126,6 +140,16 @@ impl Monitor {
         values: Vec<[Option<f64>; 2]>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = super::theme::palette();
+        let dark = super::theme::is_dark();
+        let outline = if dark { 0x2a5475 } else { 0x86c9f1 };
+        let kernel_color = if self.cpu_ui.multi {
+            if dark { 0x5cc2f0 } else { 0x76c7ee }
+        } else if dark {
+            0x7ca6d1
+        } else {
+            0x7197c0
+        };
         let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let area = bounds.clone();
         let c = &self.perf["cpu"];
@@ -136,8 +160,8 @@ impl Monitor {
             .relative()
             .rounded_sm()
             .border_1()
-            .border_color(rgb(0x86c9f1))
-            .bg(rgb(0xf9f9fa))
+            .border_color(rgb(outline))
+            .bg(rgb(p.panel))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &gpui::MouseDownEvent, w, cx| {
@@ -177,21 +201,19 @@ impl Monitor {
                     .inset_0(),
             )
             .child(chart(
-                values.iter().map(|p| p[0]).collect(),
-                COLORS[0],
+                values.iter().map(|v| v[0]).collect(),
+                p.colors[0],
                 100.,
                 true,
             ));
         if !self.cpu_ui.hide_kernel {
-            graph = graph.child(div().absolute().inset_0().child(chart(
-                values.iter().map(|p| p[1]).collect(),
-                if self.cpu_ui.multi {
-                    0x76c7ee
-                } else {
-                    0x7197c0
-                },
+            graph = graph.child(div().absolute().inset_0().child(crate::chart::chart_line(
+                values.iter().map(|v| v[1]).collect(),
+                kernel_color,
                 100.,
                 false,
+                !self.cpu_ui.multi,
+                true,
             )));
         }
         if let Some((key, slot)) = self.cpu_ui.hover
@@ -207,24 +229,28 @@ impl Monitor {
                     .bottom_0()
                     .left(gpui::relative(x))
                     .w(px(1.))
-                    .bg(rgb(0xbfc6cb)),
+                    .bg(rgb(p.edge_strong)),
             );
             let mut tip = column()
                 .absolute()
-                .top(px(5.))
-                .when(self.cpu_ui.multi, |d| d.left(px(3.)))
+                .top(super::theme::spx(5.))
+                .when(self.cpu_ui.multi, |d| d.left(super::theme::spx(3.)))
                 .when(!self.cpu_ui.multi, |d| {
-                    d.left(gpui::relative(x))
-                        .ml(px(if x > 0.76 { -110. } else { 9. }))
+                    d.left(gpui::relative(x)).ml(super::theme::spx(if x > 0.76 {
+                        -110.
+                    } else {
+                        9.
+                    }))
                 })
-                .w(px(100.))
-                .p_1()
-                .text_size(px(11.))
-                .line_height(px(17.))
-                .bg(rgb(PANEL))
+                .w(super::theme::spx(100.))
+                .p(super::theme::spx(4.))
+                .text_size(super::theme::fpx(11.))
+                .line_height(super::theme::fpx(17.))
+                .text_color(rgb(p.muted))
+                .bg(rgb(p.menu_bg))
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(EDGE))
+                .border_color(rgb(p.edge))
                 .child(label(&self.perf["chart"]["ago"]).replace(
                     "{seconds}",
                     &((59 - slot) as u64 * self.interval).to_string(),
@@ -236,25 +262,25 @@ impl Monitor {
                             .absolute()
                             .left(gpui::relative(x))
                             .top(gpui::relative(1. - value as f32 / 100.))
-                            .ml(px(-3.))
-                            .mt(px(-3.))
-                            .size(px(7.))
+                            .ml(super::theme::spx(-3.))
+                            .mt(super::theme::spx(-3.))
+                            .size(super::theme::spx(7.))
                             .rounded_full()
                             .border_1()
-                            .border_color(rgb(0xffffff))
-                            .bg(rgb(COLORS[0])),
+                            .border_color(rgb(p.card))
+                            .bg(rgb(p.colors[0])),
                     );
                 }
                 tip = tip.child(
                     horizontal()
                         .justify_between()
-                        .child(div().text_color(rgb(COLORS[0])).child(if i == 0 {
-                            "━"
-                        } else {
-                            "┄"
-                        }))
+                        .child(
+                            div()
+                                .text_color(rgb(if i == 0 { p.colors[0] } else { kernel_color }))
+                                .child(if i == 0 { "━" } else { "┄" }),
+                        )
                         .child(label(&c[["total", "kernel"][i]]))
-                        .child(compact(pair[i])),
+                        .child(div().text_color(rgb(p.ink)).child(compact(pair[i]))),
                 );
             }
             graph = graph.child(tip);
@@ -262,6 +288,9 @@ impl Monitor {
         graph
     }
     pub(super) fn cpu_overview(&self, cx: &mut Context<Self>, window: &Window) -> gpui::Div {
+        let p = super::theme::palette();
+        let dark = super::theme::is_dark();
+        let kernel_color = if dark { 0x7ca6d1 } else { 0x7197c0 };
         let h = &self.sample.hw;
         let c = &self.perf["cpu"];
         let width = f32::from(window.viewport_size().width);
@@ -269,8 +298,8 @@ impl Monitor {
         let mut plots = column()
             .h(px(height))
             .flex_shrink_0()
-            .gap(px(6.))
-            .text_size(px(11.));
+            .gap(super::theme::spx(6.))
+            .text_size(super::theme::fpx(11.));
         if self.cpu_ui.multi {
             let cols = if width >= 1320. {
                 8
@@ -281,7 +310,11 @@ impl Monitor {
             };
             let threads: Vec<_> = h.telemetry.logical.iter().collect();
             for group in threads.chunks(cols) {
-                let mut row = div().flex().flex_1().min_h(px(91.)).gap(px(6.));
+                let mut row = div()
+                    .flex()
+                    .flex_1()
+                    .min_h(super::theme::spx(91.))
+                    .gap(super::theme::spx(6.));
                 for &(id, t) in group {
                     let freq = t
                         .mhz
@@ -295,12 +328,13 @@ impl Monitor {
                             .child(
                                 horizontal()
                                     .gap_2()
+                                    .text_color(rgb(p.ink))
                                     .child(id.to_string())
                                     .child(
                                         div()
                                             .flex_1()
                                             .truncate()
-                                            .text_color(rgb(MUTED))
+                                            .text_color(rgb(p.muted))
                                             .child(freq),
                                     )
                                     .child(compact(t.busy)),
@@ -320,7 +354,7 @@ impl Monitor {
             plots = plots.h(px(height.max(threads.len().div_ceil(cols) as f32 * 100.)));
         } else {
             plots = plots
-                .text_color(rgb(MUTED))
+                .text_color(rgb(p.muted))
                 .child(
                     horizontal()
                         .justify_between()
@@ -336,10 +370,11 @@ impl Monitor {
                 .child(
                     horizontal()
                         .gap_2()
-                        .child(div().text_color(rgb(COLORS[0])).child("━━"))
+                        .child(div().text_color(rgb(p.colors[0])).child("━━"))
                         .child(label(&c["total"]))
                         .when(!self.cpu_ui.hide_kernel, |d| {
-                            d.child("┄┄").child(label(&c["kernelTime"]))
+                            d.child(div().text_color(rgb(kernel_color)).child("┄┄"))
+                                .child(label(&c["kernelTime"]))
                         }),
                 );
         }
@@ -361,25 +396,28 @@ impl Monitor {
             ("uptime", h.uptime.clone()),
         ];
         for group in fields.chunks(4) {
-            stats =
-                stats.child(div().flex().children(group.iter().map(|(k, v)| {
-                    column()
-                        .flex_1()
-                        .gap_1()
-                        .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(
-                            if *k == "FD" {
+            stats = stats.child(div().flex().children(group.iter().map(|(k, v)| {
+                column()
+                    .flex_1()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_color(rgb(p.muted))
+                            .text_size(super::theme::fpx(12.))
+                            .child(if *k == "FD" {
                                 k.to_string()
                             } else {
                                 label(&c[*k])
-                            },
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(18.))
-                                .line_height(px(23.))
-                                .child(v.clone()),
-                        )
-                })));
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(super::theme::fpx(18.))
+                            .line_height(super::theme::fpx(23.))
+                            .text_color(rgb(p.ink))
+                            .child(v.clone()),
+                    )
+            })));
         }
         let mut spec = column().flex_1().when(width < 1230., |d| d.flex_none());
         for (k, v) in [

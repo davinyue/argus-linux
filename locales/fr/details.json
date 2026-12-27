@@ -1,0 +1,18 @@
+{
+  "overview": {
+    "title": "Configuration système",
+    "selectTip": "Cliquez sur une application ou un processus pour voir les détails ; cliquez à nouveau pour désélectionner.",
+    "closeTip": "Cliquez sur {icon} dans la barre de page pour réduire le panneau.",
+    "tips": "Conseils d'utilisation",
+    "cpu": "Processeur",
+    "cores": "{count} cœurs",
+    "threads": "{count} threads",
+    "base": "Base {speed}",
+    "disk": "Stockage",
+    "gpu": "Carte graphique"
+  },
+  "group": {
+    "count": "{count} processus"
+  },
+  "parent": "Processus parent"
+}

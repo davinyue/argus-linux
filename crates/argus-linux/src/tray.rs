@@ -5,9 +5,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -57,7 +57,6 @@ const WINDOW_ICON_PNGS: &[&[u8]] = &[
     include_bytes!("../../../resources/icons/48x48.png"),
     include_bytes!("../../../resources/icons/32x32.png"),
 ];
-const NATIVE_LOCALE_JSON: &str = include_str!("../../../locales/zh-CN/native.json");
 
 /// Icon bitmap entry in KDE StatusNotifierItem ARGB32 network byte order: `(width, height, bytes)`.
 pub type IconPixmap = (i32, i32, Vec<u8>);
@@ -113,24 +112,33 @@ struct TrayStrings {
     tooltip: String,
 }
 
-fn tray_strings() -> &'static TrayStrings {
-    static STRINGS: OnceLock<TrayStrings> = OnceLock::new();
-    STRINGS.get_or_init(|| {
-        let parsed: serde_json::Value =
-            serde_json::from_str(NATIVE_LOCALE_JSON).unwrap_or_default();
-        let tray = parsed.get("tray");
-        let get_str = |key: &str, fallback: &str| -> String {
-            tray.and_then(|obj| obj.get(key))
+fn tray_strings() -> TrayStrings {
+    let active = crate::i18n::value(crate::i18n::LocaleFile::Native);
+    let en = crate::i18n::value_for(
+        crate::i18n::ResolvedLanguage::En,
+        crate::i18n::LocaleFile::Native,
+    );
+    let zh = crate::i18n::value_for(
+        crate::i18n::ResolvedLanguage::ZhCn,
+        crate::i18n::LocaleFile::Native,
+    );
+    let get_str = |key: &str, fallback: &str| -> String {
+        for root in [active, en, zh] {
+            if let Some(val) = root
+                .get("tray")
+                .and_then(|obj| obj.get(key))
                 .and_then(|val| val.as_str())
-                .unwrap_or(fallback)
-                .to_owned()
-        };
-        TrayStrings {
-            show: get_str("show", "显示 Argus"),
-            quit: get_str("quit", "退出"),
-            tooltip: get_str("tooltip", "CPU {cpu}%  内存 {memory}%"),
+            {
+                return val.to_owned();
+            }
         }
-    })
+        fallback.to_owned()
+    };
+    TrayStrings {
+        show: get_str("show", "Show Argus"),
+        quit: get_str("quit", "Quit"),
+        tooltip: get_str("tooltip", "CPU {cpu}%  Memory {memory}%"),
+    }
 }
 
 /// Decode a PNG image into `(width, height, rgba_bytes)`.
@@ -347,6 +355,7 @@ pub enum TrayCommand {
 enum ControlMessage {
     TooltipUpdate(String),
     AlertLevelUpdate(TrayAlertLevel),
+    RefreshLocale,
     SetEnabled(bool),
     Shutdown,
 }
@@ -385,6 +394,10 @@ impl ControlSender {
         }
         if matches!(msg, ControlMessage::TooltipUpdate(_))
             && matches!(guard.items.back(), Some(ControlMessage::TooltipUpdate(_)))
+        {
+            guard.items.pop_back();
+        } else if msg == ControlMessage::RefreshLocale
+            && matches!(guard.items.back(), Some(ControlMessage::RefreshLocale))
         {
             guard.items.pop_back();
         }
@@ -433,8 +446,9 @@ pub struct TrayHandle {
     sni_item_count: Arc<AtomicUsize>,
     cmd_tx: TrayCommandSender,
     last_tooltip: Arc<Mutex<String>>,
+    last_usage: Arc<Mutex<Option<(Option<f64>, Option<f64>)>>>,
     last_alert_level: Arc<Mutex<TrayAlertLevel>>,
-    tooltip_template: String,
+    tooltip_template: Option<String>,
     control_tx: ControlSender,
     thread_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     finished: Arc<(Mutex<bool>, Condvar)>,
@@ -480,7 +494,17 @@ impl TrayHandle {
 
     /// Update the tray tooltip only if the formatted string differs from the last sent value.
     pub fn update_tooltip(&self, cpu_percent: Option<f64>, mem_percent: Option<f64>) {
-        let formatted = format_usage_tooltip(&self.tooltip_template, cpu_percent, mem_percent);
+        *self.last_usage.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((cpu_percent, mem_percent));
+        let dynamic_tmpl;
+        let tmpl = match self.tooltip_template.as_deref() {
+            Some(t) => t,
+            None => {
+                dynamic_tmpl = tray_strings().tooltip;
+                &dynamic_tmpl
+            }
+        };
+        let formatted = format_usage_tooltip(tmpl, cpu_percent, mem_percent);
         let mut guard = self.last_tooltip.lock().unwrap_or_else(|e| e.into_inner());
         if *guard == formatted {
             return;
@@ -489,6 +513,15 @@ impl TrayHandle {
         drop(guard);
         self.control_tx
             .send(ControlMessage::TooltipUpdate(formatted));
+    }
+
+    /// Refresh tray menu labels and tooltip after the active UI language changes.
+    pub fn refresh_locale(&self) {
+        let last_usage = *self.last_usage.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cpu, mem)) = last_usage {
+            self.update_tooltip(cpu, mem);
+        }
+        self.control_tx.send(ControlMessage::RefreshLocale);
     }
 
     /// Update the tray icon alert level only if it differs from the last sent level.
@@ -1052,16 +1085,25 @@ impl StatusNotifierItemService {
 }
 
 struct DBusMenuService {
-    show_label: String,
-    quit_label: String,
+    static_labels: Option<(String, String)>,
+    revision: Arc<AtomicU32>,
     cmd_tx: TrayCommandSender,
 }
 
 impl DBusMenuService {
+    #[cfg(test)]
     fn new(show_label: String, quit_label: String, cmd_tx: TrayCommandSender) -> Self {
         Self {
-            show_label,
-            quit_label,
+            static_labels: Some((show_label, quit_label)),
+            revision: Arc::new(AtomicU32::new(1)),
+            cmd_tx,
+        }
+    }
+
+    fn dynamic(revision: Arc<AtomicU32>, cmd_tx: TrayCommandSender) -> Self {
+        Self {
+            static_labels: None,
+            revision,
             cmd_tx,
         }
     }
@@ -1073,6 +1115,13 @@ impl DBusMenuService {
     ) -> Option<HashMap<String, OwnedValue>> {
         let wants =
             |name: &str| property_names.is_empty() || property_names.iter().any(|p| p == name);
+        let (show_label, quit_label) = match &self.static_labels {
+            Some((show, quit)) => (show.clone(), quit.clone()),
+            None => {
+                let strings = tray_strings();
+                (strings.show, strings.quit)
+            }
+        };
         let mut props = HashMap::new();
         match id {
             MENU_ID_ROOT => {
@@ -1088,7 +1137,7 @@ impl DBusMenuService {
                 if wants("label") {
                     props.insert(
                         "label".to_owned(),
-                        OwnedValue::from(Str::from(self.show_label.as_str())),
+                        OwnedValue::from(Str::from(show_label.as_str())),
                     );
                 }
                 if wants("enabled") {
@@ -1112,7 +1161,7 @@ impl DBusMenuService {
                 if wants("label") {
                     props.insert(
                         "label".to_owned(),
-                        OwnedValue::from(Str::from(self.quit_label.as_str())),
+                        OwnedValue::from(Str::from(quit_label.as_str())),
                     );
                 }
                 if wants("enabled") {
@@ -1188,7 +1237,10 @@ impl DBusMenuService {
         } else {
             Vec::new()
         };
-        (1, (parent_id, props, children))
+        (
+            self.revision.load(Ordering::Acquire),
+            (parent_id, props, children),
+        )
     }
 
     fn get_group_properties(
@@ -1264,13 +1316,13 @@ impl DBusMenuService {
 
 /// Start the D-Bus single-instance, Unix socket listener, and StatusNotifierItem tray services.
 pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) -> TrayRuntime {
-    let strings = tray_strings();
     let (cmd_tx, cmd_rx) = tray_command_channel();
     let (control_tx, control_rx) = control_channel();
     let active = Arc::new(AtomicBool::new(false));
     let ever_active = Arc::new(AtomicBool::new(false));
     let sni_item_count = Arc::new(AtomicUsize::new(0));
     let last_tooltip = Arc::new(Mutex::new(String::new()));
+    let last_usage = Arc::new(Mutex::new(None));
     let last_alert_level = Arc::new(Mutex::new(TrayAlertLevel::Normal));
     let finished = Arc::new((Mutex::new(false), Condvar::new()));
     let sock_shutting_down = Arc::new(AtomicBool::new(false));
@@ -1312,7 +1364,6 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
     let active_bg = active.clone();
     let ever_active_bg = ever_active.clone();
     let sni_count_bg = sni_item_count.clone();
-    let strings_bg = strings.clone();
     let cmd_tx_bg = cmd_tx.clone();
     let finished_bg = finished.clone();
     let producers_bg = active_producers.clone();
@@ -1322,7 +1373,6 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
         .spawn(move || {
             zbus::block_on(run_dbus_loop(
                 opts,
-                strings_bg,
                 active_bg,
                 ever_active_bg,
                 sni_count_bg,
@@ -1351,8 +1401,9 @@ pub fn start_services(options: &LaunchOptions, mut instance_lock: InstanceLock) 
             sni_item_count,
             cmd_tx,
             last_tooltip,
+            last_usage,
             last_alert_level,
-            tooltip_template: strings.tooltip.clone(),
+            tooltip_template: None,
             control_tx,
             thread_handle: Arc::new(Mutex::new(join)),
             finished,
@@ -1560,7 +1611,6 @@ impl Drop for LoopCleanupGuard {
 
 async fn run_dbus_loop(
     options: LaunchOptions,
-    strings: TrayStrings,
     active: Arc<AtomicBool>,
     ever_active: Arc<AtomicBool>,
     sni_item_count: Arc<AtomicUsize>,
@@ -1621,6 +1671,7 @@ async fn run_dbus_loop(
 
     let shared_tooltip = Arc::new(Mutex::new(String::new()));
     let shared_alert_level = Arc::new(Mutex::new(TrayAlertLevel::Normal));
+    let menu_revision = Arc::new(AtomicU32::new(1));
 
     let pixmaps = TrayIconPixmaps::from_normal(load_tray_pixmaps());
     if conn
@@ -1640,7 +1691,7 @@ async fn run_dbus_loop(
             .object_server()
             .at(
                 DBUSMENU_OBJECT_PATH,
-                DBusMenuService::new(strings.show, strings.quit, cmd_tx.clone()),
+                DBusMenuService::dynamic(menu_revision.clone(), cmd_tx.clone()),
             )
             .await
             .is_err()
@@ -1735,6 +1786,28 @@ async fn run_dbus_loop(
                 *shared_alert_level.lock().unwrap_or_else(|e| e.into_inner()) = level;
                 if enabled && let Ok(emitter) = SignalEmitter::new(&conn, SNI_OBJECT_PATH) {
                     let _ = StatusNotifierItemService::new_icon(&emitter).await;
+                }
+            }
+            LoopEvent::Control(Some(ControlMessage::RefreshLocale)) => {
+                let rev = menu_revision.fetch_add(1, Ordering::AcqRel) + 1;
+                if enabled {
+                    if let Ok(emitter) = SignalEmitter::new(&conn, DBUSMENU_OBJECT_PATH) {
+                        let strings = tray_strings();
+                        let mut show_props = HashMap::new();
+                        show_props.insert("label".to_owned(), Value::from(strings.show.as_str()));
+                        let mut quit_props = HashMap::new();
+                        quit_props.insert("label".to_owned(), Value::from(strings.quit.as_str()));
+                        let _ = DBusMenuService::items_properties_updated(
+                            &emitter,
+                            vec![(MENU_ID_SHOW, show_props), (MENU_ID_QUIT, quit_props)],
+                            Vec::new(),
+                        )
+                        .await;
+                        let _ = DBusMenuService::layout_updated(&emitter, rev, MENU_ID_ROOT).await;
+                    }
+                    if let Ok(emitter) = SignalEmitter::new(&conn, SNI_OBJECT_PATH) {
+                        let _ = StatusNotifierItemService::new_tool_tip(&emitter).await;
+                    }
                 }
             }
             LoopEvent::Control(Some(ControlMessage::SetEnabled(value))) => {
@@ -2155,8 +2228,9 @@ mod tests {
             ever_active: Arc::new(AtomicBool::new(false)),
             sni_item_count: Arc::new(AtomicUsize::new(0)),
             last_tooltip: Arc::new(Mutex::new(String::new())),
+            last_usage: Arc::new(Mutex::new(None)),
             last_alert_level: Arc::new(Mutex::new(TrayAlertLevel::Normal)),
-            tooltip_template: "CPU {cpu}% | MEM {memory}%".into(),
+            tooltip_template: Some("CPU {cpu}% | MEM {memory}%".into()),
             control_tx,
             thread_handle: Arc::new(Mutex::new(None)),
             finished: Arc::new((Mutex::new(true), Condvar::new())),
@@ -2256,6 +2330,90 @@ mod tests {
     }
 
     #[test]
+    fn tray_dynamic_locale_and_refresh_locale() {
+        let _lock = crate::i18n::TEST_LANG_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_lang = crate::i18n::current_language();
+        struct RestoreLang(crate::i18n::ResolvedLanguage);
+        impl Drop for RestoreLang {
+            fn drop(&mut self) {
+                let lang = match self.0 {
+                    crate::i18n::ResolvedLanguage::ZhCn => crate::settings::Language::ZhCn,
+                    crate::i18n::ResolvedLanguage::ZhTw => crate::settings::Language::ZhTw,
+                    crate::i18n::ResolvedLanguage::En => crate::settings::Language::En,
+                    crate::i18n::ResolvedLanguage::Es => crate::settings::Language::Es,
+                    crate::i18n::ResolvedLanguage::De => crate::settings::Language::De,
+                    crate::i18n::ResolvedLanguage::Ja => crate::settings::Language::Ja,
+                    crate::i18n::ResolvedLanguage::Ko => crate::settings::Language::Ko,
+                    crate::i18n::ResolvedLanguage::Fr => crate::settings::Language::Fr,
+                    crate::i18n::ResolvedLanguage::Ru => crate::settings::Language::Ru,
+                    crate::i18n::ResolvedLanguage::Tr => crate::settings::Language::Tr,
+                    crate::i18n::ResolvedLanguage::PtBr => crate::settings::Language::PtBr,
+                    crate::i18n::ResolvedLanguage::He => crate::settings::Language::He,
+                    crate::i18n::ResolvedLanguage::Uk => crate::settings::Language::Uk,
+                };
+                crate::i18n::set_language(lang);
+            }
+        }
+        let _restore = RestoreLang(prev_lang);
+
+        let (cmd_tx, _) = tray_command_channel();
+        let revision = Arc::new(AtomicU32::new(1));
+        let menu = DBusMenuService::dynamic(revision, cmd_tx.clone());
+
+        let (control_tx, control_rx) = control_channel();
+        let handle = TrayHandle {
+            cmd_tx,
+            active: Arc::new(AtomicBool::new(false)),
+            ever_active: Arc::new(AtomicBool::new(false)),
+            sni_item_count: Arc::new(AtomicUsize::new(0)),
+            last_tooltip: Arc::new(Mutex::new(String::new())),
+            last_usage: Arc::new(Mutex::new(None)),
+            last_alert_level: Arc::new(Mutex::new(TrayAlertLevel::Normal)),
+            tooltip_template: None,
+            control_tx,
+            thread_handle: Arc::new(Mutex::new(None)),
+            finished: Arc::new((Mutex::new(true), Condvar::new())),
+            sock_shutting_down: Arc::new(AtomicBool::new(true)),
+            sock_thread: Arc::new(Mutex::new(None)),
+            sock_finished: Arc::new((Mutex::new(true), Condvar::new())),
+            lock_files: Arc::new(Mutex::new(LockFiles::default())),
+        };
+
+        crate::i18n::set_language(crate::settings::Language::ZhCn);
+        handle.update_tooltip(Some(10.0), Some(20.0));
+        assert_eq!(
+            control_rx.try_recv(),
+            Some(ControlMessage::TooltipUpdate("CPU 10%  内存 20%".into()))
+        );
+        assert_eq!(
+            String::try_from(menu.get_property(MENU_ID_SHOW, "label").unwrap()).unwrap(),
+            "显示 Argus"
+        );
+        assert_eq!(
+            String::try_from(menu.get_property(MENU_ID_QUIT, "label").unwrap()).unwrap(),
+            "退出"
+        );
+
+        crate::i18n::set_language(crate::settings::Language::En);
+        handle.refresh_locale();
+        assert_eq!(
+            control_rx.try_recv(),
+            Some(ControlMessage::TooltipUpdate("CPU 10%  Memory 20%".into()))
+        );
+        assert_eq!(control_rx.try_recv(), Some(ControlMessage::RefreshLocale));
+        assert_eq!(
+            String::try_from(menu.get_property(MENU_ID_SHOW, "label").unwrap()).unwrap(),
+            "Show Argus"
+        );
+        assert_eq!(
+            String::try_from(menu.get_property(MENU_ID_QUIT, "label").unwrap()).unwrap(),
+            "Quit"
+        );
+    }
+
+    #[test]
     fn tray_handle_deduplicates_alert_level() {
         let (control_tx, control_rx) = control_channel();
         let handle = TrayHandle {
@@ -2264,8 +2422,9 @@ mod tests {
             ever_active: Arc::new(AtomicBool::new(false)),
             sni_item_count: Arc::new(AtomicUsize::new(0)),
             last_tooltip: Arc::new(Mutex::new(String::new())),
+            last_usage: Arc::new(Mutex::new(None)),
             last_alert_level: Arc::new(Mutex::new(TrayAlertLevel::Normal)),
-            tooltip_template: "CPU {cpu}% | MEM {memory}%".into(),
+            tooltip_template: Some("CPU {cpu}% | MEM {memory}%".into()),
             control_tx,
             thread_handle: Arc::new(Mutex::new(None)),
             finished: Arc::new((Mutex::new(true), Condvar::new())),

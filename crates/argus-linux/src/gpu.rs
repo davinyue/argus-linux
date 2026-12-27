@@ -7,6 +7,9 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+pub const VULKAN_VERSION_KEY: &str = "vulkanVersion";
+pub const NVML_BOARD_KEY: &str = "nvmlBoard";
+
 #[derive(Default, Clone, Debug)]
 pub struct Point {
     pub util: Option<f64>,
@@ -801,7 +804,7 @@ fn resolve_static_in(
             if (upgrading_from_suspended || entry.graphics_api.is_none())
                 && !vk.api_version.is_empty()
             {
-                entry.graphics_api = Some(("Vulkan 版本".into(), vk.api_version.clone()));
+                entry.graphics_api = Some((VULKAN_VERSION_KEY.into(), vk.api_version.clone()));
             }
             if (upgrading_from_suspended || entry.driver_version.is_none())
                 && !vk.driver_info.is_empty()
@@ -2136,7 +2139,7 @@ pub fn collect(old: &[Gpu], old_state: &State, seconds: f64) -> (Vec<Gpu>, State
                     gpu.memory_clock_mhz = row.memory_clock_mhz;
                     gpu.board_power = row.board_power;
                     if row.board_power.is_some() {
-                        gpu.power_source = Some("NVIDIA NVML · 板卡".into());
+                        gpu.power_source = Some(NVML_BOARD_KEY.into());
                     }
                     gpu.board_power_limit = row.board_power_limit;
                     gpu.details.pcie_gen = row.pcie_gen;

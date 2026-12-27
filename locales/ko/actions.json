@@ -1,0 +1,25 @@
+{
+  "endAll": "모두 종료",
+  "end": {
+    "title": "{name} 종료?",
+    "body": "PID {pid}. 저장하지 않은 데이터가 손실됩니다.",
+    "done": "{name} 종료됨.",
+    "failed": "{name}을(를) 종료할 수 없습니다. {error}"
+  },
+  "endGroup": {
+    "body": "{name}의 프로세스 {count}개를 모두 종료합니다. 저장하지 않은 데이터가 손실됩니다.",
+    "done": "{name}의 프로세스 {count}개를 종료했습니다.",
+    "partial": "{error} ({count}개 남음)"
+  },
+  "copied": "{what} 복사됨.",
+  "copyWhat": {
+    "name": "이름"
+  },
+  "endError": {
+    "refused": "보호된 시스템 프로세스 또는 자체 프로세스 종료가 거부되었습니다",
+    "stale": "대상 프로세스가 종료되었거나 PID가 재사용되었습니다",
+    "notFound": "프로세스가 종료되었거나 존재하지 않습니다",
+    "failed": "프로세스 종료 실패",
+    "partialFailed": "일부 프로세스를 종료하지 못했습니다"
+  }
+}

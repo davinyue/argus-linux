@@ -105,6 +105,10 @@ fn is_empty_io(io: &[Option<f32>; 3]) -> bool {
     io.iter().all(Option::is_none)
 }
 
+fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
+}
+
 fn finite_f32(value: Option<f64>) -> Option<f32> {
     value.filter(|v| v.is_finite()).map(|v| v as f32)
 }
@@ -139,17 +143,6 @@ impl Group {
             Self::Gpu => "gpu",
             Self::Battery => "battery",
             Self::System => "system",
-        }
-    }
-    pub fn color(self) -> u32 {
-        match self {
-            Self::Cpu => 0x008ec6,
-            Self::Memory => 0x7251ff,
-            Self::Disk => 0xd58100,
-            Self::Network => 0x0ba651,
-            Self::Gpu => 0xe82f72,
-            Self::Battery => 0x739b12,
-            Self::System => 0x626878,
         }
     }
 }
@@ -306,13 +299,6 @@ impl Metric {
     pub fn unit(&self) -> Unit {
         self.kind.unit(self.group)
     }
-    pub fn color(&self) -> u32 {
-        match self.kind {
-            Kind::Temperature => 0xcc512b,
-            Kind::Power => 0x008b79,
-            _ => self.group.color(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -333,6 +319,8 @@ pub struct Process {
     pub threads: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handles: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub badges: u16,
 }
 
 impl Process {
@@ -495,6 +483,7 @@ impl Record {
                     io: r.io.map(finite_f32),
                     threads: r.threads.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
                     handles: r.fds.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+                    badges: r.badges.bits(),
                 })
                 .collect()
         } else {
@@ -1433,7 +1422,7 @@ mod axis_tests {
 #[cfg(test)]
 mod process_tests {
     use super::*;
-    use crate::sample::Row;
+    use crate::sample::{ProcessBadges, Row};
 
     fn process(pid: u32, start: u64, cpu: Option<f32>) -> Process {
         Process {
@@ -1446,6 +1435,7 @@ mod process_tests {
             io: [Some(10.), None, None],
             threads: Some(2),
             handles: None,
+            badges: 0,
         }
     }
 
@@ -1460,6 +1450,7 @@ mod process_tests {
             io: [Some(10.), None, None],
             threads: Some(2),
             handles: None,
+            badges: 0,
         }
     }
 
@@ -1477,6 +1468,11 @@ mod process_tests {
             cpu,
             gpu: None,
             rss_kib,
+            uid: Some(1000),
+            user: "alice".into(),
+            is_system: false,
+            state: 'S',
+            badges: ProcessBadges::default(),
         }
     }
 
@@ -1619,15 +1615,43 @@ mod process_tests {
                 io: [None, None, None],
                 threads: None,
                 handles: None,
+                badges: 0,
             }],
         };
         let serialized_proc = serde_json::to_string(&compact_proc).unwrap();
         assert!(!serialized_proc.contains("\"gpu\""));
         assert!(!serialized_proc.contains("\"io\""));
         assert!(!serialized_proc.contains("\"handles\""));
+        assert!(!serialized_proc.contains("\"badges\""));
         let r4: Record = serde_json::from_str(&serialized_proc).unwrap();
         assert_eq!(r4.processes[0].cpu, Some(3.0));
         assert_eq!(r4.processes[0].io, [None, None, None]);
+        assert_eq!(r4.processes[0].badges, 0);
+        assert_eq!(r1.processes[0].badges, 0);
+
+        let badged_record = Record {
+            time: 5000,
+            metrics: vec![],
+            processes: vec![Process {
+                pid: 10,
+                start: 20,
+                name: Arc::from("badged"),
+                cpu: Some(1.0),
+                gpu: None,
+                rss: Some(1024),
+                io: [None, None, None],
+                threads: Some(1),
+                handles: None,
+                badges: ProcessBadges::ELEVATED | ProcessBadges::SERVICE,
+            }],
+        };
+        let serialized_badged = serde_json::to_string(&badged_record).unwrap();
+        assert!(serialized_badged.contains("\"badges\":129"));
+        let r5: Record = serde_json::from_str(&serialized_badged).unwrap();
+        assert_eq!(
+            r5.processes[0].badges,
+            ProcessBadges::ELEVATED | ProcessBadges::SERVICE
+        );
     }
 
     #[test]

@@ -1,0 +1,18 @@
+{
+  "overview": {
+    "title": "System Overview",
+    "selectTip": "Click an app or process to view details; click again to deselect.",
+    "closeTip": "Click {icon} in the tab bar to collapse the panel.",
+    "tips": "Tips",
+    "cpu": "Processor",
+    "cores": "{count} cores",
+    "threads": "{count} threads",
+    "base": "Base {speed}",
+    "disk": "Storage",
+    "gpu": "Graphics"
+  },
+  "group": {
+    "count": "{count} processes"
+  },
+  "parent": "Parent process"
+}

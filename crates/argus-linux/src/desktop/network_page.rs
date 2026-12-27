@@ -5,40 +5,56 @@ use crate::{
         Adapter, Point, bit_rate, byte_rate, link_speed, link_speed_per_direction, scale_ceiling,
     },
 };
-use gpui::{Bounds, ClipboardItem, Pixels, relative, rgba};
+use gpui::{Bounds, ClipboardItem, Pixels, relative};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-const GREEN: u32 = COLORS[3];
-const OUTLINE: u32 = 0x89d1a9;
 const SHOWN_ADDRESSES: usize = 3;
 
 struct CopyTip(String);
 impl gpui::Render for CopyTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = super::theme::palette();
         div()
-            .px(px(8.))
-            .py(px(4.))
+            .px(super::theme::spx(8.))
+            .py(super::theme::spx(4.))
             .rounded_md()
             .border_1()
-            .border_color(rgb(EDGE))
-            .bg(rgb(0xfafafd))
-            .text_size(px(11.))
-            .text_color(rgb(INK))
+            .border_color(rgb(p.edge))
+            .bg(rgb(p.menu_bg))
+            .when_some(super::theme::ui_font(), |d, f| d.font_family(f))
+            .text_size(super::theme::fpx(11.))
+            .text_color(rgb(p.ink))
             .child(self.0.clone())
     }
 }
 
-fn swatch(dashed: bool) -> gpui::Div {
+fn swatch(dashed: bool, color: u32) -> gpui::Div {
     if dashed {
         horizontal()
-            .w(px(12.))
-            .gap(px(2.))
-            .child(div().w(px(5.)).h(px(2.)).rounded_full().bg(rgb(GREEN)))
-            .child(div().w(px(5.)).h(px(2.)).rounded_full().bg(rgb(GREEN)))
+            .w(super::theme::spx(12.))
+            .gap(super::theme::spx(2.))
+            .child(
+                div()
+                    .w(super::theme::spx(5.))
+                    .h(super::theme::spx(2.))
+                    .rounded_full()
+                    .bg(rgb(color)),
+            )
+            .child(
+                div()
+                    .w(super::theme::spx(5.))
+                    .h(super::theme::spx(2.))
+                    .rounded_full()
+                    .bg(rgb(color)),
+            )
     } else {
-        horizontal()
-            .w(px(12.))
-            .child(div().w(px(12.)).h(px(2.)).rounded_full().bg(rgb(GREEN)))
+        horizontal().w(super::theme::spx(12.)).child(
+            div()
+                .w(super::theme::spx(12.))
+                .h(super::theme::spx(2.))
+                .rounded_full()
+                .bg(rgb(color)),
+        )
     }
 }
 
@@ -52,49 +68,62 @@ fn split_rate(value: Option<f64>) -> (String, String, Option<String>) {
 }
 
 fn rate_stat(name: String, value: Option<f64>) -> gpui::Div {
+    let p = super::theme::palette();
     let (number, unit, alt) = split_rate(value);
     column()
-        .w(px(136.))
-        .gap(px(2.))
-        .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(name))
+        .w(super::theme::spx(136.))
+        .gap(super::theme::spx(2.))
+        .child(
+            div()
+                .text_size(super::theme::fpx(12.))
+                .text_color(rgb(p.muted))
+                .child(name),
+        )
         .child(
             div()
                 .flex()
                 .items_baseline()
-                .gap(px(3.))
+                .gap(super::theme::spx(3.))
                 .child(
                     div()
-                        .text_size(px(22.))
-                        .line_height(px(28.))
-                        .text_color(rgb(INK))
+                        .text_size(super::theme::fpx(22.))
+                        .line_height(super::theme::fpx(28.))
+                        .text_color(rgb(p.ink))
                         .child(number),
                 )
                 .when(!unit.is_empty(), |d| {
-                    d.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(unit))
+                    d.child(
+                        div()
+                            .text_size(super::theme::fpx(12.))
+                            .text_color(rgb(p.muted))
+                            .child(unit),
+                    )
                 }),
         )
         .when_some(alt, |d, note| {
             d.child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(rgb(0x7c8296))
+                    .text_size(super::theme::fpx(11.))
+                    .text_color(rgb(p.subtle))
                     .child(note),
             )
         })
 }
 
 fn spec_row(name: String, value: gpui::AnyElement) -> gpui::Div {
+    let p = super::theme::palette();
     div()
         .flex()
         .items_start()
-        .min_h(px(24.))
-        .text_size(px(12.))
+        .min_h(super::theme::spx(24.))
+        .text_size(super::theme::fpx(12.))
+        .text_color(rgb(p.ink))
         .gap_3()
         .child(
             div()
-                .w(px(100.))
+                .w(super::theme::spx(100.))
                 .flex_shrink_0()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(p.muted))
                 .whitespace_nowrap()
                 .child(name),
         )
@@ -155,33 +184,42 @@ impl Monitor {
         tip: String,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let p = super::theme::palette();
+        let green = p.colors[3];
         let copied = self.network_copied.as_deref() == Some(id.as_str());
         let value = address.clone();
         let copy_id = id.clone();
         horizontal()
-            .gap(px(6.))
-            .child(div().min_w_0().truncate().child(address))
+            .gap(super::theme::spx(6.))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(super::theme::mono_font())
+                    .text_color(rgb(p.ink))
+                    .child(address),
+            )
             .child(
                 horizontal()
                     .id(gpui::SharedString::from(id))
                     .justify_center()
-                    .size(px(20.))
-                    .my(px(-2.))
+                    .size(super::theme::spx(20.))
+                    .my(super::theme::spx(-2.))
                     .flex_shrink_0()
                     .rounded_sm()
                     .cursor_pointer()
-                    .text_color(rgb(if copied { GREEN } else { MUTED }))
-                    .hover(|d| d.bg(rgb(0xe8edf3)).text_color(rgb(INK)))
+                    .text_color(rgb(if copied { green } else { p.muted }))
+                    .hover(move |d| d.bg(rgb(p.surface_hover)).text_color(rgb(p.ink)))
                     .tooltip(move |_, cx| cx.new(|_| CopyTip(tip.clone())).into())
                     .child(if copied {
                         div()
-                            .text_size(px(12.))
-                            .text_color(rgb(GREEN))
+                            .text_size(super::theme::fpx(12.))
+                            .text_color(rgb(green))
                             .child("✓")
                             .into_any_element()
                     } else {
-                        super::surface::glyph("copy", 12.)
-                            .text_color(rgb(MUTED))
+                        super::surface::glyph("copy", 12. * super::theme::ui_scale())
+                            .text_color(rgb(p.muted))
                             .into_any_element()
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -213,6 +251,7 @@ impl Monitor {
         copy_tip: String,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let p = super::theme::palette();
         if list.is_empty() {
             return div().child("—").into_any_element();
         }
@@ -225,7 +264,7 @@ impl Monitor {
         };
         let toggle_key = id.clone();
         column()
-            .gap(px(2.))
+            .gap(super::theme::spx(2.))
             .children(list.iter().take(shown).enumerate().map(|(index, addr)| {
                 self.copyable_address(
                     format!("{id}-copy-{index}"),
@@ -238,9 +277,9 @@ impl Monitor {
                 d.child(
                     div()
                         .id(gpui::SharedString::from(format!("{id}-toggle")))
-                        .mt(px(2.))
-                        .text_size(px(12.))
-                        .text_color(rgb(BLUE))
+                        .mt(super::theme::spx(2.))
+                        .text_size(super::theme::fpx(12.))
+                        .text_color(rgb(p.blue))
                         .cursor_pointer()
                         .child(if expanded {
                             format!("{} ⌃", label(&t["showFewer"]))
@@ -267,6 +306,10 @@ impl Monitor {
         limit: f64,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = super::theme::palette();
+        let dark = super::theme::is_dark();
+        let green = p.colors[3];
+        let outline = if dark { 0x285b43 } else { 0x89d1a9 };
         let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let area = bounds.clone();
         let rx_values: Vec<Option<f64>> = history.iter().map(|p| p.rx).collect();
@@ -278,8 +321,8 @@ impl Monitor {
             .min_h_0()
             .rounded_sm()
             .border_1()
-            .border_color(rgb(OUTLINE))
-            .bg(rgb(0xf9fafa))
+            .border_color(rgb(outline))
+            .bg(rgb(p.panel))
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                     let b = area.get();
@@ -306,12 +349,12 @@ impl Monitor {
                     .absolute()
                     .inset_0(),
             )
-            .child(chart_line(rx_values, GREEN, limit, true, false, true))
+            .child(chart_line(rx_values, green, limit, true, false, true))
             .child(
                 div()
                     .absolute()
                     .inset_0()
-                    .child(chart_line(tx_values, GREEN, limit, false, true, false)),
+                    .child(chart_line(tx_values, green, limit, false, true, false)),
             );
 
         if let Some(slot) = self.network_hover
@@ -336,7 +379,7 @@ impl Monitor {
                     .bottom_0()
                     .left(relative(x))
                     .w(px(1.))
-                    .bg(rgb(0xb8c5be)),
+                    .bg(rgb(p.edge_strong)),
             );
             for value in [point.rx, point.tx].into_iter().flatten() {
                 let y = 1. - (value / limit).clamp(0., 1.) as f32;
@@ -345,41 +388,41 @@ impl Monitor {
                         .absolute()
                         .left(relative(x))
                         .top(relative(y))
-                        .ml(px(-3.5))
-                        .mt(px(-3.5))
-                        .size(px(7.))
+                        .ml(super::theme::spx(-3.5))
+                        .mt(super::theme::spx(-3.5))
+                        .size(super::theme::spx(7.))
                         .rounded_full()
-                        .bg(rgb(GREEN))
+                        .bg(rgb(green))
                         .border_1()
-                        .border_color(rgb(0xffffff)),
+                        .border_color(rgb(p.card)),
                 );
             }
             graph = graph.child(
                 column()
                     .absolute()
                     .left(relative(x))
-                    .ml(px(if x > 0.72 { -228. } else { 10. }))
-                    .top(px(8.))
-                    .w(px(218.))
+                    .ml(super::theme::spx(if x > 0.72 { -228. } else { 10. }))
+                    .top(super::theme::spx(8.))
+                    .w(super::theme::spx(218.))
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(0xd7d9e0))
-                    .bg(rgba(0xfffffffa))
-                    .px(px(10.))
-                    .py(px(7.))
-                    .gap(px(3.))
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
+                    .border_color(rgb(p.edge))
+                    .bg(rgb(p.menu_bg))
+                    .px(super::theme::spx(10.))
+                    .py(super::theme::spx(7.))
+                    .gap(super::theme::spx(3.))
+                    .text_size(super::theme::fpx(11.))
+                    .text_color(rgb(p.muted))
                     .child(ago)
                     .child(
                         horizontal()
                             .gap_2()
-                            .child(swatch(false))
+                            .child(swatch(false, green))
                             .child(label(&t["receive"]))
                             .child(div().flex_1())
                             .child(
                                 div()
-                                    .text_color(rgb(INK))
+                                    .text_color(rgb(p.ink))
                                     .whitespace_nowrap()
                                     .child(self.format_with_alt(point.rx)),
                             ),
@@ -387,12 +430,12 @@ impl Monitor {
                     .child(
                         horizontal()
                             .gap_2()
-                            .child(swatch(true))
+                            .child(swatch(true, green))
                             .child(label(&t["send"]))
                             .child(div().flex_1())
                             .child(
                                 div()
-                                    .text_color(rgb(INK))
+                                    .text_color(rgb(p.ink))
                                     .whitespace_nowrap()
                                     .child(self.format_with_alt(point.tx)),
                             ),
@@ -408,6 +451,8 @@ impl Monitor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let p = super::theme::palette();
+        let green = p.colors[3];
         let t = &self.perf["network"];
         let history = self.network_history(&adapter.name);
         let (limit, ceiling_label) = Self::network_ceiling(history);
@@ -417,9 +462,9 @@ impl Monitor {
         let graph = column()
             .h(px(plot_height))
             .flex_shrink_0()
-            .gap(px(4.))
-            .text_size(px(11.))
-            .text_color(rgb(MUTED))
+            .gap(super::theme::spx(4.))
+            .text_size(super::theme::fpx(11.))
+            .text_color(rgb(p.muted))
             .child(
                 horizontal()
                     .justify_between()
@@ -430,18 +475,18 @@ impl Monitor {
             .child(horizontal().justify_between().child(self.span()).child("0"))
             .child(
                 horizontal()
-                    .mt(px(2.))
+                    .mt(super::theme::spx(2.))
                     .gap_4()
                     .child(
                         horizontal()
-                            .gap(px(6.))
-                            .child(swatch(false))
+                            .gap(super::theme::spx(6.))
+                            .child(swatch(false, green))
                             .child(label(&t["receive"])),
                     )
                     .child(
                         horizontal()
-                            .gap(px(6.))
-                            .child(swatch(true))
+                            .gap(super::theme::spx(6.))
+                            .child(swatch(true, green))
                             .child(label(&t["send"])),
                     ),
             );
@@ -449,7 +494,7 @@ impl Monitor {
         let stats = div()
             .flex()
             .flex_wrap()
-            .gap_x(px(20.))
+            .gap_x(super::theme::spx(20.))
             .gap_y_4()
             .when(!narrow, |d| d.w(relative(0.47)))
             .child(rate_stat(label(&t["receive"]), adapter.point.rx))

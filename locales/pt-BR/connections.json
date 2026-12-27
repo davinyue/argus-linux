@@ -1,0 +1,65 @@
+{
+  "filter": {
+    "all": {
+      "label": "Todas"
+    },
+    "listen": {
+      "label": "Escutando"
+    },
+    "established": {
+      "label": "Estabelecidas"
+    }
+  },
+  "protocolFilter": {
+    "tcp": "TCP",
+    "tcp6": "TCPv6",
+    "udp": "UDP",
+    "udp6": "UDPv6"
+  },
+  "state": {
+    "listen": "Escutando",
+    "established": "Estabelecida",
+    "synSent": "Conectando",
+    "synReceived": "Aceitando",
+    "finWait1": "Fechando",
+    "finWait2": "Fechando",
+    "closeWait": "Aguardando fechamento",
+    "closing": "Fechando",
+    "lastAck": "Fechando",
+    "timeWait": "Tempo de espera",
+    "closed": "Fechada"
+  },
+  "menu": {
+    "end": "Finalizar {name}",
+    "close": "Fechar esta conexão"
+  },
+  "copied": {
+    "local": "Endereço local",
+    "remote": "Endereço remoto"
+  },
+  "search": "Porta, endereço ou processo, ex.: 8080",
+  "column": {
+    "process": "Processo",
+    "protocol": "Protocolo",
+    "localAddress": "Endereço local",
+    "localPort": "Porta local",
+    "remoteAddress": "Endereço remoto",
+    "remotePort": "Porta remota"
+  },
+  "exited": "Encerrado",
+  "unowned": "Sem processo proprietário",
+  "loading": "Lendo conexões…",
+  "noMatch": "Nenhuma conexão correspondente",
+  "noMatchPort": "Nenhuma conexão correspondente: nenhum programa está usando a porta {port}",
+  "clearFilter": "Limpar filtro",
+  "note": "Clique duas vezes em uma conexão para ir ao processo correspondente.",
+  "close": {
+    "failed": "Não foi possível fechar a conexão {local} → {remote}. {error}"
+  },
+  "closeError": {
+    "unsupported": "Apenas conexões TCP estabelecidas que contenham um endereço remoto podem ser fechadas",
+    "notFound": "A conexão já foi fechada ou não existe",
+    "kernelUnsupported": "O kernel atual não oferece suporte ao fechamento de conexões TCP (requer INET_DIAG_DESTROY habilitado)",
+    "failed": "Não foi possível fechar a conexão"
+  }
+}

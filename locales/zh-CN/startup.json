@@ -2,7 +2,14 @@
   "delete": {
     "title": "删除启动项 {name}？",
     "done": "已删除启动项 {name}。",
-    "disableOnly": "仅可禁用"
+    "disableOnly": "仅可禁用",
+    "systemTimerHint": "此定时任务单元位于系统目录中。删除可能导致相关定时任务不再执行，请确认后再继续。",
+    "bodyUserAutostart": "将从自启动目录（当前用户）中删除“{entry}”，此操作无法撤销；程序本身保留。",
+    "bodyUserScriptSymlink": "将从启动脚本（当前用户）中删除符号链接“{entry}”，此操作无法撤销；原脚本文件保留。",
+    "bodyUserScript": "将从启动脚本（当前用户）中删除脚本“{entry}”，此操作无法撤销。",
+    "bodyTimer": "将停止并删除定时任务单元“{unit}”，此操作无法撤销；程序本身保留。",
+    "bodyCron": "将从当前用户的 crontab 中移除该 @reboot 启动项，此操作无法撤销；程序本身保留。",
+    "bodyGeneric": "将删除启动项“{name}”，此操作无法撤销；程序本身保留。"
   },
   "copied": {
     "command": "命令"
@@ -23,5 +30,34 @@
   "loading": "正在读取启动项…",
   "noMatch": "没有匹配的启动项",
   "summary": "已启用 {enabled} / 共 {total} 项",
-  "note": "禁用后可重新启用。更改“所有用户”的启动项需要管理员权限。"
+  "note": "禁用后可重新启用。更改“所有用户”的启动项需要管理员权限。",
+  "clearFilter": "清除筛选",
+  "location": {
+    "userAutostart": "自启动目录（当前用户）",
+    "systemAutostart": "自启动目录（所有用户）",
+    "flatpakAutostart": "应用包（当前用户）",
+    "userScript": "启动脚本（当前用户）",
+    "userTask": "计划任务（当前用户）",
+    "systemTask": "计划任务（所有用户）"
+  },
+  "locationFilter": {
+    "all": "全部",
+    "autostart": "自启动目录",
+    "package": "应用包",
+    "script": "启动脚本",
+    "task": "计划任务"
+  },
+  "error": {
+    "toggleAccessDenied": "没有权限更改启动项 {name}。修改系统级计划任务或系统配置需要通过系统授权或以管理员身份运行 Argus。",
+    "toggleAuthCancelled": "已取消对启动项 {name} 的权限授权。",
+    "toggleNotFound": "找不到启动项 {name}。",
+    "toggleInvalid": "启动项 {name} 的目标路径或单元名称无效，已拒绝更改。",
+    "toggleFailed": "无法更改启动项 {name}：{reason}",
+    "deleteDisableOnly": "不能删除启动项 {name}，此项仅可禁用。",
+    "deleteAccessDenied": "没有权限删除启动项 {name}。请通过系统授权或以管理员身份运行 Argus。",
+    "deleteAuthCancelled": "已取消删除启动项 {name} 的权限授权。",
+    "deleteNotFound": "找不到启动项 {name}。",
+    "deleteInvalid": "启动项 {name} 不在允许的安全目录内或单元名称无效，已拒绝删除。",
+    "deleteFailed": "无法删除启动项 {name}：{reason}"
+  }
 }

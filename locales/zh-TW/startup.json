@@ -1,0 +1,63 @@
+{
+  "delete": {
+    "title": "刪除啟動項目 {name}？",
+    "done": "已刪除啟動項目 {name}。",
+    "disableOnly": "僅可停用",
+    "systemTimerHint": "此定時工作單元位於系統目錄中。刪除可能導致相關排程工作不再執行，請確認後再繼續。",
+    "bodyUserAutostart": "將從自動啟動目錄（目前使用者）中刪除「{entry}」，此操作無法復原；程式本身將會保留。",
+    "bodyUserScriptSymlink": "將從啟動指令碼（目前使用者）中刪除符號連結「{entry}」，此操作無法復原；原指令碼檔案將會保留。",
+    "bodyUserScript": "將從啟動指令碼（目前使用者）中刪除指令碼「{entry}」，此操作無法復原。",
+    "bodyTimer": "將停止並刪除定時工作單元「{unit}」，此操作無法復原；程式本身將會保留。",
+    "bodyCron": "將從目前使用者的 crontab 中移除該 @reboot 啟動項目，此操作無法復原；程式本身將會保留。",
+    "bodyGeneric": "將刪除啟動項目「{name}」，此操作無法復原；程式本身將會保留。"
+  },
+  "copied": {
+    "command": "命令"
+  },
+  "search": "搜尋名稱、發行者或命令",
+  "column": {
+    "publisher": "發行者",
+    "location": "位置"
+  },
+  "missing": {
+    "label": "檔案不存在",
+    "title": "命令指向的程式已不存在，可停用此項目"
+  },
+  "blocked": {
+    "unavailable": "暫時無法讀取此啟動項目的狀態，未進行變更。"
+  },
+  "stateUnavailable": "無法讀取",
+  "loading": "正在讀取啟動項目…",
+  "noMatch": "沒有符合的啟動項目",
+  "summary": "已啟用 {enabled} / 共 {total} 項",
+  "note": "停用後可重新啟用。變更「所有使用者」的啟動項目需要系統管理員權限。",
+  "clearFilter": "清除篩選",
+  "location": {
+    "userAutostart": "自動啟動目錄（目前使用者）",
+    "systemAutostart": "自動啟動目錄（所有使用者）",
+    "flatpakAutostart": "應用程式套件（目前使用者）",
+    "userScript": "啟動指令碼（目前使用者）",
+    "userTask": "排程工作（目前使用者）",
+    "systemTask": "排程工作（所有使用者）"
+  },
+  "locationFilter": {
+    "all": "全部",
+    "autostart": "自動啟動目錄",
+    "package": "應用程式套件",
+    "script": "啟動指令碼",
+    "task": "排程工作"
+  },
+  "error": {
+    "toggleAccessDenied": "沒有權限變更啟動項目 {name}。修改系統層級排程工作或系統設定需要透過系統授權或以系統管理員身分執行 Argus。",
+    "toggleAuthCancelled": "已取消對啟動項目 {name} 的權限授權。",
+    "toggleNotFound": "找不到啟動項目 {name}。",
+    "toggleInvalid": "啟動項目 {name} 的目標路徑或單元名稱無效，已拒絕變更。",
+    "toggleFailed": "無法變更啟動項目 {name}：{reason}",
+    "deleteDisableOnly": "無法刪除啟動項目 {name}，此項目僅可停用。",
+    "deleteAccessDenied": "沒有權限刪除啟動項目 {name}。請透過系統授權或以系統管理員身分執行 Argus。",
+    "deleteAuthCancelled": "已取消刪除啟動項目 {name} 的權限授權。",
+    "deleteNotFound": "找不到啟動項目 {name}。",
+    "deleteInvalid": "啟動項目 {name} 不在允許的安全目錄內或單元名稱無效，已拒絕刪除。",
+    "deleteFailed": "無法刪除啟動項目 {name}：{reason}"
+  }
+}

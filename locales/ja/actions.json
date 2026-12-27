@@ -1,0 +1,25 @@
+{
+  "endAll": "すべて終了",
+  "end": {
+    "title": "{name} を終了しますか？",
+    "body": "PID {pid}。保存されていないデータは失われます。",
+    "done": "{name} を終了しました。",
+    "failed": "{name} を終了できませんでした。{error}"
+  },
+  "endGroup": {
+    "body": "{name} のすべてのプロセス（{count} 件）を終了します。保存されていないデータは失われます。",
+    "done": "{name} の {count} 件のプロセスを終了しました。",
+    "partial": "{error}（残り {count} 件）"
+  },
+  "copied": "{what}をコピーしました。",
+  "copyWhat": {
+    "name": "名前"
+  },
+  "endError": {
+    "refused": "保護されたシステムプロセスまたは自身の終了が拒否されました",
+    "stale": "対象プロセスはすでに終了したか、PID が再利用されています",
+    "notFound": "プロセスはすでに終了したか存在しません",
+    "failed": "プロセスを終了できませんでした",
+    "partialFailed": "一部のプロセスを終了できませんでした"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "filter": {
+    "all": {
+      "label": "All"
+    },
+    "listen": {
+      "label": "Listening"
+    },
+    "established": {
+      "label": "Established"
+    }
+  },
+  "protocolFilter": {
+    "tcp": "TCP",
+    "tcp6": "TCPv6",
+    "udp": "UDP",
+    "udp6": "UDPv6"
+  },
+  "state": {
+    "listen": "Listening",
+    "established": "Established",
+    "synSent": "Connecting",
+    "synReceived": "Accepting",
+    "finWait1": "Closing",
+    "finWait2": "Closing",
+    "closeWait": "Close wait",
+    "closing": "Closing",
+    "lastAck": "Closing",
+    "timeWait": "Time wait",
+    "closed": "Closed"
+  },
+  "menu": {
+    "end": "End {name}",
+    "close": "Close connection"
+  },
+  "copied": {
+    "local": "local address",
+    "remote": "remote address"
+  },
+  "search": "Port, address, or process, e.g. 8080",
+  "column": {
+    "process": "Process",
+    "protocol": "Protocol",
+    "localAddress": "Local address",
+    "localPort": "Local port",
+    "remoteAddress": "Remote address",
+    "remotePort": "Remote port"
+  },
+  "exited": "Exited",
+  "unowned": "Unowned process",
+  "loading": "Loading connections…",
+  "noMatch": "No matching connections",
+  "noMatchPort": "No matching connections: no program is using port {port}",
+  "clearFilter": "Clear filter",
+  "note": "Double-click a connection to go to its process.",
+  "close": {
+    "failed": "Could not close connection {local} → {remote}. {error}"
+  },
+  "closeError": {
+    "unsupported": "Only established TCP connections with a remote address can be closed",
+    "notFound": "Connection is already closed or does not exist",
+    "kernelUnsupported": "The current kernel does not support closing TCP connections (requires INET_DIAG_DESTROY)",
+    "failed": "Could not close connection"
+  }
+}

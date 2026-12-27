@@ -1,0 +1,18 @@
+{
+  "overview": {
+    "title": "Sistem yapılandırması",
+    "selectTip": "Ayrıntıları görmek için bir uygulamaya veya işleme tıklayın; seçimi kaldırmak için tekrar tıklayın.",
+    "closeTip": "Paneli daraltmak için sayfa çubuğundaki {icon} simgesine tıklayın.",
+    "tips": "İpuçları",
+    "cpu": "İşlemci",
+    "cores": "{count} çekirdek",
+    "threads": "{count} iş parçacığı",
+    "base": "Temel {speed}",
+    "disk": "Depolama",
+    "gpu": "Ekran kartı"
+  },
+  "group": {
+    "count": "{count} işlem"
+  },
+  "parent": "Üst işlem"
+}

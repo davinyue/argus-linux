@@ -1,0 +1,38 @@
+{
+  "page": {
+    "processes": "Prozesse",
+    "performance": "Leistung",
+    "services": "Dienste",
+    "startup": "Autostart",
+    "network": "Verbindungen",
+    "history": "Verlauf",
+    "components": "Widgets",
+    "settings": "Einstellungen",
+    "about": "Über"
+  },
+  "elevation": {
+    "admin": "Administrator",
+    "standard": "Standardrechte"
+  },
+  "search": {
+    "processes": "Name, PID, Pfad oder Dienst suchen"
+  },
+  "viewMode": {
+    "apps": {
+      "label": "Nach Apps"
+    },
+    "tree": {
+      "label": "Prozessbaum"
+    },
+    "list": {
+      "label": "Liste"
+    }
+  },
+  "status": {
+    "threads": "Threads",
+    "cached": "Im Cache",
+    "uptime": "Betriebszeit",
+    "orderHeld": "Sortierung pausiert",
+    "interval": "Aktualisierung alle {seconds} Sek."
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "cancel": "취소",
+  "retry": "다시 시도",
+  "clearFilter": "필터 지우기",
+  "enable": "활성화",
+  "disable": "비활성화",
+  "delete": "삭제",
+  "enabled": "활성화됨",
+  "disabled": "비활성화됨",
+  "start": "시작",
+  "stop": "중지",
+  "restart": "다시 시작",
+  "expand": "펼치기",
+  "collapse": "접기",
+  "name": "이름",
+  "status": "상태",
+  "filterColumn": "\"{column}\" 기준 필터",
+  "command": "명령",
+  "openFileLocation": "파일 위치 열기",
+  "openFileLocationFailed": "파일 위치를 열 수 없습니다: {error}",
+  "goToProcess": "프로세스로 이동",
+  "endProcess": "프로세스 종료",
+  "listSeparator": ", ",
+  "resource": {
+    "cpu": "CPU",
+    "memory": "메모리",
+    "disk": "디스크",
+    "network": "네트워크",
+    "gpu": "GPU",
+    "temperature": "온도"
+  },
+  "edit": {
+    "copy": "복사"
+  },
+  "marks": {
+    "pin": "고정",
+    "unpin": "고정 해제",
+    "pinned": "고정됨",
+    "addNote": "메모 추가",
+    "editNote": "메모 편집",
+    "deleteNote": "메모 삭제",
+    "note": "메모",
+    "placeholder": "이 항목의 용도를 간략히 설명하세요",
+    "save": "저장"
+  },
+  "errors": {
+    "actionFailed": "작업 실패",
+    "permissionDenied": "권한이 부족합니다",
+    "permissionDeniedDetail": "권한이 부족합니다: {detail}",
+    "authCancelled": "인증이 취소되었습니다"
+  }
+}

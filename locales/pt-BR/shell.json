@@ -1,0 +1,38 @@
+{
+  "page": {
+    "processes": "Processos",
+    "performance": "Desempenho",
+    "services": "Serviços",
+    "startup": "Inicialização",
+    "network": "Conexões",
+    "history": "Histórico",
+    "components": "Widgets",
+    "settings": "Configurações",
+    "about": "Sobre"
+  },
+  "elevation": {
+    "admin": "Administrador",
+    "standard": "Padrão"
+  },
+  "search": {
+    "processes": "Pesquisar nome, PID, caminho ou serviço"
+  },
+  "viewMode": {
+    "apps": {
+      "label": "Por aplicativo"
+    },
+    "tree": {
+      "label": "Árvore de processos"
+    },
+    "list": {
+      "label": "Lista"
+    }
+  },
+  "status": {
+    "threads": "Threads",
+    "cached": "Em cache",
+    "uptime": "Atividade",
+    "orderHeld": "Ordenação pausada",
+    "interval": "A cada {seconds} s"
+  }
+}

@@ -1,6 +1,4 @@
-use super::{
-    BLUE, EDGE, INK, MUTED, Monitor, column, columns, horizontal, label, surface::glyph_colored,
-};
+use super::{Monitor, column, columns, horizontal, label, surface::glyph_colored, theme};
 use crate::services::{
     ServiceAction, ServiceItem, ServiceKey, ServiceMarks, ServiceScope, ServiceSnapshot,
     ServiceState, StartType, StartTypeChoice,
@@ -12,32 +10,29 @@ use gpui::{
 use std::{cell::Cell, cmp::Ordering, rc::Rc, sync::Arc, time::Instant};
 
 pub(super) const NOTE_MAX_CHARS: usize = 80;
-pub(super) const DANGER_RED: u32 = 0xc42b1c;
-pub(super) const DANGER_RED_HOVER: u32 = 0xa82316;
-pub(super) const DISABLED_INK: u32 = 0xa9aebc;
-const AMBER: u32 = 0xc27a00;
-const GREEN: u32 = 0x1f9d55;
-pub(super) const MUTED_CELL: u32 = 0x8e92a0;
 pub(super) const MENU_WIDTH: f32 = 232.;
 pub(super) const COPY_SUBMENU_WIDTH: f32 = 216.;
-const DELETE_RUNNING_HINT: &str = "该服务正在运行，删除前将先停止并禁用它。";
-const DELETE_SYSTEM_HINT: &str =
-    "此服务的单元文件位于系统目录中。删除可能导致系统功能失效，甚至使系统无法正常启动。";
-const MANAGE_HINT: &str = "管理多数服务需要管理员权限。";
+
+pub(super) fn scaled_glyph(id: &str, size: f32, color: u32) -> gpui::Svg {
+    glyph_colored(id, size * theme::ui_scale(), color)
+}
 
 pub(super) struct ServiceTip(pub String);
 
 impl gpui::Render for ServiceTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::palette();
         div()
-            .px(px(8.))
-            .py(px(4.))
+            .px(theme::spx(8.))
+            .py(theme::spx(4.))
             .rounded_md()
             .border_1()
-            .border_color(rgb(EDGE))
-            .bg(rgb(0xfafafd))
-            .text_size(px(11.))
-            .text_color(rgb(INK))
+            .border_color(rgb(p.edge_strong))
+            .bg(rgb(p.menu_bg))
+            .shadow_sm()
+            .when_some(theme::ui_font(), |d, f| d.font_family(f))
+            .text_size(theme::fpx(11.))
+            .text_color(rgb(p.ink))
             .child(self.0.clone())
     }
 }
@@ -99,6 +94,7 @@ struct VisibleCacheKey {
     query: String,
     sort: ServiceSort,
     descending: bool,
+    user_scope_label: String,
 }
 
 pub(super) struct ServicesUi {
@@ -243,6 +239,7 @@ pub(super) fn visible_services(
     query: &str,
     sort: ServiceSort,
     descending: bool,
+    services_l10n: &serde_json::Value,
 ) -> VisibleServices {
     let tokens: Vec<String> = query
         .trim()
@@ -250,6 +247,7 @@ pub(super) fn visible_services(
         .split_whitespace()
         .map(str::to_owned)
         .collect();
+    let localized_user_scope = label(&services_l10n["scope"]["user"]).to_lowercase();
 
     let mut indices: Vec<usize> = items
         .iter()
@@ -272,6 +270,7 @@ pub(super) fn visible_services(
                 let scope_match = match item.scope {
                     ServiceScope::User => {
                         matches!(tok.as_str(), "用户" | "user" | "用户服务")
+                            || (localized_user_scope != "—" && tok.as_str() == localized_user_scope)
                     }
                     ServiceScope::System => {
                         matches!(tok.as_str(), "系统" | "system" | "系统服务")
@@ -346,16 +345,17 @@ pub(super) fn service_column_titles(
 pub(super) fn state_label(services_l10n: &serde_json::Value, state: ServiceState) -> String {
     match state.locale_key() {
         Some(key) => label(&services_l10n["state"][key]),
-        None => "已失败".to_owned(),
+        None => label(&services_l10n["state"]["failed"]),
     }
 }
 
 pub(super) fn state_color(state: ServiceState) -> u32 {
+    let p = theme::palette();
     match state {
-        ServiceState::Running => GREEN,
-        ServiceState::StartPending | ServiceState::StopPending => AMBER,
-        ServiceState::Failed => DANGER_RED,
-        ServiceState::Stopped => MUTED_CELL,
+        ServiceState::Running => p.green,
+        ServiceState::StartPending | ServiceState::StopPending => p.amber,
+        ServiceState::Failed => p.red,
+        ServiceState::Stopped => p.subtle,
     }
 }
 
@@ -366,7 +366,7 @@ pub(super) fn start_type_label(
     match start_type {
         Some(StartType::Auto) => label(&services_l10n["startType"]["auto"]),
         Some(StartType::Manual) => label(&services_l10n["startType"]["manual"]),
-        Some(StartType::Static) => "静态".to_owned(),
+        Some(StartType::Static) => label(&services_l10n["startType"]["static"]),
         Some(StartType::Disabled) => label(&services_l10n["startType"]["disabled"]),
         None => "—".to_owned(),
     }
@@ -414,7 +414,7 @@ pub(super) fn format_service_details(
         lines.push(format!("{title}：{trimmed}"));
     }
     if item.is_user() {
-        lines.push("作用域：用户".to_owned());
+        lines.push(label(&services_l10n["scope"]["userLine"]));
     }
     lines.join("\n")
 }
@@ -434,7 +434,12 @@ fn close_copy_hover(
 }
 
 pub(super) fn menu_divider() -> gpui::Div {
-    div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(rgb(EDGE))
+    let p = theme::palette();
+    div()
+        .h(px(1.))
+        .my(theme::spx(4.))
+        .mx(theme::spx(6.))
+        .bg(rgb(p.edge))
 }
 
 pub(super) fn menu_item_shell(
@@ -442,22 +447,23 @@ pub(super) fn menu_item_shell(
     enabled: bool,
     danger: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    let p = theme::palette();
     horizontal()
         .id(id)
-        .h(px(30.))
-        .px_2()
-        .gap_2()
+        .h(theme::row_height(30.))
+        .px(theme::spx(8.))
+        .gap(theme::spx(8.))
         .rounded_md()
-        .text_size(px(12.5))
+        .text_size(theme::fpx(12.5))
         .text_color(rgb(if !enabled {
-            DISABLED_INK
+            p.disabled
         } else if danger {
-            DANGER_RED
+            p.red
         } else {
-            INK
+            p.ink
         }))
         .when(enabled, |d| {
-            d.cursor_pointer().hover(|h| h.bg(rgb(0xe8edf3)))
+            d.cursor_pointer().hover(move |h| h.bg(rgb(p.menu_hover)))
         })
 }
 
@@ -470,6 +476,7 @@ impl Monitor {
             query: self.services_ui.query.clone(),
             sort: self.services_ui.sort,
             descending: self.services_ui.descending,
+            user_scope_label: label(&self.services_l10n["scope"]["user"]).to_lowercase(),
         };
         if let Some((cached_key, cached_val)) = &self.services_ui.cached_visible
             && *cached_key == key
@@ -483,6 +490,7 @@ impl Monitor {
             &self.services_ui.query,
             self.services_ui.sort,
             self.services_ui.descending,
+            &self.services_l10n,
         ));
         self.services_ui.cached_visible = Some((key, Arc::clone(&computed)));
         computed
@@ -555,6 +563,7 @@ impl Monitor {
     }
 
     pub(super) fn services_page(&mut self, cx: &mut Context<Self>, width: f32) -> gpui::Div {
+        let p = theme::palette();
         let card_width = (width - 28.).max(320.);
         let widths = column_widths(card_width);
         let titles = service_column_titles(&self.services_l10n, &self.common, &self.processes_l10n);
@@ -574,14 +583,29 @@ impl Monitor {
             None,
         ];
 
+        let table_left = Rc::new(Cell::new(25.0_f32));
+        let table_left_cap = table_left.clone();
+
         let mut header = horizontal()
-            .h(px(36.))
+            .relative()
+            .h(theme::row_height(36.))
             .flex_shrink_0()
-            .px(px(10.))
+            .px(theme::spx(10.))
+            .bg(rgb(p.table_header_bg))
             .border_b_1()
-            .border_color(rgb(EDGE))
-            .text_size(px(12.))
-            .text_color(rgb(MUTED));
+            .border_color(rgb(p.edge))
+            .text_size(theme::fpx(12.))
+            .text_color(rgb(p.muted))
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        table_left_cap.set(f32::from(bounds.origin.x) + f32::from(theme::spx(10.)))
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
 
         for (col_idx, title) in titles.iter().enumerate() {
             let sort_kind = sort_cols[col_idx];
@@ -600,15 +624,17 @@ impl Monitor {
             let mut cell = horizontal()
                 .id(("svc-col", col_idx))
                 .h_full()
-                .when(col_idx == 2, |d| d.pr(px(14.)).justify_end())
-                .when(col_idx == 5, |d| d.flex_1().min_w(px(100.)).pr(px(12.)))
-                .when(col_idx != 2 && col_idx != 5, |d| d.pr_2())
-                .gap_1()
+                .when(col_idx == 2, |d| d.pr(theme::spx(14.)).justify_end())
+                .when(col_idx == 5, |d| {
+                    d.flex_1().min_w(px(100.)).pr(theme::spx(12.))
+                })
+                .when(col_idx != 2 && col_idx != 5, |d| d.pr(theme::spx(8.)))
+                .gap(theme::spx(4.))
                 .when(col_idx < 5, |d| d.w(px(widths[col_idx])).flex_shrink_0())
-                .when(active, |d| d.text_color(rgb(INK)))
+                .when(active, |d| d.text_color(rgb(p.ink)))
                 .when_some(sort_kind, |d, sort| {
                     d.cursor_pointer()
-                        .hover(|h| h.bg(rgb(0xebf1f6)))
+                        .hover(move |h| h.bg(rgb(p.surface_hover)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.services_ui.sort == sort {
                                 this.services_ui.descending = !this.services_ui.descending;
@@ -635,11 +661,11 @@ impl Monitor {
                             .id("svc-status-filter")
                             .relative()
                             .justify_center()
-                            .size(px(22.))
-                            .rounded(px(4.))
+                            .size(theme::spx(22.))
+                            .rounded(theme::spx(4.))
                             .cursor_pointer()
-                            .when(filter_active, |d| d.bg(rgba(0x006ac724)))
-                            .hover(|h| h.bg(rgb(0xdce6f0)))
+                            .when(filter_active, |d| d.bg(rgba(p.blue_soft_rgba)))
+                            .hover(move |h| h.bg(rgb(p.surface_muted)))
                             .when(!self.services_ui.filter_menu_open, |d| {
                                 d.tooltip(move |_, cx| cx.new(|_| ServiceTip(tip.clone())).into())
                             })
@@ -649,9 +675,9 @@ impl Monitor {
                                     .inset_0(),
                             )
                             .child(if filter_active {
-                                glyph_colored("filter_funnel", 13., BLUE)
+                                scaled_glyph("filter_funnel", 13., p.blue)
                             } else {
-                                glyph_colored("chevron_down", 13., MUTED)
+                                scaled_glyph("chevron_down", 13., p.muted)
                             })
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -671,20 +697,26 @@ impl Monitor {
         let body = if visible.rows.is_empty() {
             let empty_view = if !snap.loaded {
                 div()
-                    .p_5()
-                    .text_color(rgb(MUTED))
+                    .p(theme::spx(20.))
+                    .text_size(theme::fpx(13.))
+                    .text_color(rgb(p.muted))
                     .child(label(&self.services_l10n["loading"]))
             } else if let Some(err) = &snap.error {
-                div().p_5().text_color(rgb(DANGER_RED)).child(err.clone())
+                div()
+                    .p(theme::spx(20.))
+                    .text_size(theme::fpx(13.))
+                    .text_color(rgb(p.red))
+                    .child(err.clone())
             } else {
                 let has_filter = self.services_ui.filter != ServiceFilter::All
                     || !self.services_ui.query.trim().is_empty();
                 horizontal()
-                    .p_5()
-                    .gap_3()
+                    .p(theme::spx(20.))
+                    .gap(theme::spx(12.))
                     .child(
                         div()
-                            .text_color(rgb(MUTED))
+                            .text_size(theme::fpx(13.))
+                            .text_color(rgb(p.muted))
                             .child(label(&self.services_l10n["noMatch"])),
                     )
                     .when(has_filter, |d| {
@@ -692,15 +724,15 @@ impl Monitor {
                             div()
                                 .id("svc-clear-filter")
                                 .cursor_pointer()
-                                .px_2()
-                                .py_1()
+                                .px(theme::spx(8.))
+                                .py(theme::spx(4.))
                                 .rounded_md()
                                 .border_1()
-                                .border_color(rgb(EDGE))
-                                .bg(rgb(0xffffff))
-                                .text_size(px(12.))
-                                .text_color(rgb(BLUE))
-                                .hover(|h| h.bg(rgb(0xe9eff2)))
+                                .border_color(rgb(p.edge))
+                                .bg(rgb(p.card))
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(p.blue))
+                                .hover(move |h| h.bg(rgb(p.row_hover)))
                                 .child(label(&self.services_l10n["clearFilter"]))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.services_ui.filter = ServiceFilter::All;
@@ -720,6 +752,7 @@ impl Monitor {
             let selected = self.services_ui.selected.clone();
             let l10n = Arc::clone(&self.services_l10n);
             let snap_items = snap.clone();
+            let table_left_list = table_left.clone();
 
             let list = uniform_list("services", total_visible, move |range, _, _| {
                 range
@@ -740,9 +773,9 @@ impl Monitor {
                         let st_color = state_color(item.state);
                         let start_label = start_type_label(&l10n, item.start_type);
                         let start_color = match item.start_type {
-                            Some(StartType::Disabled) => AMBER,
-                            Some(StartType::Auto) => INK,
-                            Some(StartType::Manual | StartType::Static) | None => MUTED_CELL,
+                            Some(StartType::Disabled) => p.amber,
+                            Some(StartType::Auto) => p.ink,
+                            Some(StartType::Manual | StartType::Static) | None => p.muted,
                         };
                         let pid_text = if pid > 0 {
                             pid.to_string()
@@ -753,6 +786,7 @@ impl Monitor {
 
                         let left_view = view.clone();
                         let right_view = view.clone();
+                        let row_table_left = table_left_list.clone();
                         let left_key = item_key.clone();
                         let right_key = item_key;
                         let note_max_w = (widths[0] * 0.42).clamp(64., 120.);
@@ -760,13 +794,16 @@ impl Monitor {
                         horizontal()
                             .id(("svc-row", row.index))
                             .relative()
-                            .h(px(30.))
+                            .h(theme::row_height(30.))
                             .w_full()
-                            .px(px(10.))
+                            .px(theme::spx(10.))
+                            .text_size(theme::fpx(13.))
                             .cursor_pointer()
-                            .when(is_selected, |d| d.bg(rgb(0xd9ecfc)))
-                            .when(!is_selected, |d| d.hover(|h| h.bg(rgb(0xe9eff2))))
-                            .when(show_pin_sep, |d| d.border_b_1().border_color(rgb(0xc8cdd8)))
+                            .when(is_selected, |d| d.bg(rgb(p.row_selected)))
+                            .when(!is_selected, |d| d.hover(move |h| h.bg(rgb(p.row_hover))))
+                            .when(show_pin_sep, |d| {
+                                d.border_b_1().border_color(rgb(p.edge_strong))
+                            })
                             .when(is_selected, |d| {
                                 d.child(
                                     div()
@@ -774,16 +811,16 @@ impl Monitor {
                                         .left_0()
                                         .top_0()
                                         .bottom_0()
-                                        .w(px(3.))
-                                        .bg(rgb(BLUE)),
+                                        .w(theme::spx(3.))
+                                        .bg(rgb(p.blue)),
                                 )
                             })
                             .child(
                                 horizontal()
                                     .w(px(widths[0]))
                                     .flex_shrink_0()
-                                    .pr_2()
-                                    .gap(px(6.))
+                                    .pr(theme::spx(8.))
+                                    .gap(theme::spx(6.))
                                     .min_w_0()
                                     .overflow_hidden()
                                     .child(
@@ -791,41 +828,41 @@ impl Monitor {
                                             .min_w_0()
                                             .flex_shrink(1.)
                                             .truncate()
-                                            .text_color(rgb(INK))
+                                            .text_color(rgb(p.ink))
                                             .child(item.display_name.clone()),
                                     )
                                     .when(is_user, |d| {
                                         d.child(
                                             horizontal()
                                                 .flex_shrink_0()
-                                                .h(px(18.))
-                                                .px(px(5.))
-                                                .rounded(px(4.))
-                                                .bg(rgba(0x5c617816))
-                                                .text_size(px(10.))
-                                                .line_height(px(18.))
-                                                .text_color(rgb(MUTED))
-                                                .child("用户"),
+                                                .h(theme::fpx(18.))
+                                                .px(theme::spx(5.))
+                                                .rounded(theme::spx(4.))
+                                                .bg(rgb(p.badge_neutral_bg))
+                                                .text_size(theme::fpx(10.))
+                                                .line_height(theme::fpx(18.))
+                                                .text_color(rgb(p.badge_neutral_fg))
+                                                .child(label(&l10n["scope"]["user"])),
                                         )
                                     })
                                     .when_some(note, |d, note_text| {
                                         d.child(
                                             horizontal()
-                                                .h(px(20.))
-                                                .px(px(6.))
-                                                .gap(px(4.))
-                                                .rounded(px(4.))
-                                                .bg(rgba(0x006ac71c))
-                                                .text_color(rgb(0x0b5cab))
-                                                .text_size(px(11.))
+                                                .h(theme::fpx(20.))
+                                                .px(theme::spx(6.))
+                                                .gap(theme::spx(4.))
+                                                .rounded(theme::spx(4.))
+                                                .bg(rgb(p.badge_info_bg))
+                                                .text_color(rgb(p.badge_info_fg))
+                                                .text_size(theme::fpx(11.))
                                                 .max_w(px(note_max_w))
                                                 .min_w_0()
                                                 .flex_shrink(1.)
-                                                .child(
-                                                    div().flex_shrink_0().child(glyph_colored(
-                                                        "note", 11., 0x0b5cab,
-                                                    )),
-                                                )
+                                                .child(div().flex_shrink_0().child(scaled_glyph(
+                                                    "note",
+                                                    11.,
+                                                    p.badge_info_fg,
+                                                )))
                                                 .child(div().min_w_0().truncate().child(note_text)),
                                         )
                                     })
@@ -834,7 +871,7 @@ impl Monitor {
                                             div()
                                                 .ml_auto()
                                                 .flex_shrink_0()
-                                                .child(glyph_colored("pin", 12., MUTED)),
+                                                .child(scaled_glyph("pin", 12., p.muted)),
                                         )
                                     }),
                             )
@@ -842,40 +879,40 @@ impl Monitor {
                                 div()
                                     .w(px(widths[1]))
                                     .flex_shrink_0()
-                                    .pr_2()
+                                    .pr(theme::spx(8.))
                                     .truncate()
-                                    .text_color(rgb(MUTED_CELL))
+                                    .text_color(rgb(p.muted))
                                     .child(unit),
                             )
                             .child(
                                 div()
                                     .w(px(widths[2]))
                                     .flex_shrink_0()
-                                    .pr(px(14.))
+                                    .pr(theme::spx(14.))
                                     .text_right()
-                                    .text_color(rgb(MUTED_CELL))
+                                    .text_color(rgb(p.muted))
                                     .child(pid_text),
                             )
                             .child(
                                 horizontal()
                                     .w(px(widths[3]))
                                     .flex_shrink_0()
-                                    .pr_2()
-                                    .gap(px(7.))
+                                    .pr(theme::spx(8.))
+                                    .gap(theme::spx(7.))
                                     .child(
                                         div()
-                                            .size(px(7.))
+                                            .size(theme::spx(7.))
                                             .rounded_full()
                                             .flex_shrink_0()
                                             .bg(rgb(st_color)),
                                     )
-                                    .child(div().truncate().text_color(rgb(INK)).child(st_label)),
+                                    .child(div().truncate().text_color(rgb(p.ink)).child(st_label)),
                             )
                             .child(
                                 div()
                                     .w(px(widths[4]))
                                     .flex_shrink_0()
-                                    .pr_2()
+                                    .pr(theme::spx(8.))
                                     .truncate()
                                     .text_color(rgb(start_color))
                                     .child(start_label),
@@ -884,9 +921,9 @@ impl Monitor {
                                 div()
                                     .flex_1()
                                     .min_w(px(100.))
-                                    .pr(px(12.))
+                                    .pr(theme::spx(12.))
                                     .truncate()
-                                    .text_color(rgb(MUTED_CELL))
+                                    .text_color(rgb(p.muted))
                                     .child(desc_text),
                             )
                             .on_mouse_down(MouseButton::Left, move |event, _, cx| {
@@ -903,7 +940,11 @@ impl Monitor {
                                 });
                             })
                             .on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                                let col = column_at_x(f32::from(event.position.x), 25., widths);
+                                let col = column_at_x(
+                                    f32::from(event.position.x),
+                                    row_table_left.get(),
+                                    widths,
+                                );
                                 let pos = event.position;
                                 let _ = right_view.update(cx, |this, cx| {
                                     this.search = false;
@@ -942,25 +983,25 @@ impl Monitor {
             .replace("{total}", &snap.total.to_string());
 
         let card_footer = horizontal()
-            .h(px(32.))
+            .h(theme::row_height(32.))
             .flex_shrink_0()
-            .px(px(12.))
+            .px(theme::spx(12.))
             .justify_between()
             .border_t_1()
-            .border_color(rgb(EDGE))
-            .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .border_color(rgb(p.edge))
+            .text_size(theme::fpx(12.))
+            .text_color(rgb(p.muted))
             .child(summary_text)
-            .child(MANAGE_HINT);
+            .child(label(&self.services_l10n["manageHint"]));
 
         column()
             .flex_1()
             .min_h_0()
             .border_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .rounded_lg()
             .overflow_hidden()
-            .bg(rgba(0xffffffa8))
+            .bg(rgba(p.card_subtle_rgba))
             .child(header)
             .child(body)
             .child(card_footer)
@@ -971,10 +1012,13 @@ impl Monitor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = theme::palette();
         let viewport = window.viewport_size();
         let bounds = self.services_ui.filter_button_bounds.get();
-        let menu_w = px(140.);
-        let est_h = px(100.);
+        let scale = theme::ui_scale().max(theme::font_ratio());
+        let menu_w = px(140. * scale);
+        let row_h = f32::from(theme::row_height(30.));
+        let est_h = px(3. * row_h + 16. * theme::ui_scale());
         let left = (bounds.right() - menu_w)
             .min(viewport.width - menu_w - px(14.))
             .max(px(14.));
@@ -1005,11 +1049,11 @@ impl Monitor {
             .top(top)
             .left(left)
             .w(menu_w)
-            .p_1()
+            .p(theme::spx(4.))
             .occlude()
-            .bg(rgb(0xfafafc))
+            .bg(rgb(p.menu_bg))
             .border_1()
-            .border_color(rgb(0xd4d6dd))
+            .border_color(rgb(p.edge_strong))
             .rounded_lg()
             .shadow_md()
             .on_mouse_down_out(
@@ -1025,23 +1069,23 @@ impl Monitor {
                 let checked = self.services_ui.filter == opt;
                 horizontal()
                     .id(("svc-filter-opt", i))
-                    .h(px(30.))
-                    .px_2()
-                    .gap_2()
+                    .h(theme::row_height(30.))
+                    .px(theme::spx(8.))
+                    .gap(theme::spx(8.))
                     .rounded_md()
                     .cursor_pointer()
-                    .hover(|h| h.bg(rgb(0xe8edf3)))
+                    .hover(move |h| h.bg(rgb(p.menu_hover)))
                     .child(
                         div()
-                            .w(px(16.))
+                            .w(theme::spx(16.))
                             .flex()
                             .justify_center()
-                            .when(checked, |d| d.child(glyph_colored("check", 14., BLUE))),
+                            .when(checked, |d| d.child(scaled_glyph("check", 14., p.blue))),
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .when(checked, |d| d.text_color(rgb(BLUE)))
+                            .text_size(theme::fpx(12.5))
+                            .text_color(rgb(if checked { p.blue } else { p.ink }))
                             .child(title),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1072,6 +1116,7 @@ impl Monitor {
             return div().into_any_element();
         };
 
+        let p = theme::palette();
         let viewport = window.viewport_size();
         let vw = f32::from(viewport.width);
         let vh = f32::from(viewport.height);
@@ -1081,11 +1126,15 @@ impl Monitor {
         let existing_note = self.services_ui.marks.note(&mark_key).map(str::to_owned);
         let has_note = existing_note.is_some();
 
+        let scale = theme::ui_scale().max(theme::font_ratio());
+        let ui_scale = theme::ui_scale();
+        let menu_w = MENU_WIDTH * scale;
+        let sub_w = COPY_SUBMENU_WIDTH * scale;
+        let row_h = f32::from(theme::row_height(30.));
+        let div_h = 9. * ui_scale;
         let item_count = if has_note { 13 } else { 12 };
-        let est_h = item_count as f32 * 30. + 4. * 9. + 10.;
-        let left = f32::from(menu.position.x)
-            .min(vw - MENU_WIDTH - 14.)
-            .max(14.);
+        let est_h = item_count as f32 * row_h + 4. * div_h + 10. * ui_scale;
+        let left = f32::from(menu.position.x).min(vw - menu_w - 14.).max(14.);
         let top = f32::from(menu.position.y).min(vh - est_h - 14.).max(14.);
 
         let busy = self.services_ui.busy;
@@ -1123,12 +1172,12 @@ impl Monitor {
             .absolute()
             .top(px(top))
             .left(px(left))
-            .w(px(MENU_WIDTH))
-            .p_1()
+            .w(px(menu_w))
+            .p(theme::spx(4.))
             .occlude()
-            .bg(rgb(0xfafafc))
+            .bg(rgb(p.menu_bg))
             .border_1()
-            .border_color(rgb(0xd4d6dd))
+            .border_color(rgb(p.edge_strong))
             .rounded_lg()
             .shadow_md()
             .child({
@@ -1178,10 +1227,10 @@ impl Monitor {
             let disp = item.display_name.clone();
             let mut row = menu_item_shell(("svc-ctx", idx), enabled, false)
                 .on_hover(close_copy_hover(cx))
-                .child(glyph_colored(
+                .child(scaled_glyph(
                     icon,
                     14.,
-                    if enabled { INK } else { DISABLED_INK },
+                    if enabled { p.ink } else { p.disabled },
                 ))
                 .child(div().flex_1().child(text));
             if enabled {
@@ -1224,13 +1273,19 @@ impl Monitor {
             let current_st = item.start_type;
             let mut row = menu_item_shell(("svc-ctx", 10 + idx), enabled, false)
                 .on_hover(close_copy_hover(cx))
-                .child(div().w(px(14.)).flex().justify_center().when(checked, |d| {
-                    d.child(glyph_colored(
-                        "check",
-                        13.,
-                        if enabled { BLUE } else { DISABLED_INK },
-                    ))
-                }))
+                .child(
+                    div()
+                        .w(theme::spx(14.))
+                        .flex()
+                        .justify_center()
+                        .when(checked, |d| {
+                            d.child(scaled_glyph(
+                                "check",
+                                13.,
+                                if enabled { p.blue } else { p.disabled },
+                            ))
+                        }),
+                )
                 .child(div().flex_1().child(title));
             if enabled {
                 row = row.on_click(cx.listener(move |this, _, _, cx| {
@@ -1260,10 +1315,10 @@ impl Monitor {
             let pid = item.pid;
             let mut row = menu_item_shell(("svc-ctx", 20), can_go_to, false)
                 .on_hover(close_copy_hover(cx))
-                .child(glyph_colored(
+                .child(scaled_glyph(
                     "go_to",
                     14.,
-                    if can_go_to { INK } else { DISABLED_INK },
+                    if can_go_to { p.ink } else { p.disabled },
                 ))
                 .child(div().flex_1().child(label(&self.common["goToProcess"])));
             if can_go_to {
@@ -1279,10 +1334,10 @@ impl Monitor {
         {
             let mut row = menu_item_shell(("svc-ctx", 21), can_open_loc, false)
                 .on_hover(close_copy_hover(cx))
-                .child(glyph_colored(
+                .child(scaled_glyph(
                     "folder",
                     14.,
-                    if can_open_loc { INK } else { DISABLED_INK },
+                    if can_open_loc { p.ink } else { p.disabled },
                 ))
                 .child(
                     div()
@@ -1301,10 +1356,10 @@ impl Monitor {
         // 9: Copy submenu trigger
         {
             let copy_row = menu_item_shell(("svc-ctx", 22), true, false)
-                .when(menu.copy_open, |d| d.bg(rgb(0xe8edf3)))
-                .child(glyph_colored("copy", 14., INK))
+                .when(menu.copy_open, |d| d.bg(rgb(p.menu_hover)))
+                .child(scaled_glyph("copy", 14., p.ink))
                 .child(div().flex_1().child(label(&self.common["edit"]["copy"])))
-                .child(glyph_colored("chevron_right", 13., MUTED))
+                .child(scaled_glyph("chevron_right", 13., p.muted))
                 .on_hover(cx.listener(|this, over: &bool, _, cx| {
                     if *over
                         && let Some(m) = &mut this.services_ui.context_menu
@@ -1329,10 +1384,10 @@ impl Monitor {
         {
             let mut row = menu_item_shell(("svc-ctx", 30), can_delete, true)
                 .on_hover(close_copy_hover(cx))
-                .child(glyph_colored(
+                .child(scaled_glyph(
                     "trash",
                     14.,
-                    if can_delete { DANGER_RED } else { DISABLED_INK },
+                    if can_delete { p.red } else { p.disabled },
                 ))
                 .child(div().flex_1().child(label(&self.common["delete"])));
             if can_delete {
@@ -1360,10 +1415,10 @@ impl Monitor {
         {
             let pin_key = mark_key.clone();
             let row = menu_item_shell(("svc-ctx", 40), true, false)
-                .child(glyph_colored(
+                .child(scaled_glyph(
                     if is_pinned { "unpin" } else { "pin" },
                     14.,
-                    INK,
+                    p.ink,
                 ))
                 .child(div().flex_1().child(label(
                     &self.common["marks"][if is_pinned { "unpin" } else { "pin" }],
@@ -1386,7 +1441,7 @@ impl Monitor {
             let note_disp = item.display_name.clone();
             let draft = existing_note.unwrap_or_default();
             let row = menu_item_shell(("svc-ctx", 41), true, false)
-                .child(glyph_colored("note", 14., INK))
+                .child(scaled_glyph("note", 14., p.ink))
                 .child(div().flex_1().child(label(
                     &self.common["marks"][if has_note { "editNote" } else { "addNote" }],
                 )))
@@ -1410,7 +1465,7 @@ impl Monitor {
         if has_note {
             let del_note_key = mark_key;
             let row = menu_item_shell(("svc-ctx", 42), true, false)
-                .child(glyph_colored("trash", 14., INK))
+                .child(scaled_glyph("trash", 14., p.ink))
                 .child(
                     div()
                         .flex_1()
@@ -1432,13 +1487,13 @@ impl Monitor {
             return panel.into_any_element();
         }
 
-        let copy_item_top = top + 4. + 8. * 30. + 2. * 9.;
+        let copy_item_top = top + 4. * ui_scale + 8. * row_h + 2. * div_h;
         let sub_count = if col_cell.is_some() { 4 } else { 3 };
-        let sub_h = sub_count as f32 * 30. + 9. + 10.;
-        let sub_left = if left + MENU_WIDTH + 4. + COPY_SUBMENU_WIDTH <= vw - 14. {
-            left + MENU_WIDTH + 4.
+        let sub_h = sub_count as f32 * row_h + div_h + 10. * ui_scale;
+        let sub_left = if left + menu_w + 4. + sub_w <= vw - 14. {
+            left + menu_w + 4.
         } else {
-            (left - COPY_SUBMENU_WIDTH - 4.).max(14.)
+            (left - sub_w - 4.).max(14.)
         };
         let sub_top = copy_item_top.min(vh - sub_h - 14.).max(14.);
 
@@ -1447,12 +1502,12 @@ impl Monitor {
             .absolute()
             .top(px(sub_top))
             .left(px(sub_left))
-            .w(px(COPY_SUBMENU_WIDTH))
-            .p_1()
+            .w(px(sub_w))
+            .p(theme::spx(4.))
             .occlude()
-            .bg(rgb(0xfafafc))
+            .bg(rgb(p.menu_bg))
             .border_1()
-            .border_color(rgb(0xd4d6dd))
+            .border_color(rgb(p.edge_strong))
             .rounded_lg()
             .shadow_md()
             .child({
@@ -1500,8 +1555,8 @@ impl Monitor {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_size(theme::fpx(11.))
+                            .text_color(rgb(p.muted))
                             .child("Ctrl+C"),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1543,8 +1598,8 @@ impl Monitor {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_size(theme::fpx(11.))
+                            .text_color(rgb(p.muted))
                             .child("Ctrl+Shift+C"),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1567,8 +1622,9 @@ impl Monitor {
         modal: DeleteModal,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = theme::palette();
         let title = if modal.scope == ServiceScope::User {
-            format!("删除用户服务 {}？", modal.display_name)
+            label(&self.services_l10n["delete"]["userTitle"]).replace("{name}", &modal.display_name)
         } else {
             label(&self.services_l10n["delete"]["title"]).replace("{name}", &modal.display_name)
         };
@@ -1578,7 +1634,7 @@ impl Monitor {
             .id("svc-delete-backdrop")
             .absolute()
             .inset_0()
-            .bg(rgba(0x00000048))
+            .bg(rgba(p.modal_scrim_rgba))
             .flex()
             .items_center()
             .justify_center()
@@ -1595,66 +1651,87 @@ impl Monitor {
             .child(
                 column()
                     .id("svc-delete-modal")
-                    .w(px(430.))
-                    .p_5()
-                    .gap_3()
+                    .w(theme::spx(430.))
+                    .p(theme::spx(20.))
+                    .gap(theme::spx(12.))
                     .rounded_xl()
-                    .bg(rgb(0xfafafc))
+                    .bg(rgb(p.card))
                     .border_1()
-                    .border_color(rgb(0xd4d6dd))
+                    .border_color(rgb(p.edge_strong))
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(theme::fpx(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(p.ink))
                             .child(title),
                     )
-                    .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(body))
+                    .child(
+                        div()
+                            .text_size(theme::fpx(13.))
+                            .text_color(rgb(p.muted))
+                            .child(body),
+                    )
+                    .when_some(modal.fragment_path.clone(), |d, path| {
+                        d.child(
+                            div()
+                                .px(theme::spx(10.))
+                                .py(theme::spx(6.))
+                                .rounded_md()
+                                .bg(rgb(p.panel))
+                                .border_1()
+                                .border_color(rgb(p.edge))
+                                .font_family(theme::mono_font())
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(p.muted))
+                                .child(path),
+                        )
+                    })
                     .when(modal.running, |d| {
                         d.child(
                             div()
-                                .p_3()
+                                .p(theme::spx(12.))
                                 .rounded_md()
-                                .bg(rgba(0xc27a0018))
+                                .bg(rgb(p.amber_bg))
                                 .border_1()
-                                .border_color(rgba(0xc27a0055))
-                                .text_size(px(12.))
-                                .text_color(rgb(0x9a5b00))
-                                .child(DELETE_RUNNING_HINT),
+                                .border_color(rgb(p.amber_edge))
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(p.amber))
+                                .child(label(&self.services_l10n["delete"]["runningHint"])),
                         )
                     })
                     .when(modal.is_system_unit, |d| {
                         d.child(
                             div()
-                                .p_3()
+                                .p(theme::spx(12.))
                                 .rounded_md()
-                                .bg(rgba(0xc42b1c18))
+                                .bg(rgb(p.red_bg))
                                 .border_1()
-                                .border_color(rgba(0xc42b1c55))
-                                .text_size(px(12.))
-                                .text_color(rgb(DANGER_RED_HOVER))
-                                .child(DELETE_SYSTEM_HINT),
+                                .border_color(rgb(p.red_edge))
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(p.red))
+                                .child(label(&self.services_l10n["delete"]["systemHint"])),
                         )
                     })
                     .child(
                         horizontal()
                             .justify_end()
-                            .gap_2()
-                            .mt_2()
+                            .gap(theme::spx(8.))
+                            .mt(theme::spx(8.))
                             .child(
                                 div()
                                     .id("svc-delete-cancel")
-                                    .px_3()
-                                    .py(px(6.))
+                                    .px(theme::spx(12.))
+                                    .py(theme::spx(6.))
                                     .rounded_md()
                                     .border_1()
-                                    .border_color(rgb(EDGE))
-                                    .bg(rgb(0xffffff))
+                                    .border_color(rgb(p.edge))
+                                    .bg(rgb(p.card))
+                                    .text_color(rgb(p.ink))
                                     .cursor_pointer()
-                                    .hover(|h| h.bg(rgb(0xf0f2f5)))
-                                    .text_size(px(12.5))
+                                    .hover(move |h| h.bg(rgb(p.surface_hover)))
+                                    .text_size(theme::fpx(12.5))
                                     .child(label(&self.common["cancel"]))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.services_ui.delete_modal = None;
@@ -1664,14 +1741,14 @@ impl Monitor {
                             .child(
                                 div()
                                     .id("svc-delete-confirm")
-                                    .px_3()
-                                    .py(px(6.))
+                                    .px(theme::spx(12.))
+                                    .py(theme::spx(6.))
                                     .rounded_md()
-                                    .bg(rgb(DANGER_RED))
-                                    .text_color(rgb(0xffffff))
+                                    .bg(rgb(p.red))
+                                    .text_color(rgb(p.on_accent))
                                     .cursor_pointer()
-                                    .hover(|h| h.bg(rgb(DANGER_RED_HOVER)))
-                                    .text_size(px(12.5))
+                                    .hover(move |h| h.opacity(0.88))
+                                    .text_size(theme::fpx(12.5))
                                     .child(label(&self.common["delete"]))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.services_ui.delete_modal = None;
@@ -1693,19 +1770,20 @@ impl Monitor {
         modal: NoteModal,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = theme::palette();
         let count = modal.draft.chars().count();
         let placeholder = label(&self.common["marks"]["placeholder"]);
-        let subtitle = if modal.key.scope == ServiceScope::User {
-            format!("{} · {}（用户）", modal.display_name, modal.key.unit)
+        let unit_label = if modal.key.scope == ServiceScope::User {
+            label(&self.services_l10n["scope"]["unitWithUser"]).replace("{unit}", &modal.key.unit)
         } else {
-            format!("{} · {}", modal.display_name, modal.key.unit)
+            modal.key.unit.clone()
         };
 
         div()
             .id("svc-note-backdrop")
             .absolute()
             .inset_0()
-            .bg(rgba(0x00000048))
+            .bg(rgba(p.modal_scrim_rgba))
             .flex()
             .items_center()
             .justify_center()
@@ -1720,28 +1798,38 @@ impl Monitor {
             .child(
                 column()
                     .id("svc-note-modal")
-                    .w(px(420.))
-                    .p_5()
-                    .gap_3()
+                    .w(theme::spx(420.))
+                    .p(theme::spx(20.))
+                    .gap(theme::spx(12.))
                     .rounded_xl()
-                    .bg(rgb(0xfafafc))
+                    .bg(rgb(p.card))
                     .border_1()
-                    .border_color(rgb(0xd4d6dd))
+                    .border_color(rgb(p.edge_strong))
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(theme::fpx(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(p.ink))
                             .child(label(&self.common["marks"]["note"])),
                     )
                     .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .truncate()
-                            .child(subtitle),
+                        horizontal()
+                            .gap(theme::spx(4.))
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_size(theme::fpx(12.))
+                            .text_color(rgb(p.muted))
+                            .child(div().min_w_0().truncate().child(modal.display_name.clone()))
+                            .child("·")
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(theme::mono_font())
+                                    .child(unit_label),
+                            ),
                     )
                     .child(
                         horizontal()
@@ -1753,15 +1841,16 @@ impl Monitor {
                                     cx.notify();
                                 }),
                             )
-                            .min_h(px(64.))
+                            .min_h(theme::spx(64.))
                             .items_start()
-                            .py_2()
-                            .px_3()
+                            .py(theme::spx(8.))
+                            .px(theme::spx(12.))
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(BLUE))
-                            .bg(rgb(0xffffff))
-                            .text_size(px(13.))
+                            .border_color(rgb(p.blue))
+                            .bg(rgb(p.input_bg))
+                            .text_color(rgb(p.ink))
+                            .text_size(theme::fpx(13.))
                             .child(
                                 div()
                                     .relative()
@@ -1777,16 +1866,16 @@ impl Monitor {
                                         d.child(
                                             div()
                                                 .w(px(1.5))
-                                                .h(px(16.))
-                                                .mt(px(1.))
-                                                .mr(px(2.))
-                                                .bg(rgb(BLUE)),
+                                                .h(theme::fpx(16.))
+                                                .mt(theme::spx(1.))
+                                                .mr(theme::spx(2.))
+                                                .bg(rgb(p.blue)),
                                         )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_color(rgb(0x858aa2))
+                                                .text_color(rgb(p.placeholder))
                                                 .child(placeholder),
                                         )
                                     })
@@ -1797,27 +1886,27 @@ impl Monitor {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_size(theme::fpx(11.))
+                            .text_color(rgb(p.muted))
                             .text_right()
                             .child(format!("{count}/{NOTE_MAX_CHARS}")),
                     )
                     .child(
                         horizontal()
                             .items_center()
-                            .mt_1()
+                            .mt(theme::spx(4.))
                             .when(modal.had_note, |d| {
                                 let key = modal.key.mark_key();
                                 d.child(
                                     div()
                                         .id("svc-note-delete")
-                                        .px_2()
-                                        .py(px(6.))
+                                        .px(theme::spx(8.))
+                                        .py(theme::spx(6.))
                                         .rounded_md()
                                         .cursor_pointer()
-                                        .hover(|h| h.bg(rgba(0xc42b1c14)))
-                                        .text_size(px(12.5))
-                                        .text_color(rgb(DANGER_RED))
+                                        .hover(move |h| h.bg(rgb(p.red_bg)))
+                                        .text_size(theme::fpx(12.5))
+                                        .text_color(rgb(p.red))
                                         .child(label(&self.common["marks"]["deleteNote"]))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.services_ui.note_modal = None;
@@ -1834,19 +1923,20 @@ impl Monitor {
                             .child(div().flex_1())
                             .child(
                                 horizontal()
-                                    .gap_2()
+                                    .gap(theme::spx(8.))
                                     .child(
                                         div()
                                             .id("svc-note-cancel")
-                                            .px_3()
-                                            .py(px(6.))
+                                            .px(theme::spx(12.))
+                                            .py(theme::spx(6.))
                                             .rounded_md()
                                             .border_1()
-                                            .border_color(rgb(EDGE))
-                                            .bg(rgb(0xffffff))
+                                            .border_color(rgb(p.edge))
+                                            .bg(rgb(p.card))
+                                            .text_color(rgb(p.ink))
                                             .cursor_pointer()
-                                            .hover(|h| h.bg(rgb(0xf0f2f5)))
-                                            .text_size(px(12.5))
+                                            .hover(move |h| h.bg(rgb(p.surface_hover)))
+                                            .text_size(theme::fpx(12.5))
                                             .child(label(&self.common["cancel"]))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.services_ui.note_modal = None;
@@ -1858,14 +1948,14 @@ impl Monitor {
                                         let draft = modal.draft;
                                         div()
                                             .id("svc-note-save")
-                                            .px_3()
-                                            .py(px(6.))
+                                            .px(theme::spx(12.))
+                                            .py(theme::spx(6.))
                                             .rounded_md()
-                                            .bg(rgb(BLUE))
-                                            .text_color(rgb(0xffffff))
+                                            .bg(rgb(p.blue))
+                                            .text_color(rgb(p.on_accent))
                                             .cursor_pointer()
-                                            .hover(|h| h.bg(rgb(0x005aa8)))
-                                            .text_size(px(12.5))
+                                            .hover(move |h| h.opacity(0.88))
+                                            .text_size(theme::fpx(12.5))
                                             .child(label(&self.common["marks"]["save"]))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.services_ui.note_modal = None;
@@ -1884,31 +1974,32 @@ impl Monitor {
     }
 
     pub(super) fn service_toast(&self, toast: &Toast) -> gpui::Div {
+        let p = theme::palette();
         div()
             .absolute()
-            .bottom(px(44.))
+            .bottom(theme::spx(44.))
             .left_0()
             .right_0()
             .flex()
             .justify_center()
             .child(
                 div()
-                    .max_w(px(540.))
-                    .px_3()
-                    .py_2()
+                    .max_w(theme::spx(540.))
+                    .px(theme::spx(12.))
+                    .py(theme::spx(8.))
                     .rounded_lg()
                     .shadow_md()
                     .border_1()
-                    .text_size(px(12.5))
+                    .text_size(theme::fpx(12.5))
                     .when(toast.is_error, |d| {
-                        d.bg(rgb(0xfef2f2))
-                            .border_color(rgb(0xf5c2c0))
-                            .text_color(rgb(DANGER_RED_HOVER))
+                        d.bg(rgb(p.red_bg))
+                            .border_color(rgb(p.red_edge))
+                            .text_color(rgb(p.red))
                     })
                     .when(!toast.is_error, |d| {
-                        d.bg(rgb(0xfafafc))
-                            .border_color(rgb(0xd4d6dd))
-                            .text_color(rgb(INK))
+                        d.bg(rgb(p.menu_bg))
+                            .border_color(rgb(p.edge_strong))
+                            .text_color(rgb(p.ink))
                     })
                     .child(toast.text.clone()),
             )
@@ -1952,6 +2043,10 @@ mod tests {
         v.rows.iter().map(|r| r.index).collect()
     }
 
+    fn test_services_l10n() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../../locales/zh-CN/services.json")).unwrap()
+    }
+
     fn test_marks(tag: &str) -> (ServiceMarks, std::path::PathBuf) {
         let dir = env::temp_dir().join(format!("argus-svc-ui-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1988,6 +2083,7 @@ mod tests {
             ),
         ];
 
+        let l10n = test_services_l10n();
         let (mut marks, dir) = test_marks("filter");
         marks.set_note("cups.service", "printer queue").unwrap();
 
@@ -1998,6 +2094,7 @@ mod tests {
             "",
             ServiceSort::DisplayName,
             false,
+            &l10n,
         );
         assert_eq!(row_indices(&running), vec![2, 0]);
 
@@ -2008,6 +2105,7 @@ mod tests {
             "",
             ServiceSort::DisplayName,
             false,
+            &l10n,
         );
         assert_eq!(row_indices(&stopped), vec![1]);
 
@@ -2018,6 +2116,7 @@ mod tests {
             "412 openssh",
             ServiceSort::DisplayName,
             false,
+            &l10n,
         );
         assert_eq!(row_indices(&by_pid_and_desc), vec![0]);
 
@@ -2028,6 +2127,7 @@ mod tests {
             "cups printer",
             ServiceSort::DisplayName,
             false,
+            &l10n,
         );
         assert_eq!(row_indices(&by_note), vec![1]);
 
@@ -2038,6 +2138,7 @@ mod tests {
             "0",
             ServiceSort::DisplayName,
             false,
+            &l10n,
         );
         assert!(zero_pid.rows.is_empty());
 
@@ -2072,6 +2173,7 @@ mod tests {
                 "",
             ),
         ];
+        let l10n = test_services_l10n();
         let (mut marks, dir) = test_marks("sort");
 
         assert_eq!(
@@ -2081,7 +2183,8 @@ mod tests {
                 ServiceFilter::All,
                 "",
                 ServiceSort::DisplayName,
-                false
+                false,
+                &l10n,
             )),
             vec![1, 0, 2]
         );
@@ -2092,7 +2195,8 @@ mod tests {
                 ServiceFilter::All,
                 "",
                 ServiceSort::DisplayName,
-                true
+                true,
+                &l10n,
             )),
             vec![2, 0, 1]
         );
@@ -2103,7 +2207,8 @@ mod tests {
                 ServiceFilter::All,
                 "",
                 ServiceSort::Name,
-                false
+                false,
+                &l10n,
             )),
             vec![1, 0, 2]
         );
@@ -2114,7 +2219,8 @@ mod tests {
                 ServiceFilter::All,
                 "",
                 ServiceSort::Pid,
-                true
+                true,
+                &l10n,
             )),
             vec![0, 1, 2]
         );
@@ -2125,7 +2231,8 @@ mod tests {
                 ServiceFilter::All,
                 "",
                 ServiceSort::Pid,
-                false
+                false,
+                &l10n,
             )),
             vec![2, 1, 0]
         );
@@ -2137,7 +2244,8 @@ mod tests {
                 ServiceFilter::All,
                 "",
                 ServiceSort::State,
-                false
+                false,
+                &l10n,
             )),
             vec![2, 1, 0]
         );
@@ -2148,7 +2256,8 @@ mod tests {
                 ServiceFilter::All,
                 "",
                 ServiceSort::State,
-                true
+                true,
+                &l10n,
             )),
             vec![0, 1, 2]
         );
@@ -2160,7 +2269,8 @@ mod tests {
                 ServiceFilter::All,
                 "",
                 ServiceSort::StartType,
-                false
+                false,
+                &l10n,
             )),
             vec![1, 2, 0]
         );
@@ -2171,7 +2281,8 @@ mod tests {
                 ServiceFilter::All,
                 "",
                 ServiceSort::StartType,
-                true
+                true,
+                &l10n,
             )),
             vec![0, 2, 1]
         );
@@ -2185,6 +2296,7 @@ mod tests {
             "",
             ServiceSort::DisplayName,
             false,
+            &l10n,
         );
         assert_eq!(row_indices(&pinned), vec![0, 2, 1]);
         assert_eq!(pinned.last_pinned_index, Some(1));
@@ -2262,6 +2374,7 @@ mod tests {
         );
         user_pipewire.scope = ServiceScope::User;
 
+        let l10n = test_services_l10n();
         let items = vec![user_dbus.clone(), sys_dbus.clone(), user_pipewire.clone()];
         let (mut marks, dir) = test_marks("scope");
 
@@ -2272,6 +2385,7 @@ mod tests {
             "",
             ServiceSort::DisplayName,
             false,
+            &l10n,
         );
         // System precedes User on equal unit/display_name tie
         assert_eq!(row_indices(&all), vec![1, 0, 2]);
@@ -2283,6 +2397,7 @@ mod tests {
             "用户",
             ServiceSort::DisplayName,
             false,
+            &l10n,
         );
         assert_eq!(row_indices(&only_user), vec![0, 2]);
 
@@ -2293,8 +2408,21 @@ mod tests {
             "user dbus",
             ServiceSort::DisplayName,
             false,
+            &l10n,
         );
         assert_eq!(row_indices(&only_user_en), vec![0]);
+
+        let de_l10n = serde_json::json!({ "scope": { "user": "Benutzer" } });
+        let only_user_de = visible_services(
+            &items,
+            &marks,
+            ServiceFilter::All,
+            "benutzer",
+            ServiceSort::DisplayName,
+            false,
+            &de_l10n,
+        );
+        assert_eq!(row_indices(&only_user_de), vec![0, 2]);
 
         let only_sys = visible_services(
             &items,
@@ -2303,6 +2431,7 @@ mod tests {
             "系统",
             ServiceSort::DisplayName,
             false,
+            &l10n,
         );
         assert_eq!(row_indices(&only_sys), vec![1]);
 
@@ -2323,6 +2452,7 @@ mod tests {
             "",
             ServiceSort::DisplayName,
             false,
+            &l10n,
         );
         assert_eq!(row_indices(&pinned_order), vec![0, 1, 2]);
         assert_eq!(pinned_order.last_pinned_index, Some(0));

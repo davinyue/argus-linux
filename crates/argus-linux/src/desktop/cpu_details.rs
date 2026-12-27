@@ -3,46 +3,70 @@ use crate::cpu::Thread;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn section(title: String, summary: String) -> gpui::Div {
+    let p = super::theme::palette();
     column()
         .flex_shrink_0()
-        .p_4()
+        .p(super::theme::spx(16.))
         .gap_3()
-        .bg(gpui::rgba(0xffffff80))
+        .bg(gpui::rgba(p.card_subtle_rgba))
         .border_1()
-        .border_color(rgb(EDGE))
+        .border_color(rgb(p.edge))
         .rounded_lg()
+        .text_color(rgb(p.ink))
         .child(
-            horizontal().justify_between().child(title).child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
-                    .child(summary),
-            ),
+            horizontal()
+                .justify_between()
+                .child(div().text_size(super::theme::fpx(14.)).child(title))
+                .child(
+                    div()
+                        .text_size(super::theme::fpx(12.))
+                        .text_color(rgb(p.muted))
+                        .child(summary),
+                ),
         )
 }
 fn pair(title: String, value: String) -> gpui::Div {
+    let p = super::theme::palette();
     horizontal()
-        .h(px(24.))
-        .child(div().w(px(124.)).text_color(rgb(MUTED)).child(title))
-        .child(value)
+        .min_h(super::theme::spx(24.))
+        .text_size(super::theme::fpx(13.))
+        .child(
+            div()
+                .w(super::theme::spx(124.))
+                .text_color(rgb(p.muted))
+                .child(title),
+        )
+        .child(div().text_color(rgb(p.ink)).child(value))
 }
 fn metric(title: String, value: String) -> gpui::Div {
+    let p = super::theme::palette();
     column()
         .flex_1()
         .gap_1()
-        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(title))
-        .child(div().text_size(px(15.)).child(value))
+        .child(
+            div()
+                .text_size(super::theme::fpx(11.))
+                .text_color(rgb(p.muted))
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(super::theme::fpx(15.))
+                .text_color(rgb(p.ink))
+                .child(value),
+        )
 }
 fn table_row(values: Vec<String>, head: bool) -> gpui::Div {
+    let p = super::theme::palette();
     horizontal()
-        .h(px(32.))
+        .min_h(super::theme::spx(32.))
         .border_b_1()
-        .border_color(rgb(EDGE))
-        .text_size(px(12.))
-        .when(head, |d| d.text_color(rgb(MUTED)))
+        .border_color(rgb(p.edge))
+        .text_size(super::theme::fpx(12.))
+        .text_color(rgb(if head { p.muted } else { p.ink }))
         .children(values.into_iter().enumerate().map(|(i, v)| {
             div()
-                .px_2()
+                .px(super::theme::spx(8.))
                 .flex_1()
                 .when(i > 0, |d| d.text_right())
                 .child(v)
@@ -64,6 +88,10 @@ fn range(values: impl Iterator<Item = f64>, unit: &str) -> String {
 }
 impl Monitor {
     pub(super) fn cpu_details(&self) -> gpui::Div {
+        let p = super::theme::palette();
+        let dark = super::theme::is_dark();
+        let outline = if dark { 0x2a5475 } else { 0x83c9f6 };
+        let secondary_line = if dark { 0x7ca6d1 } else { 0x7197c0 };
         let h = &self.sample.hw;
         let cpu = &h.telemetry;
         let c = &self.perf["cpu"];
@@ -94,21 +122,27 @@ impl Monitor {
             info = info.child(pair(title(key), value));
         }
         let info = section(title("sectionInfo"), String::new()).child(
-            info.child(div().text_color(rgb(MUTED)).child(title("instructions")))
-                .child(
-                    horizontal()
-                        .flex_wrap()
-                        .gap_1()
-                        .children(cpu.flags.iter().map(|flag| {
-                            div()
-                                .px_1()
-                                .bg(rgb(0xebedf0))
-                                .rounded_sm()
-                                .text_size(px(11.))
-                                .text_color(rgb(MUTED))
-                                .child(flag.clone())
-                        })),
-                ),
+            info.child(
+                div()
+                    .text_size(super::theme::fpx(13.))
+                    .text_color(rgb(p.muted))
+                    .child(title("instructions")),
+            )
+            .child(
+                horizontal()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(cpu.flags.iter().map(|flag| {
+                        div()
+                            .px(super::theme::spx(4.))
+                            .py(super::theme::spx(1.))
+                            .bg(rgb(p.surface_pill))
+                            .rounded_sm()
+                            .text_size(super::theme::fpx(11.))
+                            .text_color(rgb(p.muted))
+                            .child(flag.clone())
+                    })),
+            ),
         );
         let series = |i: usize| {
             self.cpu_ui
@@ -135,11 +169,11 @@ impl Monitor {
             };
             let mut plot = div()
                 .relative()
-                .h(px(170.))
+                .h(super::theme::spx(170.))
                 .rounded_sm()
                 .border_1()
-                .border_color(rgb(0x83c9f6))
-                .bg(rgb(0xf9f9fa));
+                .border_color(rgb(outline))
+                .bg(rgb(p.panel));
             if values.iter().all(Option::is_none) {
                 plot = plot.child(
                     div()
@@ -151,21 +185,23 @@ impl Monitor {
                         .child(missing.clone()),
                 );
             }
-            plot = plot.child(chart(values, COLORS[0], max, true));
+            plot = plot.child(chart(values, p.colors[0], max, true));
             if i == 1 {
-                plot = plot.child(div().absolute().inset_0().child(chart(
+                plot = plot.child(div().absolute().inset_0().child(crate::chart::chart_line(
                     series(2),
-                    0x7197c0,
+                    secondary_line,
                     max,
                     false,
+                    true,
+                    true,
                 )));
             }
             graphs = graphs.child(
                 column()
                     .flex_1()
                     .gap_1()
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
+                    .text_size(super::theme::fpx(11.))
+                    .text_color(rgb(p.muted))
                     .child(
                         horizontal()
                             .justify_between()

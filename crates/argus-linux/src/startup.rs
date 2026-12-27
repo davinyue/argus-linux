@@ -39,6 +39,25 @@ pub enum StartupLocation {
 }
 
 impl StartupLocation {
+    pub const fn l10n_key(self) -> &'static str {
+        match self {
+            Self::UserAutostart => "userAutostart",
+            Self::SystemAutostart => "systemAutostart",
+            Self::FlatpakAutostart => "flatpakAutostart",
+            Self::UserScript => "userScript",
+            Self::UserTimer | Self::UserCron => "userTask",
+            Self::SystemTimer | Self::SystemCron => "systemTask",
+        }
+    }
+
+    pub fn localized_label(self, l10n: &Value) -> String {
+        l10n["location"][self.l10n_key()]
+            .as_str()
+            .unwrap_or("—")
+            .to_owned()
+    }
+
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             Self::UserAutostart => "自启动目录（当前用户）",
@@ -88,6 +107,24 @@ impl LocationFilter {
         Self::Task,
     ];
 
+    pub const fn l10n_key(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Autostart => "autostart",
+            Self::Package => "package",
+            Self::Script => "script",
+            Self::Task => "task",
+        }
+    }
+
+    pub fn localized_label(self, l10n: &Value) -> String {
+        l10n["locationFilter"][self.l10n_key()]
+            .as_str()
+            .unwrap_or("—")
+            .to_owned()
+    }
+
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             Self::All => "全部",

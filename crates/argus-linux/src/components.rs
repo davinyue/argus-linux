@@ -7,13 +7,7 @@ use std::{
 };
 
 pub fn tr(key: &str) -> &'static str {
-    static TEXT: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-    TEXT.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../locales/zh-CN/components.json")).unwrap()
-    })
-    .get(key)
-    .and_then(|v| v.as_str())
-    .unwrap_or("—")
+    crate::i18n::components_tr(key)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

@@ -1,0 +1,38 @@
+{
+  "page": {
+    "processes": "處理程序",
+    "performance": "效能",
+    "services": "服務",
+    "startup": "開機啟動",
+    "network": "連線",
+    "history": "歷史紀錄",
+    "components": "元件",
+    "settings": "設定",
+    "about": "關於"
+  },
+  "elevation": {
+    "admin": "系統管理員",
+    "standard": "標準權限"
+  },
+  "search": {
+    "processes": "搜尋名稱、PID、路徑或服務"
+  },
+  "viewMode": {
+    "apps": {
+      "label": "依應用程式"
+    },
+    "tree": {
+      "label": "處理程序樹"
+    },
+    "list": {
+      "label": "清單"
+    }
+  },
+  "status": {
+    "threads": "執行緒",
+    "cached": "快取",
+    "uptime": "已運作",
+    "orderHeld": "排序已暫停",
+    "interval": "每 {seconds} 秒更新"
+  }
+}

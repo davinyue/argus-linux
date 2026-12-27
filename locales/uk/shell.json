@@ -1,0 +1,38 @@
+{
+  "page": {
+    "processes": "Процеси",
+    "performance": "Продуктивність",
+    "services": "Служби",
+    "startup": "Автозапуск",
+    "network": "З'єднання",
+    "history": "Історія",
+    "components": "Компоненти",
+    "settings": "Налаштування",
+    "about": "Про програму"
+  },
+  "elevation": {
+    "admin": "Адміністратор",
+    "standard": "Звичайні права"
+  },
+  "search": {
+    "processes": "Пошук за назвою, PID, шляхом або службою"
+  },
+  "viewMode": {
+    "apps": {
+      "label": "За програмами"
+    },
+    "tree": {
+      "label": "Дерево процесів"
+    },
+    "list": {
+      "label": "Список"
+    }
+  },
+  "status": {
+    "threads": "Потоки",
+    "cached": "Кеш",
+    "uptime": "Час роботи",
+    "orderHeld": "Сортування призупинено",
+    "interval": "Оновлення кожні {seconds} с"
+  }
+}

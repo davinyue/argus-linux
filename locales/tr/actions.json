@@ -1,0 +1,25 @@
+{
+  "endAll": "Tümünü sonlandır",
+  "end": {
+    "title": "{name} sonlandırılsın mı?",
+    "body": "PID {pid}. Kaydedilmemiş veriler kaybolacaktır.",
+    "done": "{name} sonlandırıldı.",
+    "failed": "{name} sonlandırılamadı. {error}"
+  },
+  "endGroup": {
+    "body": "{name} için tüm {count} işlem sonlandırılacak. Kaydedilmemiş veriler kaybolacaktır.",
+    "done": "{name} için {count} işlem sonlandırıldı.",
+    "partial": "{error} ({count} işlem sonlandırılamadı)"
+  },
+  "copied": "{what} kopyalandı.",
+  "copyWhat": {
+    "name": "Ad"
+  },
+  "endError": {
+    "refused": "Korumalı sistem veya kendi işlemini sonlandırma reddedildi",
+    "stale": "Hedef işlem zaten sonlandı veya PID yeniden kullanıldı",
+    "notFound": "İşlem zaten sonlandı veya mevcut değil",
+    "failed": "İşlem sonlandırılamadı",
+    "partialFailed": "Bazı işlemler sonlandırılamadı"
+  }
+}

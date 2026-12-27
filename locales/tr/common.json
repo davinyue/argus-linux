@@ -1,0 +1,52 @@
+{
+  "cancel": "İptal",
+  "retry": "Yeniden dene",
+  "clearFilter": "Filtreyi temizle",
+  "enable": "Etkinleştir",
+  "disable": "Devre dışı bırak",
+  "delete": "Sil",
+  "enabled": "Etkin",
+  "disabled": "Devre dışı",
+  "start": "Başlat",
+  "stop": "Durdur",
+  "restart": "Yeniden başlat",
+  "expand": "Genişlet",
+  "collapse": "Daralt",
+  "name": "Ad",
+  "status": "Durum",
+  "filterColumn": "\"{column}\" ölçütüne göre filtrele",
+  "command": "Komut",
+  "openFileLocation": "Dosya konumunu aç",
+  "openFileLocationFailed": "Dosya konumu açılamadı: {error}",
+  "goToProcess": "İşleme git",
+  "endProcess": "İşlemi sonlandır",
+  "listSeparator": ", ",
+  "resource": {
+    "cpu": "CPU",
+    "memory": "Bellek",
+    "disk": "Disk",
+    "network": "Ağ",
+    "gpu": "GPU",
+    "temperature": "Sıcaklık"
+  },
+  "edit": {
+    "copy": "Kopyala"
+  },
+  "marks": {
+    "pin": "Sabitle",
+    "unpin": "Sabitlemeyi kaldır",
+    "pinned": "Sabitlendi",
+    "addNote": "Not ekle",
+    "editNote": "Notu düzenle",
+    "deleteNote": "Notu sil",
+    "note": "Not",
+    "placeholder": "Bu öğenin amacını kısaca açıklayın",
+    "save": "Kaydet"
+  },
+  "errors": {
+    "actionFailed": "İşlem başarısız",
+    "permissionDenied": "Yetersiz yetki",
+    "permissionDeniedDetail": "Yetersiz yetki: {detail}",
+    "authCancelled": "Yetkilendirme iptal edildi"
+  }
+}

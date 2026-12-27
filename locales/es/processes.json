@@ -1,0 +1,67 @@
+{
+  "visibility": {
+    "show": "Mostrar procesos del sistema",
+    "hide": "Ocultar procesos del sistema",
+    "processHint": "Oculta los procesos del sistema y los incluidos en las reglas de ocultación. Solo afecta a la vista de lista.",
+    "networkHint": "Oculta las conexiones de procesos del sistema y los registros sin propietario (PID 0). Solo afecta a la vista de lista.",
+    "empty": "No hay elementos visibles con los filtros actuales.",
+    "clear": "Mostrar todo y limpiar filtros"
+  },
+  "userGroup": "{user} ({count})",
+  "leak": {
+    "fd": "Fuga de descriptores",
+    "fdTip": "Crecimiento continuo de descriptores de archivo: {current} actuales (+{delta})",
+    "children": "Fuga de procesos",
+    "childrenTip": "Acumulación continua de procesos hijos o zombis: {children} hijos, {zombies} zombis"
+  },
+  "badges": {
+    "root": "Root",
+    "suspended": "Suspendido",
+    "zombie": "Zombi",
+    "flatpak": "Flatpak",
+    "snap": "Snap",
+    "container": "Contenedor",
+    "wine": "Wine",
+    "service": "Servicio",
+    "kernel": "Núcleo"
+  },
+  "column": {
+    "name": {
+      "label": "Nombre"
+    },
+    "pid": {
+      "label": "PID"
+    },
+    "cpu": {
+      "label": "CPU"
+    },
+    "mem": {
+      "label": "Memoria"
+    },
+    "diskRead": {
+      "label": "Lectura de disco"
+    },
+    "diskWrite": {
+      "label": "Escritura de disco"
+    },
+    "io": {
+      "label": "I/O"
+    },
+    "gpu": {
+      "label": "GPU"
+    },
+    "net": {
+      "label": "Red"
+    },
+    "threads": {
+      "label": "Hilos"
+    }
+  },
+  "noMatch": "No hay procesos que coincidan con «{query}»",
+  "pidExited": "El PID {pid} ya finalizó.",
+  "menu": {
+    "copyColumn": "Copiar «{column}»",
+    "columnWhat": "«{column}»",
+    "details": "Detalles"
+  }
+}

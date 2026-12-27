@@ -1,0 +1,67 @@
+{
+  "visibility": {
+    "show": "システムプロセスを表示",
+    "hide": "システムプロセスを非表示",
+    "processHint": "システムプロセスおよび非表示ルールに一致するプログラムを隠します。リスト表示のみに影響します。",
+    "networkHint": "システムプロセスの接続と PID 0 の所有者不明エントリを隠します。リスト表示のみに影響します。",
+    "empty": "現在のフィルター条件に一致する項目はありません。",
+    "clear": "すべて表示してフィルターをクリア"
+  },
+  "userGroup": "{user}（{count}）",
+  "leak": {
+    "fd": "ハンドルリーク",
+    "fdTip": "ファイル記述子が増加し続けています：現在 {current}（+{delta}）",
+    "children": "プロセスリーク",
+    "childrenTip": "子プロセスまたはゾンビプロセスが蓄積し続けています：子プロセス {children}、ゾンビ {zombies}"
+  },
+  "badges": {
+    "root": "Root",
+    "suspended": "一時停止",
+    "zombie": "ゾンビ",
+    "flatpak": "Flatpak",
+    "snap": "Snap",
+    "container": "コンテナ",
+    "wine": "Wine",
+    "service": "サービス",
+    "kernel": "カーネル"
+  },
+  "column": {
+    "name": {
+      "label": "名前"
+    },
+    "pid": {
+      "label": "PID"
+    },
+    "cpu": {
+      "label": "CPU"
+    },
+    "mem": {
+      "label": "メモリ"
+    },
+    "diskRead": {
+      "label": "ディスク読み取り"
+    },
+    "diskWrite": {
+      "label": "ディスク書き込み"
+    },
+    "io": {
+      "label": "I/O"
+    },
+    "gpu": {
+      "label": "GPU"
+    },
+    "net": {
+      "label": "ネットワーク"
+    },
+    "threads": {
+      "label": "スレッド"
+    }
+  },
+  "noMatch": "「{query}」に一致するプロセスはありません",
+  "pidExited": "PID {pid} は既に終了しています。",
+  "menu": {
+    "copyColumn": "「{column}」をコピー",
+    "columnWhat": "「{column}」",
+    "details": "詳細"
+  }
+}

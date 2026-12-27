@@ -2,9 +2,7 @@ use super::columns::count;
 use super::*;
 use crate::{disk::Disk, smart::Health};
 use gpui::relative;
-const GREEN: u32 = 0x209f57;
-const WARN: u32 = 0xc36b0b;
-const RED: u32 = 0xcb3541;
+
 fn raw(v: u64, hex: bool) -> String {
     if hex { format!("0x{v:X}") } else { count(v) }
 }
@@ -18,14 +16,16 @@ fn original_value(key: &str, n: u64) -> Option<u64> {
 }
 
 fn panel() -> gpui::Div {
+    let p = super::theme::palette();
     column()
         .flex_shrink_0()
         .rounded_lg()
         .border_1()
-        .border_color(rgb(EDGE))
-        .bg(gpui::rgba(0xffffff88))
-        .p_4()
+        .border_color(rgb(p.edge))
+        .bg(gpui::rgba(p.card_subtle_rgba))
+        .p(super::theme::spx(16.))
         .gap_2()
+        .text_color(rgb(p.ink))
 }
 fn meter(
     title: String,
@@ -35,31 +35,37 @@ fn meter(
     color: u32,
     note: String,
 ) -> gpui::Div {
+    let p = super::theme::palette();
     column()
         .flex_1()
         .min_w_0()
         .gap_1()
-        .text_size(px(12.))
-        .text_color(rgb(MUTED))
+        .text_size(super::theme::fpx(12.))
+        .text_color(rgb(p.muted))
         .child(title)
         .child(
             horizontal()
                 .gap_2()
-                .text_size(px(19.))
-                .line_height(px(25.))
-                .text_color(rgb(INK))
+                .text_size(super::theme::fpx(19.))
+                .line_height(super::theme::fpx(25.))
+                .text_color(rgb(p.ink))
                 .when(value.starts_with("● "), |d| {
-                    d.child(div().size(px(10.)).rounded_full().bg(rgb(color)))
+                    d.child(
+                        div()
+                            .size(super::theme::spx(10.))
+                            .rounded_full()
+                            .bg(rgb(color)),
+                    )
                 })
                 .child(value.trim_start_matches("● ").to_string()),
         )
         .child(
             div()
                 .relative()
-                .h(px(6.))
+                .h(super::theme::spx(6.))
                 .w_full()
                 .rounded_full()
-                .bg(rgb(0xdadada))
+                .bg(rgb(p.toggle_off))
                 .when_some(amount, |d, n| {
                     d.child(
                         div()
@@ -73,11 +79,11 @@ fn meter(
                     d.child(
                         div()
                             .absolute()
-                            .top(px(-2.))
-                            .h(px(10.))
-                            .w(px(2.))
+                            .top(super::theme::spx(-2.))
+                            .h(super::theme::spx(10.))
+                            .w(super::theme::spx(2.))
                             .left(relative(n.clamp(0., 100.) as f32 / 100.))
-                            .bg(rgb(MUTED)),
+                            .bg(rgb(p.muted)),
                     )
                 }),
         )
@@ -96,10 +102,10 @@ fn display(t: &serde_json::Value, k: &str, v: u64) -> String {
         _ => count(v),
     }
 }
-fn health_status(data: &Health, disk: &Disk) -> (&'static str, u32) {
+fn health_status(data: &Health, disk: &Disk, p: &super::theme::Palette) -> (&'static str, u32) {
     let n = |k| data.numbers.get(k).copied();
     if data.failing == Some(true) || disk.temp.zip(disk.critical).is_some_and(|(t, c)| t >= c) {
-        return ("bad", RED);
+        return ("bad", p.red);
     }
     if n("mediaErrors").unwrap_or(0) > 0
         || n("percentageUsed").unwrap_or(0) >= 90
@@ -109,12 +115,12 @@ fn health_status(data: &Health, disk: &Disk) -> (&'static str, u32) {
         || disk.temp.zip(disk.warning).is_some_and(|(t, w)| t >= w)
         || data.temps.len() > 1
     {
-        return ("caution", WARN);
+        return ("caution", p.amber);
     }
     if data.failing == Some(false) {
-        ("good", GREEN)
+        ("good", p.green)
     } else {
-        ("unknown", MUTED)
+        ("unknown", p.muted)
     }
 }
 impl Monitor {
@@ -125,27 +131,36 @@ impl Monitor {
         data: Option<&Health>,
         width: f32,
     ) -> gpui::Div {
+        let p = super::theme::palette();
         let t = &self.perf["disk"];
         let mut section = panel().child(
             horizontal()
                 .justify_between()
-                .child(label(&t["health"]))
-                .child(div().text_color(rgb(MUTED)).text_size(px(11.)).child(
-                    if self.refreshing || self.read_at.is_empty() {
-                        label(&t["loading"])
-                    } else {
-                        label(&t["readAt"]).replace("{time}", &self.read_at)
-                    },
-                )),
+                .child(
+                    div()
+                        .text_size(super::theme::fpx(14.))
+                        .child(label(&t["health"])),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .text_size(super::theme::fpx(11.))
+                        .child(if self.refreshing || self.read_at.is_empty() {
+                            label(&t["loading"])
+                        } else {
+                            label(&t["readAt"]).replace("{time}", &self.read_at)
+                        }),
+                ),
         );
         let Some(data) = data else {
             return section.child(
                 div()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(p.muted))
+                    .text_size(super::theme::fpx(13.))
                     .child(label(&t["healthMissing"]["unavailable"])),
             );
         };
-        let (status, color) = health_status(data, disk);
+        let (status, color) = health_status(data, disk, &p);
         let get = |k| data.numbers.get(k).copied();
         let life = get("percentageUsed").map(|v| 100u64.saturating_sub(v));
         let spare = get("availableSpare");
@@ -175,11 +190,11 @@ impl Monitor {
                 .join(" · ")
         };
         let temp_color = if disk.temp.zip(disk.critical).is_some_and(|(a, b)| a >= b) {
-            RED
+            p.red
         } else if data.temps.len() > 1 || disk.temp.zip(disk.warning).is_some_and(|(a, b)| a >= b) {
-            WARN
+            p.amber
         } else {
-            GREEN
+            p.green
         };
         section = section.child(
             div()
@@ -211,9 +226,9 @@ impl Monitor {
                     spare.map(|v| v as f64),
                     threshold.map(|v| v as f64),
                     if spare.zip(threshold).is_some_and(|(s, t)| s <= t) {
-                        WARN
+                        p.amber
                     } else {
-                        GREEN
+                        p.green
                     },
                     threshold
                         .map(|v| label(&t["spareThreshold"]).replace("{percent}", &v.to_string()))
@@ -224,7 +239,7 @@ impl Monitor {
             .flex_wrap()
             .gap_y_2()
             .border_t_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .mt_2()
             .pt_3();
         for k in [
@@ -238,15 +253,20 @@ impl Monitor {
             if let Some(v) = get(k) {
                 stats = stats.child(
                     column()
-                        .w(px(if width < 1300. { 126. } else { 148. }))
+                        .w(super::theme::spx(if width < 1300. { 126. } else { 148. }))
                         .gap_1()
                         .child(
                             div()
-                                .text_color(rgb(MUTED))
-                                .text_size(px(12.))
+                                .text_color(rgb(p.muted))
+                                .text_size(super::theme::fpx(12.))
                                 .child(label(&t[k])),
                         )
-                        .child(div().text_size(px(15.)).child(display(t, k, v))),
+                        .child(
+                            div()
+                                .text_size(super::theme::fpx(15.))
+                                .text_color(rgb(p.ink))
+                                .child(display(t, k, v)),
+                        ),
                 );
             }
         }
@@ -258,14 +278,19 @@ impl Monitor {
         width: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let p = super::theme::palette();
         let t = &self.perf["disk"];
         let mut head = horizontal()
             .gap_2()
-            .child(label(&t["smart"]))
             .child(
                 div()
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_size(super::theme::fpx(14.))
+                    .child(label(&t["smart"])),
+            )
+            .child(
+                div()
+                    .text_size(super::theme::fpx(12.))
+                    .text_color(rgb(p.muted))
                     .child(if data.nvme {
                         label(&t["smartSource"])
                     } else {
@@ -274,16 +299,24 @@ impl Monitor {
             )
             .child(div().flex_1());
         for (hex, k) in [(false, "rawDecimal"), (true, "rawHex")] {
+            let active = self.hex == hex;
             head = head.child(
                 div()
                     .id(k)
                     .cursor_pointer()
-                    .px_3()
-                    .py_1()
+                    .px(super::theme::spx(12.))
+                    .py(super::theme::spx(4.))
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(EDGE))
-                    .when(self.hex == hex, |d| d.bg(rgb(0xffffff)).shadow_sm())
+                    .border_color(rgb(p.edge))
+                    .text_size(super::theme::fpx(12.))
+                    .when(active, |d| {
+                        d.bg(rgb(p.card)).shadow_sm().text_color(rgb(p.ink))
+                    })
+                    .when(!active, |d| {
+                        d.bg(gpui::rgba(p.segmented_bg_rgba))
+                            .text_color(rgb(p.muted))
+                    })
                     .child(label(&t[k]))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.hex = hex;
@@ -293,29 +326,29 @@ impl Monitor {
         }
         let mut area = panel().child(head);
         if !data.nvme {
-            let row = |cells: Vec<String>| {
+            let row = |cells: Vec<String>, header: bool| {
                 horizontal()
-                    .h(px(30.))
-                    .text_size(px(12.))
+                    .min_h(super::theme::spx(30.))
+                    .text_size(super::theme::fpx(12.))
+                    .text_color(rgb(if header { p.muted } else { p.ink }))
                     .border_b_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(p.edge))
                     .children(cells.into_iter().enumerate().map(|(i, v)| {
                         div()
-                            .when(i == 0, |d| d.w(px(205.)).truncate())
+                            .when(i == 0, |d| d.w(super::theme::spx(205.)).truncate())
                             .when(i > 0, |d| d.flex_1().text_right())
+                            .when(!header && i == 5, |d| {
+                                d.font_family(super::theme::mono_font())
+                            })
                             .child(v)
                     }))
             };
-            area = area.child(row([
-                "attribute",
-                "current",
-                "worst",
-                "threshold",
-                "value",
-                "raw",
-            ]
-            .map(|k| label(&t["column"][k]))
-            .to_vec()));
+            area = area.child(row(
+                ["attribute", "current", "worst", "threshold", "value", "raw"]
+                    .map(|k| label(&t["column"][k]))
+                    .to_vec(),
+                true,
+            ));
             for (cells, v) in data.ata.iter().zip(&data.ata_values) {
                 let mut values = cells.to_vec();
                 values.push(if *v >= 0 {
@@ -323,7 +356,7 @@ impl Monitor {
                 } else {
                     "—".into()
                 });
-                area = area.child(row(values));
+                area = area.child(row(values, false));
             }
             return area;
         }
@@ -369,28 +402,33 @@ impl Monitor {
                 ][..],
             ),
         ] {
-            let row = |name: String, value: String, n: String| {
+            let row = |name: String, value: String, n: String, header: bool| {
                 horizontal()
-                    .h(px(30.))
-                    .text_size(px(12.))
+                    .min_h(super::theme::spx(30.))
+                    .text_size(super::theme::fpx(12.))
+                    .text_color(rgb(if header { p.muted } else { p.ink }))
                     .border_b_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(p.edge))
                     .child(div().flex_1().truncate().child(name))
                     .child(div().w(relative(0.29)).text_right().child(value))
                     .child(
                         div()
                             .w(relative(0.36))
                             .text_right()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(p.muted))
+                            .when(!header, |d| d.font_family(super::theme::mono_font()))
                             .child(n),
                     )
             };
             let mut table = column()
-                .when(width >= 1540., |d| d.flex_1().max_w(px(555.)))
+                .when(width >= 1540., |d| {
+                    d.flex_1().max_w(super::theme::spx(555.))
+                })
                 .child(row(
                     label(&t["group"][group]),
                     label(&t["column"]["value"]),
                     label(&t["column"]["raw"]),
+                    true,
                 ));
             for &k in fields {
                 if matches!(k, "thermalTransitions" | "thermalTime") {
@@ -399,6 +437,7 @@ impl Monitor {
                             label(&t["attribute"][k]).replace("{index}", &i.to_string()),
                             "—".into(),
                             "—".into(),
+                            false,
                         ));
                     }
                     continue;
@@ -409,6 +448,7 @@ impl Monitor {
                             label(&t["attribute"][k]).replace("{index}", &i.to_string()),
                             display(t, k, v),
                             raw(v, self.hex),
+                            false,
                         ));
                     }
                     continue;
@@ -429,6 +469,7 @@ impl Monitor {
                     label(&t["attribute"][key]),
                     value,
                     original.map_or("—".into(), |n| raw(n, self.hex)),
+                    false,
                 ));
             }
             groups = groups.child(table);
@@ -452,12 +493,13 @@ mod tests {
     fn missing_health_is_not_good() {
         let disk = Disk::default();
         let mut h = Health::default();
-        assert_eq!(health_status(&h, &disk).1, MUTED);
+        let p = super::super::theme::Palette::light();
+        assert_eq!(health_status(&h, &disk, &p).1, p.muted);
         h.failing = Some(false);
-        assert_eq!(health_status(&h, &disk).1, GREEN);
+        assert_eq!(health_status(&h, &disk, &p).1, p.green);
         h.numbers.insert("percentageUsed", 95);
-        assert_eq!(health_status(&h, &disk).1, WARN);
+        assert_eq!(health_status(&h, &disk, &p).1, p.amber);
         h.failing = Some(true);
-        assert_eq!(health_status(&h, &disk).1, RED);
+        assert_eq!(health_status(&h, &disk, &p).1, p.red);
     }
 }

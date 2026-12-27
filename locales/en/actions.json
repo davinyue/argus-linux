@@ -1,0 +1,25 @@
+{
+  "endAll": "End all",
+  "end": {
+    "title": "End {name}?",
+    "body": "PID {pid}. Unsaved data will be lost.",
+    "done": "Ended {name}.",
+    "failed": "Could not end {name}. {error}"
+  },
+  "endGroup": {
+    "body": "All {count} processes of {name} will be ended. Unsaved data will be lost.",
+    "done": "Ended {count} processes of {name}.",
+    "partial": "{error} ({count} remaining)"
+  },
+  "copied": "Copied {what}.",
+  "copyWhat": {
+    "name": "name"
+  },
+  "endError": {
+    "refused": "Refused to end a protected system or own process",
+    "stale": "Target process has exited or its PID has been reused",
+    "notFound": "Process has exited or does not exist",
+    "failed": "Could not end process",
+    "partialFailed": "Some processes could not be ended"
+  }
+}

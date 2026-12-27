@@ -2,6 +2,7 @@ use super::taskbar_hover::{
     HOVER_CARD_WIDTH, HoverCard, HoverTarget, build_hover_card, render_hover_card,
 };
 use super::*;
+use crate::desktop::theme::Palette;
 use c::{
     TaskAppearance, TaskColor, TaskEdge, TaskFormat, TaskPlacement, TaskStyle, TaskbarSettings,
 };
@@ -2065,6 +2066,9 @@ fn is_dark(
     }
 }
 
+const COLORS: [u32; 5] = Palette::light().colors;
+const INK: u32 = Palette::light().ink;
+
 const DARK_COLORS: [u32; 5] = [0x60c8ff, 0xc4b5fd, 0xfcd34d, 0x4ade80, 0xfda4af];
 
 pub(super) fn default_group_color(group: &str) -> u32 {
@@ -3616,12 +3620,19 @@ pub(super) fn style_preview(style: TaskStyle, short_labels: bool) -> gpui::Div {
         .gap_1()
         .p_2()
         .rounded_md()
-        .bg(rgb(0xe9edf1))
-        .children(
-            items
-                .iter()
-                .map(|item| Taskbar::cell(&settings, item, false, 12., None, false, false, false)),
-        )
+        .bg(rgb(crate::desktop::theme::palette().surface_pill))
+        .children(items.iter().map(|item| {
+            Taskbar::cell(
+                &settings,
+                item,
+                crate::desktop::theme::is_dark(),
+                12.,
+                None,
+                false,
+                false,
+                false,
+            )
+        }))
 }
 
 impl Render for Taskbar {

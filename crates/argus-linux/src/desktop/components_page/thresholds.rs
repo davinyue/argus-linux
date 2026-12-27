@@ -36,18 +36,21 @@ fn threshold_checkbox(
     on_click: impl Fn(&mut Monitor, &gpui::ClickEvent, &mut Window, &mut Context<Monitor>) + 'static,
     cx: &mut Context<Monitor>,
 ) -> gpui::Stateful<gpui::Div> {
+    let p = theme::palette();
     horizontal()
         .id(id)
-        .size(px(16.))
+        .size(theme::spx(16.))
         .flex_shrink_0()
         .rounded_sm()
         .border_1()
-        .border_color(rgb(if checked { BLUE } else { 0xcdd2dc }))
-        .bg(rgb(if checked { BLUE } else { 0xffffff }))
+        .border_color(rgb(if checked { p.blue } else { p.edge_strong }))
+        .bg(rgb(if checked { p.blue } else { p.input_bg }))
         .justify_center()
         .cursor_pointer()
         .when(checked, |d| {
-            d.text_size(px(11.)).text_color(rgb(0xffffff)).child("✓")
+            d.text_size(theme::fpx(11.))
+                .text_color(rgb(p.on_accent))
+                .child("✓")
         })
         .on_click(cx.listener(on_click))
 }
@@ -109,6 +112,7 @@ impl Monitor {
         custom_text: Option<String>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let p = theme::palette();
         let active_edit = self
             .components_ui
             .threshold_edit
@@ -125,19 +129,23 @@ impl Monitor {
             idx,
         );
         let border = if focused {
-            BLUE
+            p.blue
         } else if enabled {
-            0xd4d8e1
+            p.edge_strong
         } else {
-            0xe5e8ef
+            p.edge
         };
-        let bg = if enabled { 0xffffff } else { 0xf4f6f9 };
+        let bg = if enabled {
+            p.input_bg
+        } else {
+            p.table_header_bg
+        };
 
         let mut field = horizontal()
             .id(id)
             .relative()
-            .w(px(64.))
-            .h(px(30.))
+            .w(theme::spx(64.))
+            .h(theme::row_height(30.))
             .flex_shrink_0()
             .px_2()
             .overflow_hidden()
@@ -145,7 +153,8 @@ impl Monitor {
             .border_1()
             .border_color(rgb(border))
             .bg(rgb(bg))
-            .text_size(px(12.));
+            .text_size(theme::fpx(12.))
+            .text_color(rgb(p.ink));
 
         if enabled {
             field = field.cursor_text();
@@ -164,7 +173,7 @@ impl Monitor {
                         .when(edit.draft.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .text_color(rgb(0x8e93a2))
+                                    .text_color(rgb(p.placeholder))
                                     .truncate()
                                     .child(placeholder.clone()),
                             )
@@ -173,10 +182,10 @@ impl Monitor {
                 .child(self.text_input_surface(cx, text_input::Target::ThresholdValue));
         } else {
             let (display, color) = match (enabled, custom_text.as_ref()) {
-                (true, Some(text)) => (text.clone(), INK),
-                (true, None) => (placeholder, 0x8e93a2),
-                (false, Some(text)) => (text.clone(), 0xaeb3bf),
-                (false, None) => (placeholder, 0xaeb3bf),
+                (true, Some(text)) => (text.clone(), p.ink),
+                (true, None) => (placeholder, p.placeholder),
+                (false, Some(text)) => (text.clone(), p.disabled),
+                (false, None) => (placeholder, p.disabled),
             };
             field = field.child(div().text_color(rgb(color)).truncate().child(display));
         }
@@ -219,26 +228,28 @@ impl Monitor {
     }
 
     pub(super) fn thresholds_section(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = theme::palette();
         let settings = &self.component_settings.thresholds;
 
         let header = horizontal()
             .items_start()
             .gap_2()
-            .child(glyph_colored("alert", 18., INK))
+            .child(glyph_colored("alert", 18. * theme::ui_scale(), p.ink))
             .child(
                 column()
                     .flex_1()
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(theme::fpx(14.))
                             .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.ink))
                             .child(tr("thresholdsTitle")),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_size(theme::fpx(12.))
+                            .text_color(rgb(p.muted))
                             .child(tr("thresholdsHelp")),
                     ),
             );
@@ -248,13 +259,18 @@ impl Monitor {
             .gap_2()
             .pb_2()
             .border_b_1()
-            .border_color(rgb(EDGE))
-            .text_size(px(12.))
-            .text_color(rgb(MUTED))
-            .child(div().flex_1().min_w(px(108.)).child(tr("thresholdMetric")))
+            .border_color(rgb(p.edge))
+            .text_size(theme::fpx(12.))
+            .text_color(rgb(p.muted))
             .child(
                 div()
-                    .w(px(88.))
+                    .flex_1()
+                    .min_w(theme::spx(108.))
+                    .child(tr("thresholdMetric")),
+            )
+            .child(
+                div()
+                    .w(theme::spx(88.))
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
@@ -262,28 +278,31 @@ impl Monitor {
             )
             .child(
                 horizontal()
-                    .w(px(140.))
+                    .w(theme::spx(140.))
                     .flex_shrink_0()
                     .gap_1()
-                    .child(div().size(px(7.)).rounded_full().bg(rgb(0xe59400)))
+                    .child(div().size(theme::spx(7.)).rounded_full().bg(rgb(p.amber)))
                     .child(tr("thresholdHigh")),
             )
             .child(
                 horizontal()
-                    .w(px(150.))
+                    .w(theme::spx(150.))
                     .flex_shrink_0()
                     .gap_1()
-                    .child(div().size(px(7.)).rounded_full().bg(rgb(0xd93025)))
+                    .child(div().size(theme::spx(7.)).rounded_full().bg(rgb(p.red)))
                     .child(tr("thresholdCritical")),
             )
             .child(
                 div()
-                    .w(px(80.))
+                    .w(theme::spx(80.))
                     .flex_shrink_0()
                     .child(tr("thresholdDuration")),
             );
 
-        let mut table = column().w_full().min_w(px(598.)).child(table_header);
+        let mut table = column()
+            .w_full()
+            .min_w(theme::spx(598.))
+            .child(table_header);
         for (idx, kind) in ALL_KINDS.into_iter().enumerate() {
             let spec = kind.spec();
             let rule = settings.rule(kind);
@@ -299,11 +318,12 @@ impl Monitor {
             ) {
                 CurrentValue::Text(text) => {
                     let color = match self.threshold_tracker.kind_severity(kind) {
-                        Severity::Normal => INK,
-                        Severity::High => 0xc27a00,
-                        Severity::Critical => 0xcb3541,
+                        Severity::Normal => p.ink,
+                        Severity::High => p.amber,
+                        Severity::Critical => p.red,
                     };
                     div()
+                        .text_size(theme::fpx(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(color))
                         .truncate()
@@ -311,17 +331,20 @@ impl Monitor {
                         .into_any_element()
                 }
                 CurrentValue::Unsupported => div()
+                    .text_size(theme::fpx(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(INK))
+                    .text_color(rgb(p.ink))
                     .child(tr("unsupported"))
                     .into_any_element(),
-                CurrentValue::Unavailable => {
-                    div().text_color(rgb(INK)).child("—").into_any_element()
-                }
+                CurrentValue::Unavailable => div()
+                    .text_size(theme::fpx(13.))
+                    .text_color(rgb(p.ink))
+                    .child("—")
+                    .into_any_element(),
             };
 
             let high_slot = div()
-                .w(px(20.))
+                .w(theme::spx(20.))
                 .flex_shrink_0()
                 .flex()
                 .justify_end()
@@ -342,7 +365,14 @@ impl Monitor {
                 })
                 .when(
                     !spec.has_high_toggle && spec.comparator == Comparator::AtMost,
-                    |d| d.child(div().text_size(px(12.)).text_color(rgb(INK)).child("≤")),
+                    |d| {
+                        d.child(
+                            div()
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(p.ink))
+                                .child("≤"),
+                        )
+                    },
                 );
 
             let high_placeholder = spec
@@ -382,13 +412,13 @@ impl Monitor {
             let duration_btn = horizontal()
                 .id(("threshold-duration", idx))
                 .relative()
-                .w(px(78.))
-                .h(px(30.))
+                .w(theme::spx(78.))
+                .h(theme::row_height(30.))
                 .px_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(if open { BLUE } else { 0xd4d8e1 }))
-                .bg(rgb(0xffffff))
+                .border_color(rgb(if open { p.blue } else { p.edge_strong }))
+                .bg(rgb(p.input_bg))
                 .cursor_pointer()
                 .justify_between()
                 .child(
@@ -398,12 +428,16 @@ impl Monitor {
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(rgb(INK))
+                        .text_size(theme::fpx(12.))
+                        .text_color(rgb(p.ink))
                         .truncate()
                         .child(format_duration(duration_secs)),
                 )
-                .child(glyph_colored("chevron_down", 12., MUTED))
+                .child(glyph_colored(
+                    "chevron_down",
+                    12. * theme::ui_scale(),
+                    p.muted,
+                ))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.finish_threshold_edit(true, cx);
                     this.blur_search();
@@ -426,40 +460,42 @@ impl Monitor {
                 }));
 
             let row = horizontal()
-                .h(px(44.))
+                .h(theme::row_height(44.))
                 .items_center()
                 .gap_2()
                 .when(idx + 1 < ALL_KINDS.len(), |d| {
-                    d.border_b_1().border_color(rgb(0xebeef3))
+                    d.border_b_1().border_color(rgb(p.edge))
                 })
                 .child(
                     horizontal()
                         .flex_1()
-                        .min_w(px(108.))
+                        .min_w(theme::spx(108.))
                         .gap_2()
                         .child(
                             div()
-                                .size(px(7.))
+                                .size(theme::spx(7.))
                                 .flex_shrink_0()
                                 .rounded_full()
                                 .bg(rgb(spec.dot_color)),
                         )
                         .child(
                             div()
+                                .text_size(theme::fpx(13.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(INK))
+                                .text_color(rgb(p.ink))
                                 .child(tr(spec.group)),
                         )
                         .child(
                             div()
-                                .text_color(rgb(0x4b5162))
+                                .text_size(theme::fpx(13.))
+                                .text_color(rgb(p.muted))
                                 .truncate()
                                 .child(tr(spec.metric_key)),
                         ),
                 )
                 .child(
                     div()
-                        .w(px(88.))
+                        .w(theme::spx(88.))
                         .flex_shrink_0()
                         .flex()
                         .justify_end()
@@ -467,23 +503,23 @@ impl Monitor {
                 )
                 .child(
                     horizontal()
-                        .w(px(140.))
+                        .w(theme::spx(140.))
                         .flex_shrink_0()
                         .gap_1()
                         .child(high_slot)
                         .child(high_input)
                         .child(
                             div()
-                                .w(px(36.))
+                                .w(theme::spx(36.))
                                 .flex_shrink_0()
-                                .text_size(px(12.))
-                                .text_color(rgb(if high_enabled { INK } else { 0x9aa0ae }))
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(if high_enabled { p.ink } else { p.disabled }))
                                 .child(spec.unit),
                         ),
                 )
                 .child(
                     horizontal()
-                        .w(px(150.))
+                        .w(theme::spx(150.))
                         .flex_shrink_0()
                         .gap_1()
                         .child(threshold_checkbox(
@@ -501,25 +537,25 @@ impl Monitor {
                         ))
                         .child(
                             div()
-                                .w(px(12.))
+                                .w(theme::spx(12.))
                                 .flex_shrink_0()
                                 .flex()
                                 .justify_center()
-                                .text_size(px(12.))
-                                .text_color(rgb(if crit_enabled { INK } else { 0x9aa0ae }))
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(if crit_enabled { p.ink } else { p.disabled }))
                                 .when(spec.comparator == Comparator::AtMost, |d| d.child("≤")),
                         )
                         .child(crit_input)
                         .child(
                             div()
-                                .w(px(36.))
+                                .w(theme::spx(36.))
                                 .flex_shrink_0()
-                                .text_size(px(12.))
-                                .text_color(rgb(if crit_enabled { INK } else { 0x9aa0ae }))
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(if crit_enabled { p.ink } else { p.disabled }))
                                 .child(spec.unit),
                         ),
                 )
-                .child(div().w(px(80.)).flex_shrink_0().child(duration_btn));
+                .child(div().w(theme::spx(80.)).flex_shrink_0().child(duration_btn));
 
             table = table.child(row);
         }
@@ -536,9 +572,9 @@ impl Monitor {
             .child(table);
 
         let card = column()
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
             .border_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .rounded_lg()
             .p_4()
             .gap_3()
@@ -547,7 +583,12 @@ impl Monitor {
 
         column()
             .gap_2()
-            .child(div().text_size(px(17.)).child(tr("thresholds")))
+            .child(
+                div()
+                    .text_size(theme::fpx(17.))
+                    .text_color(rgb(p.ink))
+                    .child(tr("thresholds")),
+            )
             .child(card)
     }
 
@@ -557,6 +598,7 @@ impl Monitor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let p = theme::palette();
         let viewport = window.viewport_size();
         if viewport != menu.viewport {
             let view = cx.entity().downgrade();
@@ -570,18 +612,19 @@ impl Monitor {
             });
             return div().into_any_element();
         }
-        let menu_w = px(108.);
-        let est_h = DURATION_OPTIONS.len() as f32 * 30. + 10.;
+        let menu_w = theme::spx(108.);
+        let opt_h = theme::row_height(30.);
+        let est_h = px(DURATION_OPTIONS.len() as f32 * f32::from(opt_h) + 10. * theme::ui_scale());
         let left = menu
             .bounds
             .origin
             .x
             .min(viewport.width - menu_w - px(14.))
             .max(px(14.));
-        let top = if menu.bounds.bottom() + px(4.) + px(est_h) <= viewport.height - px(14.) {
+        let top = if menu.bounds.bottom() + px(4.) + est_h <= viewport.height - px(14.) {
             menu.bounds.bottom() + px(4.)
         } else {
-            (menu.bounds.top() - px(est_h) - px(4.)).max(px(14.))
+            (menu.bounds.top() - est_h - px(4.)).max(px(14.))
         };
         let current = self.component_settings.thresholds.duration_secs(menu.kind);
         let bounds = menu.bounds;
@@ -594,9 +637,9 @@ impl Monitor {
             .w(menu_w)
             .p_1()
             .occlude()
-            .bg(rgb(0xffffff))
+            .bg(rgb(p.menu_bg))
             .border_1()
-            .border_color(rgb(0xd4d6dd))
+            .border_color(rgb(p.edge_strong))
             .rounded_lg()
             .shadow_md()
             .on_mouse_down_out(
@@ -614,12 +657,18 @@ impl Monitor {
                 horizontal()
                     .id(("threshold-duration-opt", i))
                     .px_2()
-                    .h(px(30.))
+                    .h(opt_h)
                     .rounded_md()
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(0xe8edf3)))
-                    .text_size(px(12.))
-                    .child(div().w(px(22.)).child(if selected { "✓" } else { "" }))
+                    .hover(move |d| d.bg(rgb(p.menu_hover)))
+                    .text_size(theme::fpx(12.))
+                    .text_color(rgb(p.ink))
+                    .child(
+                        div()
+                            .w(theme::spx(22.))
+                            .when(selected, |d| d.text_color(rgb(p.blue)))
+                            .child(if selected { "✓" } else { "" }),
+                    )
                     .child(div().truncate().child(format_duration(secs)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.components_ui.threshold_duration_menu = None;

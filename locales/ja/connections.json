@@ -1,0 +1,65 @@
+{
+  "filter": {
+    "all": {
+      "label": "すべて"
+    },
+    "listen": {
+      "label": "リッスン"
+    },
+    "established": {
+      "label": "接続済み"
+    }
+  },
+  "protocolFilter": {
+    "tcp": "TCP",
+    "tcp6": "TCPv6",
+    "udp": "UDP",
+    "udp6": "UDPv6"
+  },
+  "state": {
+    "listen": "リッスン",
+    "established": "接続済み",
+    "synSent": "接続中",
+    "synReceived": "受信中",
+    "finWait1": "切断中",
+    "finWait2": "切断中",
+    "closeWait": "切断待機",
+    "closing": "切断中",
+    "lastAck": "切断中",
+    "timeWait": "タイムアウト待機",
+    "closed": "切断済み"
+  },
+  "menu": {
+    "end": "{name} を終了",
+    "close": "この接続を切断"
+  },
+  "copied": {
+    "local": "ローカルアドレス",
+    "remote": "リモートアドレス"
+  },
+  "search": "ポート、アドレス、またはプロセス（例：8080）",
+  "column": {
+    "process": "プロセス",
+    "protocol": "プロトコル",
+    "localAddress": "ローカルアドレス",
+    "localPort": "ローカルポート",
+    "remoteAddress": "リモートアドレス",
+    "remotePort": "リモートポート"
+  },
+  "exited": "終了済み",
+  "unowned": "所有者不明のプロセス",
+  "loading": "接続を読み込み中…",
+  "noMatch": "一致する接続がありません",
+  "noMatchPort": "一致する接続がありません：ポート {port} を使用中のプログラムはありません",
+  "clearFilter": "フィルターをクリア",
+  "note": "接続をダブルクリックすると対応するプロセスへ移動します。",
+  "close": {
+    "failed": "接続 {local} → {remote} を切断できませんでした。{error}"
+  },
+  "closeError": {
+    "unsupported": "確立済みでリモートアドレスを含む TCP 接続のみ切断できます",
+    "notFound": "接続はすでに閉じられているか存在しません",
+    "kernelUnsupported": "現在のカーネルは TCP 接続の切断に対応していません（INET_DIAG_DESTROY が必要です）",
+    "failed": "接続の切断に失敗しました"
+  }
+}

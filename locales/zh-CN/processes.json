@@ -1,9 +1,29 @@
 {
   "visibility": {
     "show": "显示系统进程",
+    "hide": "隐藏系统进程",
+    "processHint": "隐藏系统进程及隐藏规则中指定的程序。仅影响列表显示。",
     "networkHint": "隐藏系统进程的连接及 PID 为 0 的无所属进程记录。仅影响列表显示。",
     "empty": "当前筛选条件下没有可显示的项目。",
     "clear": "显示全部并清除筛选"
+  },
+  "userGroup": "{user}（{count}）",
+  "leak": {
+    "fd": "句柄泄漏",
+    "fdTip": "文件描述符持续增长：当前 {current}（+{delta}）",
+    "children": "进程泄漏",
+    "childrenTip": "子进程或僵尸进程持续累积：子进程 {children}，僵尸 {zombies}"
+  },
+  "badges": {
+    "root": "Root",
+    "suspended": "已暂停",
+    "zombie": "僵尸",
+    "flatpak": "Flatpak",
+    "snap": "Snap",
+    "container": "容器",
+    "wine": "Wine",
+    "service": "服务",
+    "kernel": "内核"
   },
   "column": {
     "name": {

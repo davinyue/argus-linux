@@ -1320,6 +1320,34 @@ impl ActionError {
             }
         }
     }
+
+    pub fn localized_message(
+        &self,
+        common: &serde_json::Value,
+        services: &serde_json::Value,
+    ) -> String {
+        let str_or_dash = |v: &serde_json::Value| v.as_str().unwrap_or("—").to_owned();
+        match self {
+            Self::AuthCancelled => str_or_dash(&common["errors"]["authCancelled"]),
+            Self::AccessDenied(detail) => {
+                if detail.is_empty() {
+                    str_or_dash(&common["errors"]["permissionDenied"])
+                } else {
+                    str_or_dash(&common["errors"]["permissionDeniedDetail"])
+                        .replace("{detail}", detail)
+                }
+            }
+            Self::NotFound => str_or_dash(&services["actionError"]["notFound"]),
+            Self::InvalidUnit => str_or_dash(&services["actionError"]["invalidUnit"]),
+            Self::Failed(detail) => {
+                if detail.is_empty() {
+                    str_or_dash(&common["errors"]["actionFailed"])
+                } else {
+                    detail.clone()
+                }
+            }
+        }
+    }
 }
 
 fn run_command(privileged: bool, program: &str, args: &[&str]) -> Result<(), ActionError> {

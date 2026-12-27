@@ -6,6 +6,7 @@ use gpui::{Bounds, FontWeight, Pixels, canvas};
 
 impl Monitor {
     fn task_style_choice(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = theme::palette();
         let styles = [
             TaskStyle::Label,
             TaskStyle::DoubleCurve,
@@ -24,21 +25,26 @@ impl Monitor {
                     .cursor_pointer()
                     .border_1()
                     .border_color(rgb(if self.component_settings.taskbar.style == style {
-                        BLUE
+                        p.blue
                     } else {
-                        EDGE
+                        p.edge
                     }))
                     .child(taskbar::style_preview(
                         style,
                         self.component_settings.taskbar.short_labels,
                     ))
-                    .child(tr([
-                        "taskLabel",
-                        "taskDoubleCurve",
-                        "curve",
-                        "taskCapsule",
-                        "taskLarge",
-                    ][i]))
+                    .child(
+                        div()
+                            .text_size(theme::fpx(13.))
+                            .text_color(rgb(p.ink))
+                            .child(tr([
+                                "taskLabel",
+                                "taskDoubleCurve",
+                                "curve",
+                                "taskCapsule",
+                                "taskLarge",
+                            ][i])),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_components(|s| s.taskbar.style = style, cx);
                     })),
@@ -70,6 +76,7 @@ impl Monitor {
         set: fn(&mut TaskbarSettings, usize),
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let p = theme::palette();
         let mut row = horizontal().flex_wrap().gap_1();
         for (i, label) in labels.iter().enumerate() {
             row = row.child(
@@ -80,8 +87,14 @@ impl Monitor {
                     .rounded_md()
                     .cursor_pointer()
                     .border_1()
-                    .border_color(rgb(if i == selected { BLUE } else { EDGE }))
-                    .bg(rgb(if i == selected { 0xe2f0ff } else { 0xffffff }))
+                    .border_color(rgb(if i == selected { p.blue } else { p.edge }))
+                    .bg(if i == selected {
+                        gpui::rgba(p.blue_soft_rgba)
+                    } else {
+                        rgb(p.input_bg)
+                    })
+                    .text_size(theme::fpx(13.))
+                    .text_color(rgb(p.ink))
                     .child(
                         if label.ends_with('%') || label.chars().all(|c| c.is_ascii_digit()) {
                             (*label).to_owned()
@@ -109,6 +122,7 @@ impl Monitor {
     }
 
     pub(super) fn task_label_editor(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let p = theme::palette();
         let (metric, draft) = self.components_ui.label_edit.as_ref()?;
         let name = format!(
             "{} {}",
@@ -116,21 +130,23 @@ impl Monitor {
             c::metric_label(metric)
         );
         let header = div()
-            .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .text_size(theme::fpx(12.))
+            .text_color(rgb(p.muted))
             .child(tr("taskEditingLabel").replace("{name}", &name));
         let focused = self.search && self.components_ui.label_edit_focused;
         let caret = self.search_caret.is_visible() && focused;
         let field = horizontal()
             .relative()
             .id("task-label-input")
-            .h(px(34.))
+            .h(theme::row_height(34.))
             .px_2()
             .overflow_hidden()
             .border_1()
-            .border_color(rgb(if focused { BLUE } else { EDGE }))
+            .border_color(rgb(if focused { p.blue } else { p.edge }))
             .rounded_md()
-            .bg(rgb(0xffffff))
+            .bg(rgb(p.input_bg))
+            .text_size(theme::fpx(13.))
+            .text_color(rgb(p.ink))
             .child(self.input_text(draft, caret))
             .when(focused, |d| {
                 d.child(self.text_input_surface(cx, text_input::Target::TaskbarLabel))
@@ -159,8 +175,10 @@ impl Monitor {
             .py_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(BLUE))
-            .bg(rgb(0xe2f0ff))
+            .border_color(rgb(p.blue))
+            .bg(gpui::rgba(p.blue_soft_rgba))
+            .text_size(theme::fpx(13.))
+            .text_color(rgb(p.ink))
             .child(tr("save"))
             .on_click(cx.listener(|this, _, _, cx| this.finish_task_label(true, cx)));
         let restore = div()
@@ -170,8 +188,10 @@ impl Monitor {
             .py_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(EDGE))
-            .bg(rgb(0xffffff))
+            .border_color(rgb(p.edge))
+            .bg(rgb(p.card))
+            .text_size(theme::fpx(13.))
+            .text_color(rgb(p.ink))
             .child(tr("reset"))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let metric = restore_metric.clone();
@@ -187,8 +207,10 @@ impl Monitor {
             .py_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(EDGE))
-            .bg(rgb(0xffffff))
+            .border_color(rgb(p.edge))
+            .bg(rgb(p.card))
+            .text_size(theme::fpx(13.))
+            .text_color(rgb(p.ink))
             .child(tr("cancel"))
             .on_click(cx.listener(|this, _, _, cx| this.finish_task_label(false, cx)));
         Some(
@@ -197,8 +219,8 @@ impl Monitor {
                 .p_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(EDGE))
-                .bg(rgb(0xf7f9fc))
+                .border_color(rgb(p.edge))
+                .bg(rgb(p.table_header_bg))
                 .child(header)
                 .child(field)
                 .child(
@@ -212,6 +234,7 @@ impl Monitor {
     }
 
     fn task_offset(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = theme::palette();
         let s = &self.component_settings.taskbar;
         let screens = self.components_ui.cached_screens.as_deref().unwrap_or(&[]);
         let (min_offset, max_offset) = taskbar::offset_range_for_screen(
@@ -236,12 +259,13 @@ impl Monitor {
         let down = bounds.clone();
         let paint_bounds = bounds.clone();
         let view = cx.weak_entity();
+        let knob_px = theme::spx(14.);
         let seek = move |x: Pixels, b: Bounds<Pixels>| -> i16 {
             if b.size.width <= px(0.) {
                 return 0;
             }
-            let usable = (b.size.width - px(14.)).max(px(1.));
-            let pos = ((x - b.origin.x - px(7.)) / usable).clamp(0., 1.);
+            let usable = (b.size.width - knob_px).max(px(1.));
+            let pos = ((x - b.origin.x - knob_px * 0.5) / usable).clamp(0., 1.);
             (f32::from(min_offset) + pos * span)
                 .round()
                 .clamp(f32::from(min_offset), f32::from(max_offset)) as i16
@@ -250,7 +274,7 @@ impl Monitor {
         let slider = div()
             .id("task-offset-slider")
             .relative()
-            .h(px(22.))
+            .h(theme::spx(22.))
             .flex_1()
             .cursor_pointer()
             .on_mouse_down(
@@ -306,29 +330,29 @@ impl Monitor {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(9.))
-                    .h(px(4.))
+                    .top(theme::spx(9.))
+                    .h(theme::spx(4.))
                     .rounded_full()
-                    .bg(rgb(EDGE)),
+                    .bg(rgb(p.edge)),
             )
             .when(min_offset <= 0 && max_offset >= 0, |d| {
                 d.child(
                     div()
                         .absolute()
-                        .left(px(7.))
-                        .right(px(7.))
-                        .top(px(6.))
-                        .h(px(10.))
+                        .left(theme::spx(7.))
+                        .right(theme::spx(7.))
+                        .top(theme::spx(6.))
+                        .h(theme::spx(10.))
                         .child(
                             div()
                                 .absolute()
                                 .left(gpui::relative(zero_ratio))
-                                .ml(px(-1.))
+                                .ml(theme::spx(-1.))
                                 .top_0()
-                                .w(px(2.))
-                                .h(px(10.))
+                                .w(theme::spx(2.))
+                                .h(theme::spx(10.))
                                 .rounded_full()
-                                .bg(rgb(0x9aa3b2)),
+                                .bg(rgb(p.subtle)),
                         ),
                 )
             })
@@ -336,17 +360,17 @@ impl Monitor {
                 div()
                     .absolute()
                     .left_0()
-                    .right(px(14.))
-                    .top(px(4.))
-                    .h(px(14.))
+                    .right(knob_px)
+                    .top(theme::spx(4.))
+                    .h(knob_px)
                     .child(
                         div()
                             .absolute()
                             .left(gpui::relative(ratio))
                             .top_0()
-                            .size(px(14.))
+                            .size(knob_px)
                             .rounded_full()
-                            .bg(rgb(BLUE)),
+                            .bg(rgb(p.blue)),
                     ),
             );
         let value_text = if value > 0 {
@@ -360,7 +384,14 @@ impl Monitor {
             horizontal()
                 .gap_2()
                 .child(slider)
-                .child(div().min_w(px(64.)).text_right().child(value_text))
+                .child(
+                    div()
+                        .min_w(theme::spx(64.))
+                        .text_right()
+                        .text_size(theme::fpx(13.))
+                        .text_color(rgb(p.ink))
+                        .child(value_text),
+                )
                 .child(
                     div()
                         .id("dec-task-offset")
@@ -368,8 +399,10 @@ impl Monitor {
                         .py_1()
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(EDGE))
-                        .bg(rgb(0xffffff))
+                        .border_color(rgb(p.edge))
+                        .bg(rgb(p.card))
+                        .text_size(theme::fpx(13.))
+                        .text_color(rgb(p.ink))
                         .cursor_pointer()
                         .child("-10")
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -395,8 +428,10 @@ impl Monitor {
                         .py_1()
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(EDGE))
-                        .bg(rgb(0xffffff))
+                        .border_color(rgb(p.edge))
+                        .bg(rgb(p.card))
+                        .text_size(theme::fpx(13.))
+                        .text_color(rgb(p.ink))
                         .cursor_pointer()
                         .child("+10")
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -422,8 +457,10 @@ impl Monitor {
                         .py_1()
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(EDGE))
-                        .bg(rgb(0xffffff))
+                        .border_color(rgb(p.edge))
+                        .bg(rgb(p.card))
+                        .text_size(theme::fpx(13.))
+                        .text_color(rgb(p.ink))
                         .cursor_pointer()
                         .child(tr("reset"))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -458,10 +495,16 @@ impl Monitor {
     }
 
     pub(super) fn taskbar_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = theme::palette();
         let s = &self.component_settings.taskbar;
         let mut section = column()
             .gap_2()
-            .child(div().text_size(px(17.)).child(tr("taskbar")))
+            .child(
+                div()
+                    .text_size(theme::fpx(17.))
+                    .text_color(rgb(p.ink))
+                    .child(tr("taskbar")),
+            )
             .child(self.toggle_component("taskbar", Some("taskbarHelp"), s.enabled, cx))
             .when(self.components_ui.taskbar_error && s.enabled, |d| {
                 d.child(notice_banner(tr("taskbarError"), true))
@@ -513,8 +556,14 @@ impl Monitor {
                                 .rounded_md()
                                 .cursor_pointer()
                                 .border_1()
-                                .border_color(rgb(if !for_value { BLUE } else { EDGE }))
-                                .bg(rgb(if !for_value { 0xe2f0ff } else { 0xffffff }))
+                                .border_color(rgb(if !for_value { p.blue } else { p.edge }))
+                                .bg(if !for_value {
+                                    gpui::rgba(p.blue_soft_rgba)
+                                } else {
+                                    rgb(p.input_bg)
+                                })
+                                .text_size(theme::fpx(13.))
+                                .text_color(rgb(p.ink))
                                 .child(tr("taskLabelColor"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.components_ui.task_color_for_value = false;
@@ -529,8 +578,14 @@ impl Monitor {
                                 .rounded_md()
                                 .cursor_pointer()
                                 .border_1()
-                                .border_color(rgb(if for_value { BLUE } else { EDGE }))
-                                .bg(rgb(if for_value { 0xe2f0ff } else { 0xffffff }))
+                                .border_color(rgb(if for_value { p.blue } else { p.edge }))
+                                .bg(if for_value {
+                                    gpui::rgba(p.blue_soft_rgba)
+                                } else {
+                                    rgb(p.input_bg)
+                                })
+                                .text_size(theme::fpx(13.))
+                                .text_color(rgb(p.ink))
                                 .child(tr("taskValueColor"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.components_ui.task_color_for_value = true;
@@ -559,11 +614,13 @@ impl Monitor {
                         .py_1()
                         .rounded_sm()
                         .cursor_pointer()
-                        .bg(rgb(if self.components_ui.task_color_group == i {
-                            0xe2f0ff
+                        .bg(if self.components_ui.task_color_group == i {
+                            gpui::rgba(p.blue_soft_rgba)
                         } else {
-                            0xffffff
-                        }))
+                            rgb(p.input_bg)
+                        })
+                        .text_size(theme::fpx(13.))
+                        .text_color(rgb(p.ink))
                         .child(tr(key))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.components_ui.task_color_group = i;
@@ -583,7 +640,14 @@ impl Monitor {
                 .unwrap_or_else(|| taskbar::default_group_color(group));
             let mut swatches = horizontal().gap_2();
             for (i, color) in [
-                COLORS[0], COLORS[1], COLORS[4], COLORS[2], COLORS[3], INK, 0x3979db, 0x9c55b8,
+                p.colors[0],
+                p.colors[1],
+                p.colors[4],
+                p.colors[2],
+                p.colors[3],
+                p.ink,
+                0x3979db,
+                0x9c55b8,
             ]
             .into_iter()
             .enumerate()
@@ -592,16 +656,16 @@ impl Monitor {
                 swatches = swatches.child(
                     div()
                         .id(("task-swatch", i))
-                        .p(px(2.))
+                        .p(theme::spx(2.))
                         .rounded_full()
-                        .bg(rgb(if selected { BLUE } else { PANEL }))
+                        .bg(rgb(if selected { p.blue } else { p.panel }))
                         .cursor_pointer()
                         .child(
                             div()
-                                .size(px(20.))
+                                .size(theme::spx(20.))
                                 .rounded_full()
                                 .bg(rgb(color))
-                                .when(selected, |d| d.border_2().border_color(rgb(0xffffff))),
+                                .when(selected, |d| d.border_2().border_color(rgb(p.on_accent))),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.change_components(
@@ -714,8 +778,10 @@ impl Monitor {
                 .p_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(EDGE))
-                .bg(rgb(0xffffff))
+                .border_color(rgb(p.edge))
+                .bg(rgb(p.input_bg))
+                .text_size(theme::fpx(13.))
+                .text_color(rgb(p.ink))
                 .child(font)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.components_ui.task_font_menu = !this.components_ui.task_font_menu;
@@ -738,7 +804,7 @@ impl Monitor {
         if self.components_ui.task_font_menu {
             let mut list = column()
                 .id("task-font-list")
-                .max_h(px(240.))
+                .max_h(theme::spx(240.))
                 .overflow_y_scroll()
                 .gap_1();
             for (i, font) in std::iter::once(String::new())
@@ -752,15 +818,18 @@ impl Monitor {
                     font.clone()
                 };
                 list = list.child(
-                    div()
+                    horizontal()
                         .id(("task-font", i))
                         .px_2()
-                        .py_1()
+                        .h(theme::row_height(28.))
                         .rounded_sm()
                         .cursor_pointer()
+                        .text_size(theme::fpx(13.))
+                        .text_color(rgb(p.ink))
                         .when(selected, |d| {
-                            d.bg(rgb(0xe2f0ff)).font_weight(FontWeight::MEDIUM)
+                            d.bg(rgb(p.selection_bg)).font_weight(FontWeight::MEDIUM)
                         })
+                        .when(!selected, |d| d.hover(move |h| h.bg(rgb(p.menu_hover))))
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.components_ui.task_font_menu = false;
@@ -813,8 +882,10 @@ impl Monitor {
                 .p_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(EDGE))
-                .bg(rgb(0xffffff))
+                .border_color(rgb(p.edge))
+                .bg(rgb(p.input_bg))
+                .text_size(theme::fpx(13.))
+                .text_color(rgb(p.ink))
                 .cursor_pointer()
                 .child(display)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -834,15 +905,18 @@ impl Monitor {
             {
                 let selected = s.display == key;
                 displays = displays.child(
-                    div()
+                    horizontal()
                         .id(("task-display", i))
                         .px_2()
-                        .py_1()
+                        .h(theme::row_height(28.))
                         .rounded_sm()
                         .cursor_pointer()
+                        .text_size(theme::fpx(13.))
+                        .text_color(rgb(p.ink))
                         .when(selected, |d| {
-                            d.bg(rgb(0xe2f0ff)).font_weight(FontWeight::MEDIUM)
+                            d.bg(rgb(p.selection_bg)).font_weight(FontWeight::MEDIUM)
                         })
+                        .when(!selected, |d| d.hover(move |h| h.bg(rgb(p.menu_hover))))
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.components_ui.task_display_menu = false;

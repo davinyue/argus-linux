@@ -1,0 +1,7 @@
+{
+  "tray": {
+    "show": "Показати Argus",
+    "quit": "Вихід",
+    "tooltip": "CPU {cpu}%  Пам'ять {memory}%"
+  }
+}

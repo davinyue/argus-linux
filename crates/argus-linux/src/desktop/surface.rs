@@ -1,5 +1,6 @@
 use super::*;
-use gpui::{ClipboardItem, MouseButton, linear_color_stop, linear_gradient, rgba};
+use crate::settings::{NavPosition, OverviewStripMode, ThemeMode, tr};
+use gpui::{ClipboardItem, FontWeight, MouseButton, linear_color_stop, linear_gradient, rgba};
 
 pub(super) fn glyph_colored(id: &str, size: f32, color: u32) -> gpui::Svg {
     let path = match id {
@@ -36,6 +37,7 @@ pub(super) fn glyph_colored(id: &str, size: f32, color: u32) -> gpui::Svg {
         "unpin" => "M9 4H15L14 10L17 13V15H13V21H11V15H7V13L10 10ZM3 3L21 21",
         "note" => "M5 3H16L19 6V21H5ZM8 10H16M8 14H14",
         "chevron_down" => "M6 9L12 15L18 9",
+        "chevron_up" => "M6 15L12 9L18 15",
         "chevron_right" => "M9 6L15 12L9 18",
         "filter_funnel" => "M4 5H20L14 12V19L10 17V12Z",
         "check" => "M5 13L9 17L19 7",
@@ -53,6 +55,32 @@ pub(super) fn glyph_colored(id: &str, size: f32, color: u32) -> gpui::Svg {
             "M3 6H21Q22 6 22 7V17Q22 18 21 18H3Q2 18 2 17V7Q2 6 3 6ZM6 10H6.01M10 10H10.01M14 10H14.01M18 10H18.01M6 14H8M11 14H13M16 14H18"
         }
         "external_link" => "M14 4H20V10M10 14L20 4M18 13V19Q18 20 17 20H5Q4 20 4 19V7Q4 6 5 6H11",
+        "globe" => {
+            "M12 21A9 9 0 1 0 12 3A9 9 0 1 0 12 21ZM3.6 9H20.4M3.6 15H20.4M12 3A14 14 0 0 1 12 21M12 3A14 14 0 0 0 12 21"
+        }
+        "contrast" => {
+            "M12 21A9 9 0 1 0 12 3A9 9 0 1 0 12 21ZM12 3V21M12 8L18 8M12 12L20 12M12 16L18 16"
+        }
+        "sidebar" => "M4 4H20Q21 4 21 5V19Q21 20 20 20H4Q3 20 3 19V5Q3 4 4 4ZM9 4V20",
+        "nav_top" => "M4 4H20Q21 4 21 5V19Q21 20 20 20H4Q3 20 3 19V5Q3 4 4 4ZM3 9H21",
+        "menu_hamburger" => "M4 6H20M4 12H20M4 18H20",
+        "zoom_in" => "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21M10 7V13M7 10H13",
+        "font_size" => "M3 7V5H13V7M8 5V19M5.5 19H10.5M14 12V10.5H21V12M17.5 10.5V19M15.5 19H19.5",
+        "type_t" => "M5 6V4H19V6M12 4V20M9 20H15",
+        "code" => "M8 7L3 12L8 17M16 7L21 12L16 17M13.5 5L10.5 19",
+        "gauge" => "M4.5 16.5A9 9 0 1 1 19.5 16.5M12 13L16 9M12 13A1 1 0 1 1 12 13.01",
+        "users" => {
+            "M9 11A4 4 0 1 0 9 3A4 4 0 1 0 9 11ZM3 20C3 16.7 5.7 14 9 14C12.3 14 15 16.7 15 20M16 4A3.5 3.5 0 0 1 16 10.5M17.5 14.3C19.6 15.1 21 17.3 21 20"
+        }
+        "sort_pause" => "M7 4V20M7 20L4 17M7 20L10 17M14 6V18M19 6V18",
+        "tag" => "M4 12V5Q4 4 5 4H12L20 12L13 19L4 12ZM8.5 8.5H8.51",
+        "plus" => "M12 5V19M5 12H19",
+        "services_nav" => {
+            "M12 15A3 3 0 1 0 12 9A3 3 0 1 0 12 15ZM12 2V5M12 19V22M2 12H5M19 12H22M4.9 4.9L7 7M17 17L19.1 19.1M19.1 4.9L17 7M7 17L4.9 19.1"
+        }
+        "components_nav" => "M4 4H10V10H4ZM14 4H20V10H14ZM4 14H10V20H4ZM14 17H20M17 14V20",
+        "settings_nav" => "M4 6H20M4 12H20M4 18H20M9 4V8M15 10V14M10 16V20",
+        "about_nav" => "M12 21A9 9 0 1 0 12 3A9 9 0 1 0 12 21ZM12 11V16M12 8H12.01",
         _ => "M3 3H21V21H3ZM3 8H21M7 12H13M7 16H17",
     };
     gpui::svg()
@@ -61,36 +89,67 @@ pub(super) fn glyph_colored(id: &str, size: f32, color: u32) -> gpui::Svg {
         .text_color(rgb(color))
 }
 pub(super) fn glyph(id: &str, size: f32) -> gpui::Svg {
+    let p = theme::palette();
     let color = match id {
-        "cpu" => COLORS[0],
-        "memory" => COLORS[1],
-        "disk" => COLORS[2],
-        "panel" => BLUE,
-        _ => INK,
+        "cpu" => p.colors[0],
+        "memory" => p.colors[1],
+        "disk" => p.colors[2],
+        "panel" => p.blue,
+        _ => p.ink,
     };
     glyph_colored(id, size, color)
 }
 fn button(id: &'static str, text: &str) -> gpui::Stateful<gpui::Div> {
+    let p = theme::palette();
+    let scale = theme::ui_scale();
     horizontal()
         .id(id)
         .justify_center()
-        .size(px(31.))
+        .size(theme::spx(31.))
         .rounded_md()
         .border_1()
-        .border_color(rgb(EDGE))
-        .bg(rgba(0xffffffaa))
+        .border_color(rgb(p.edge))
+        .bg(rgba(p.button_bg_rgba))
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(0xe4eff9)))
-        .text_size(px(17.))
+        .hover(move |d| d.bg(rgb(p.button_hover)))
+        .text_size(theme::fpx(17.))
         .child(if matches!(id, "favorite" | "more") || text == "▶" {
             div().child(text.to_owned()).into_any_element()
         } else {
-            glyph(id, 16.).into_any_element()
+            glyph(id, 16. * scale).into_any_element()
         })
+}
+fn toolbar_glyph_button(
+    id: &'static str,
+    icon_id: &'static str,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let p = theme::palette();
+    let scale = theme::ui_scale();
+    horizontal()
+        .id(id)
+        .justify_center()
+        .size(theme::spx(31.))
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(if active { p.edge_soft } else { p.edge }))
+        .bg(if active {
+            rgb(p.card).into()
+        } else {
+            rgba(p.button_bg_rgba)
+        })
+        .cursor_pointer()
+        .hover(move |d| d.bg(rgb(p.button_hover)))
+        .child(glyph_colored(
+            icon_id,
+            16. * scale,
+            if active { p.blue } else { p.ink },
+        ))
 }
 impl Monitor {
     fn setup_banner(&self, cx: &mut Context<Self>) -> gpui::Div {
         use crate::memory_setup::Setup;
+        let p = theme::palette();
         let t = &self.perf["memory"];
         let key = match self.memory_setup {
             Setup::Failed => "setupFailed",
@@ -98,13 +157,20 @@ impl Monitor {
             _ => "setupOffer",
         };
         horizontal()
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
+            .border_1()
+            .border_color(rgb(p.edge))
             .rounded_md()
             .px_3()
             .py_2()
             .mb_2()
             .gap_2()
-            .child(div().flex_1().text_size(px(12.)).child(label(&t[key])))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(theme::fpx(12.))
+                    .child(label(&t[key])),
+            )
             .when(
                 self.memory_setup != Setup::Installing && self.settings_ui.memory_busy.is_none(),
                 |d| {
@@ -114,8 +180,8 @@ impl Monitor {
                             .cursor_pointer()
                             .px_3()
                             .py_1()
-                            .bg(rgb(BLUE))
-                            .text_color(rgb(0xffffff))
+                            .bg(rgb(p.blue))
+                            .text_color(rgb(p.on_accent))
                             .rounded_md()
                             .child(label(&t["installMemory"]))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -170,6 +236,7 @@ impl Monitor {
     }
     pub(super) fn rapl_setup_banner(&self, cx: &mut Context<Self>) -> gpui::Div {
         use crate::rapl::Setup;
+        let p = theme::palette();
         let t = &self.perf["cpu"];
         let key = match self.rapl_setup {
             Setup::Failed => "raplFailed",
@@ -178,14 +245,19 @@ impl Monitor {
         };
         horizontal()
             .flex_shrink_0()
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
             .border_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .rounded_md()
             .px_3()
             .py_2()
             .gap_2()
-            .child(div().flex_1().text_size(px(12.)).child(label(&t[key])))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(theme::fpx(12.))
+                    .child(label(&t[key])),
+            )
             .when(self.rapl_setup != Setup::Enabling, |d| {
                 d.child(
                     div()
@@ -193,8 +265,8 @@ impl Monitor {
                         .cursor_pointer()
                         .px_3()
                         .py_1()
-                        .bg(rgb(BLUE))
-                        .text_color(rgb(0xffffff))
+                        .bg(rgb(p.blue))
+                        .text_color(rgb(p.on_accent))
                         .rounded_md()
                         .child(label(&t["enableRapl"]))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -235,6 +307,8 @@ impl Monitor {
             })
     }
     pub(super) fn overview(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let p = theme::palette();
+        let scale = theme::ui_scale();
         let h = &self.sample.hw;
         let t = &self.config["overview"];
         let mut rows = vec![
@@ -274,21 +348,22 @@ impl Monitor {
             .map(|(a, b, c, _)| format!("{a}  {b}  {c}"))
             .collect::<Vec<_>>()
             .join("\n");
+        let icon_alpha = if theme::is_dark() { 36 } else { 24 };
         column()
             .id("overview")
-            .w(px(346.))
+            .w(theme::spx(346.))
             .flex_shrink_0()
             .h_full()
             .border_l_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .overflow_y_scroll()
             .p_4()
             .gap_5()
             .child(
                 horizontal()
                     .gap_3()
-                    .child(glyph("monitor", 30.))
-                    .child(div().text_size(px(18.)).child(label(&t["title"])))
+                    .child(glyph("monitor", 30. * scale))
+                    .child(div().text_size(theme::fpx(18.)).child(label(&t["title"])))
                     .child(div().flex_1())
                     .child(
                         button("copy", "⧉").on_click(cx.listener(move |_, _, _, cx| {
@@ -303,12 +378,12 @@ impl Monitor {
             .child(
                 column()
                     .flex_shrink_0()
-                    .text_color(rgb(MUTED))
-                    .text_size(px(12.))
+                    .text_color(rgb(p.muted))
+                    .text_size(theme::fpx(12.))
                     .gap_2()
                     .p_3()
                     .border_1()
-                    .border_color(rgb(0xd4dde7))
+                    .border_color(rgb(p.edge_soft))
                     .rounded_md()
                     .child(
                         horizontal()
@@ -330,7 +405,7 @@ impl Monitor {
                             ))
                     }),
             )
-            .children(rows.into_iter().map(|(a, b, c, i)| {
+            .children(rows.into_iter().map(move |(a, b, c, i)| {
                 div()
                     .flex()
                     .flex_shrink_0()
@@ -338,40 +413,66 @@ impl Monitor {
                     .gap_3()
                     .child(
                         horizontal()
-                            .size(px(32.))
+                            .size(theme::spx(32.))
                             .justify_center()
                             .rounded_lg()
-                            .bg(rgba(COLORS[i] << 8 | 24))
-                            .text_color(rgb(COLORS[i]))
-                            .text_size(px(18.))
-                            .child(glyph(["cpu", "memory", "disk", "", "gpu"][i], 17.)),
+                            .bg(rgba(p.colors[i] << 8 | icon_alpha))
+                            .text_color(rgb(p.colors[i]))
+                            .text_size(theme::fpx(18.))
+                            .child(glyph(["cpu", "memory", "disk", "", "gpu"][i], 17. * scale)),
                     )
                     .child(
                         column()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(a))
+                            .child(
+                                div()
+                                    .text_color(rgb(p.muted))
+                                    .text_size(theme::fpx(12.))
+                                    .child(a),
+                            )
                             .child(b)
-                            .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(c)),
+                            .child(
+                                div()
+                                    .text_color(rgb(p.muted))
+                                    .text_size(theme::fpx(12.))
+                                    .child(c),
+                            ),
                     )
             }))
     }
-    fn header(&mut self, cx: &mut Context<Self>, width: f32) -> gpui::Div {
-        let drag_window = |event: &gpui::MouseDownEvent, w: &mut Window, _: &mut gpui::App| {
-            if event.click_count >= 2 {
-                w.zoom_window();
-            } else {
-                w.start_window_move();
-            }
-        };
-        let mut title = horizontal().h(px(41.)).child(
+    fn drag_window(event: &gpui::MouseDownEvent, w: &mut Window, _: &mut gpui::App) {
+        if event.click_count >= 2 {
+            w.zoom_window();
+        } else {
+            w.start_window_move();
+        }
+    }
+
+    fn active_page_index(&self) -> usize {
+        match self.page {
+            Page::Processes => 0,
+            Page::Performance => 1,
+            Page::Services => 2,
+            Page::Startup => 3,
+            Page::Connections => 4,
+            Page::History => 5,
+            Page::Components => 6,
+            Page::Settings => 7,
+        }
+    }
+
+    fn title_bar(&mut self, cx: &mut Context<Self>, width: f32) -> gpui::Div {
+        let p = theme::palette();
+        let scale = theme::ui_scale();
+        let mut title = horizontal().h(theme::spx(41.)).flex_shrink_0().child(
             horizontal()
                 .flex_1()
                 .h_full()
                 .pl_1()
                 .gap_3()
-                .on_mouse_down(MouseButton::Left, drag_window)
-                .child(img(self.logo.clone()).size(px(22.)))
+                .on_mouse_down(MouseButton::Left, Self::drag_window)
+                .child(img(self.logo.clone()).size(theme::spx(22.)))
                 .child("Argus"),
         );
         if !matches!(
@@ -402,35 +503,35 @@ impl Monitor {
             let caret = || {
                 div()
                     .w(px(1.5))
-                    .h(px(15.))
+                    .h(theme::spx(15.))
                     .flex_shrink_0()
                     .rounded_full()
-                    .when(caret_lit, |d| d.bg(rgb(BLUE)))
+                    .when(caret_lit, |d| d.bg(rgb(p.blue)))
             };
             let query_owned = query.clone();
             title = title.child(
                 horizontal()
                     .id("search")
                     .relative()
-                    .w(px((width * 0.30).clamp(240., 480.)))
-                    .h(px(32.))
+                    .w(px((width * 0.30).clamp(240. * scale, 480. * scale)))
+                    .h(theme::spx(32.))
                     .px_2()
                     .gap_2()
                     .rounded_md()
                     .border_1()
                     .when(focused, |d| {
-                        d.bg(rgb(0xffffff)).border_color(rgb(BLUE)).shadow_xs()
+                        d.bg(rgb(p.input_bg)).border_color(rgb(p.blue)).shadow_xs()
                     })
                     .when(!focused, |d| {
-                        d.bg(rgba(0xffffffcc))
-                            .border_color(rgb(EDGE))
-                            .hover(|h| h.bg(rgb(0xffffff)).border_color(rgb(0x9fb3c8)))
+                        d.bg(rgba(p.input_idle_rgba))
+                            .border_color(rgb(p.edge))
+                            .hover(move |h| h.bg(rgb(p.input_bg)).border_color(rgb(p.edge_hover)))
                     })
                     .cursor_text()
                     .child(glyph_colored(
                         "search",
-                        15.,
-                        if focused { BLUE } else { MUTED },
+                        15. * scale,
+                        if focused { p.blue } else { p.muted },
                     ))
                     .child(
                         horizontal()
@@ -445,7 +546,7 @@ impl Monitor {
                                         .min_w_0()
                                         .ml(px(1.))
                                         .truncate()
-                                        .text_color(rgb(0x9aa0b4))
+                                        .text_color(rgb(p.placeholder))
                                         .child(placeholder.clone()),
                                 )
                             })
@@ -455,7 +556,7 @@ impl Monitor {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_color(rgb(0x858aa2))
+                                        .text_color(rgb(p.subtle))
                                         .child(placeholder),
                                 )
                             })
@@ -468,7 +569,7 @@ impl Monitor {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_color(rgb(INK))
+                                        .text_color(rgb(p.ink))
                                         .child(query_owned),
                                 )
                             })
@@ -492,14 +593,14 @@ impl Monitor {
                     .when(is_empty && !focused, |d| {
                         d.child(
                             div()
-                                .px(px(6.))
+                                .px(theme::spx(6.))
                                 .py(px(1.))
                                 .rounded(px(4.))
                                 .border_1()
-                                .border_color(rgb(EDGE))
-                                .bg(rgba(0xffffff99))
-                                .text_size(px(11.))
-                                .text_color(rgb(MUTED))
+                                .border_color(rgb(p.edge))
+                                .bg(rgba(p.button_bg_rgba))
+                                .text_size(theme::fpx(11.))
+                                .text_color(rgb(p.muted))
                                 .child("Ctrl+F"),
                         )
                     })
@@ -507,11 +608,11 @@ impl Monitor {
                         d.child(
                             div()
                                 .id("clear")
-                                .px(px(4.))
+                                .px(theme::spx(4.))
                                 .cursor_pointer()
-                                .text_size(px(12.))
-                                .text_color(rgb(MUTED))
-                                .hover(|h| h.text_color(rgb(INK)))
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(p.muted))
+                                .hover(move |h| h.text_color(rgb(p.ink)))
                                 .child("×")
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -569,7 +670,7 @@ impl Monitor {
                     })),
             );
         }
-        title = title.child(
+        title.child(
             horizontal()
                 .flex_1()
                 .h_full()
@@ -578,17 +679,17 @@ impl Monitor {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .on_mouse_down(MouseButton::Left, drag_window),
+                        .on_mouse_down(MouseButton::Left, Self::drag_window),
                 )
                 .children(["−", "□", "×"].into_iter().enumerate().map(|(i, s)| {
                     horizontal()
                         .id(("win", i))
                         .flex_shrink_0()
                         .justify_center()
-                        .w(px(46.))
+                        .w(theme::spx(46.))
                         .h_full()
-                        .hover(move |d| d.bg(rgb(if i == 2 { 0xffaaaa } else { EDGE })))
-                        .text_size(px(16.))
+                        .hover(move |d| d.bg(rgb(if i == 2 { p.close_hover } else { p.edge })))
+                        .text_size(theme::fpx(16.))
                         .child(s)
                         .on_click(cx.listener(move |this, _, w, _| match i {
                             0 => w.minimize_window(),
@@ -599,131 +700,93 @@ impl Monitor {
                             }
                         }))
                 })),
-        );
-        let mut nav = horizontal().h(px(41.)).gap_2();
-        let active_index = match self.page {
-            Page::Processes => 0,
-            Page::Performance => 1,
-            Page::Services => 2,
-            Page::Startup => 3,
-            Page::Connections => 4,
-            Page::History => 5,
-            Page::Components => 6,
-            Page::Settings => 7,
-        };
-        for (i, key) in [
-            "processes",
-            "performance",
-            "services",
-            "startup",
-            "network",
-            "history",
-            "components",
-            "settings",
-            "about",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let active = i == active_index;
-            nav = nav.child(
-                column()
-                    .id(("page", i))
-                    .w(px(44.))
-                    .items_center()
-                    .gap_1()
-                    .pt_1()
-                    .text_color(rgb(if active {
-                        INK
-                    } else if i < 8 {
-                        MUTED
-                    } else {
-                        0x858998
-                    }))
-                    .child(label(&self.shell["page"][key]))
-                    .child(
-                        div()
-                            .w(px(16.))
-                            .h(px(3.))
-                            .rounded_full()
-                            .when(active, |d| d.bg(rgb(BLUE))),
-                    )
-                    .when(i < 8, |d| {
-                        let target = match i {
-                            0 => Page::Processes,
-                            1 => Page::Performance,
-                            2 => Page::Services,
-                            3 => Page::Startup,
-                            4 => Page::Connections,
-                            5 => Page::History,
-                            6 => Page::Components,
-                            _ => Page::Settings,
-                        };
-                        d.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.switch_page(target, cx);
-                            }))
-                    }),
-            );
-        }
-        nav = nav.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .on_mouse_down(MouseButton::Left, drag_window),
-        );
+        )
+    }
+
+    fn page_toolbar(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let p = theme::palette();
+        let scale = theme::ui_scale();
+        let mut items: Vec<gpui::AnyElement> = Vec::new();
         if self.page == Page::Processes {
-            for (tree, id, symbol) in [
-                (false, "apps", "⊞"),
-                (true, "tree", "⊢"),
-                (false, "list", "☷"),
-            ] {
-                nav = nav.child(
-                    button(id, symbol)
-                        .when(
-                            tree == self.view.tree && self.view.apps == (id == "apps"),
-                            |d| d.text_color(rgb(BLUE)).bg(rgb(0xffffff)),
-                        )
+            for (tree, id) in [(false, "apps"), (true, "tree"), (false, "list")] {
+                let active = tree == self.view.tree && self.view.apps == (id == "apps");
+                items.push(
+                    toolbar_glyph_button(id, id, active)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.view.tree = tree;
                             this.view.apps = id == "apps";
+                            this.process_context_menu = None;
                             this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                             cx.notify();
-                        })),
+                        }))
+                        .into_any_element(),
                 );
             }
             let favorite = self
                 .selected
                 .is_some_and(|id| self.view.favorites.contains(&id));
-            nav = nav
-                .child(
-                    button("favorite", if favorite { "★" } else { "☆" })
-                        .when(self.selected.is_none(), |d| d.text_color(rgb(MUTED)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(id) = this.selected
-                                && !this.view.favorites.insert(id)
-                            {
-                                this.view.favorites.remove(&id);
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    button("filter", if self.view.hide_idle { "◉" } else { "⊘" })
-                        .when(self.view.hide_idle, |d| d.text_color(rgb(BLUE)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.view.hide_idle = !this.view.hide_idle;
-                            cx.notify();
-                        })),
-                );
-            nav = nav.child(
-                button("panel", "◫")
-                    .when(self.panel, |d| d.text_color(rgb(BLUE)))
+            items.push(
+                button("favorite", if favorite { "★" } else { "☆" })
+                    .when(self.selected.is_none(), |d| d.text_color(rgb(p.muted)))
+                    .when(favorite, |d| d.text_color(rgb(p.blue)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(id) = this.selected
+                            && !this.view.favorites.insert(id)
+                        {
+                            this.view.favorites.remove(&id);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+
+            let hide_sys = self.view.hide_system;
+            let hide_tip = if hide_sys {
+                label(&self.processes_l10n["visibility"]["show"])
+            } else {
+                label(&self.processes_l10n["visibility"]["processHint"])
+            };
+            items.push(
+                horizontal()
+                    .id("filter")
+                    .justify_center()
+                    .size(theme::spx(31.))
+                    .rounded_md()
+                    .border_1()
+                    .cursor_pointer()
+                    .when(hide_sys, |d| {
+                        d.border_color(rgb(p.blue)).bg(rgba(p.blue_soft_rgba))
+                    })
+                    .when(!hide_sys, |d| {
+                        d.border_color(rgb(p.edge))
+                            .bg(rgba(p.button_bg_rgba))
+                            .hover(move |h| h.bg(rgb(p.button_hover)))
+                    })
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| services_page::ServiceTip(hide_tip.clone()))
+                            .into()
+                    })
+                    .child(glyph_colored(
+                        "filter",
+                        16. * scale,
+                        if hide_sys { p.blue } else { p.ink },
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.view.hide_system = !this.view.hide_system;
+                        this.process_context_menu = None;
+                        this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+
+            items.push(
+                toolbar_glyph_button("panel", "panel", self.panel)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.panel = !this.panel;
                         cx.notify();
-                    })),
+                    }))
+                    .into_any_element(),
             );
         } else if self.page == Page::Services {
             let selected_info = self.selected_visible_service().map(|s| {
@@ -765,28 +828,39 @@ impl Monitor {
                 let mut btn = horizontal()
                     .id(btn_id)
                     .justify_center()
-                    .size(px(31.))
+                    .size(theme::spx(31.))
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(EDGE))
-                    .bg(rgba(if enabled { 0xffffffaa } else { 0xffffff66 }))
+                    .border_color(rgb(p.edge))
+                    .bg(rgba(if enabled {
+                        p.button_bg_rgba
+                    } else {
+                        p.button_disabled_rgba
+                    }))
                     .tooltip(move |_, cx| cx.new(|_| services_page::ServiceTip(tip.clone())).into())
                     .child(glyph_colored(
                         icon,
-                        16.,
-                        if enabled { INK } else { 0xa9aebc },
+                        16. * scale,
+                        if enabled { p.ink } else { p.disabled },
                     ));
                 if enabled && let Some((scope, unit, disp)) = target_item.clone() {
                     btn = btn
                         .cursor_pointer()
-                        .hover(|d| d.bg(rgb(0xe4eff9)))
+                        .hover(move |d| d.bg(rgb(p.button_hover)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.run_service_control(scope, unit.clone(), disp.clone(), action, cx);
                         }));
                 }
-                nav = nav.child(btn);
+                items.push(btn.into_any_element());
             }
-            nav = nav.child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(rgb(EDGE)));
+            items.push(
+                div()
+                    .w(px(1.))
+                    .h(theme::spx(18.))
+                    .mx(theme::spx(2.))
+                    .bg(rgb(p.edge))
+                    .into_any_element(),
+            );
         } else if self.page == Page::Connections {
             use crate::connections::ConnectionView;
 
@@ -799,8 +873,8 @@ impl Monitor {
                 .gap(px(2.))
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(EDGE))
-                .bg(rgba(0xffffff77));
+                .border_color(rgb(p.edge))
+                .bg(rgba(p.segmented_bg_rgba));
 
             for (btn_id, icon, target_view, tip) in [
                 (
@@ -821,20 +895,20 @@ impl Monitor {
                     horizontal()
                         .id(btn_id)
                         .justify_center()
-                        .size(px(27.))
+                        .size(theme::spx(27.))
                         .rounded(px(4.))
                         .cursor_pointer()
                         .when(selected, |d| {
-                            d.bg(rgb(0xffffff)).border_1().border_color(rgb(0xd4dde7))
+                            d.bg(rgb(p.card)).border_1().border_color(rgb(p.edge_soft))
                         })
-                        .when(!selected, |d| d.hover(|h| h.bg(rgb(0xe4eff9))))
+                        .when(!selected, |d| d.hover(move |h| h.bg(rgb(p.button_hover))))
                         .tooltip(move |_, cx| {
                             cx.new(|_| services_page::ServiceTip(tip.clone())).into()
                         })
                         .child(glyph_colored(
                             icon,
-                            15.,
-                            if selected { BLUE } else { MUTED },
+                            15. * scale,
+                            if selected { p.blue } else { p.muted },
                         ))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.connections_ui.view = target_view;
@@ -857,15 +931,17 @@ impl Monitor {
             let hide_btn = horizontal()
                 .id("conn-hide-system")
                 .justify_center()
-                .size(px(31.))
+                .size(theme::spx(31.))
                 .rounded_md()
                 .border_1()
                 .cursor_pointer()
-                .when(hide_sys, |d| d.border_color(rgb(BLUE)).bg(rgba(0x006ac722)))
+                .when(hide_sys, |d| {
+                    d.border_color(rgb(p.blue)).bg(rgba(p.blue_soft_rgba))
+                })
                 .when(!hide_sys, |d| {
-                    d.border_color(rgb(EDGE))
-                        .bg(rgba(0xffffffaa))
-                        .hover(|h| h.bg(rgb(0xe4eff9)))
+                    d.border_color(rgb(p.edge))
+                        .bg(rgba(p.button_bg_rgba))
+                        .hover(move |h| h.bg(rgb(p.button_hover)))
                 })
                 .tooltip(move |_, cx| {
                     cx.new(|_| services_page::ServiceTip(hide_tip.clone()))
@@ -873,8 +949,8 @@ impl Monitor {
                 })
                 .child(glyph_colored(
                     "filter",
-                    16.,
-                    if hide_sys { BLUE } else { INK },
+                    16. * scale,
+                    if hide_sys { p.blue } else { p.ink },
                 ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.connections_ui.hide_system = !this.connections_ui.hide_system;
@@ -886,40 +962,318 @@ impl Monitor {
                     cx.notify();
                 }));
 
-            nav = nav
-                .child(seg)
-                .child(hide_btn)
-                .child(div().w(px(1.)).h(px(18.)).mx(px(2.)).bg(rgb(EDGE)));
+            items.push(seg.into_any_element());
+            items.push(hide_btn.into_any_element());
+            items.push(
+                div()
+                    .w(px(1.))
+                    .h(theme::spx(18.))
+                    .mx(theme::spx(2.))
+                    .bg(rgb(p.edge))
+                    .into_any_element(),
+            );
         }
-        nav = nav.child(
-            button("refresh", if self.paused { "▶" } else { "⟳" }).on_click(cx.listener(
-                |this, _, _, cx| {
+
+        items.push(
+            button("refresh", if self.paused { "▶" } else { "⟳" })
+                .on_click(cx.listener(|this, _, _, cx| {
                     this.paused = !this.paused;
                     cx.notify();
-                },
-            )),
+                }))
+                .into_any_element(),
         );
-        nav = nav.child(button("more", "⋯").on_click(cx.listener(|this, _, _, cx| {
-            this.menu = !this.menu;
-            cx.notify();
-        })));
-        column().flex_shrink_0().child(title).child(nav)
+        items.push(
+            button("more", "⋯")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = !this.menu;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+        items
     }
+
+    fn top_nav(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = theme::palette();
+        let active_index = self.active_page_index();
+        let mut tabs = horizontal()
+            .id("top-nav-tabs")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap_2()
+            .overflow_x_scroll();
+        for (i, key) in [
+            "processes",
+            "performance",
+            "services",
+            "startup",
+            "network",
+            "history",
+            "components",
+            "settings",
+            "about",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = i == active_index;
+            tabs = tabs.child(
+                column()
+                    .id(("page", i))
+                    .flex_shrink_0()
+                    .min_w(theme::spx(44.))
+                    .px(theme::spx(4.))
+                    .items_center()
+                    .gap_1()
+                    .pt_1()
+                    .text_color(rgb(if active {
+                        p.ink
+                    } else if i < 8 {
+                        p.muted
+                    } else {
+                        p.subtle
+                    }))
+                    .child(label(&self.shell["page"][key]))
+                    .child(
+                        div()
+                            .w(theme::spx(16.))
+                            .h(theme::spx(3.))
+                            .rounded_full()
+                            .when(active, |d| d.bg(rgb(p.blue))),
+                    )
+                    .when(i < 8, |d| {
+                        let target = match i {
+                            0 => Page::Processes,
+                            1 => Page::Performance,
+                            2 => Page::Services,
+                            3 => Page::Startup,
+                            4 => Page::Connections,
+                            5 => Page::History,
+                            6 => Page::Components,
+                            _ => Page::Settings,
+                        };
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.switch_page(target, cx);
+                            }))
+                    }),
+            );
+        }
+        tabs = tabs.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .on_mouse_down(MouseButton::Left, Self::drag_window),
+        );
+        horizontal()
+            .h(theme::spx(41.))
+            .gap_2()
+            .flex_shrink_0()
+            .child(tabs)
+            .child(
+                horizontal()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .children(self.page_toolbar(cx)),
+            )
+    }
+
+    fn side_rail(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = theme::palette();
+        let scale = theme::ui_scale();
+        let active_index = self.active_page_index();
+        let expanded = self.nav_expanded;
+        let rail_w = if expanded { 152. } else { 46. };
+        let toggle_tip = tr(if expanded { "navCollapse" } else { "navExpand" }).to_owned();
+
+        let toggle_btn = horizontal()
+            .id("nav-toggle")
+            .flex_shrink_0()
+            .h(theme::spx(34.))
+            .w_full()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(move |h| h.bg(rgb(p.surface_hover)))
+            .when(!expanded, |d| d.justify_center())
+            .when(expanded, |d| d.px_2().gap_2())
+            .tooltip(move |_, cx| {
+                cx.new(|_| services_page::ServiceTip(toggle_tip.clone()))
+                    .into()
+            })
+            .child(glyph_colored("menu_hamburger", 16. * scale, p.ink))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.nav_expanded = !this.nav_expanded;
+                cx.notify();
+            }));
+
+        let items = [
+            ("processes", "apps"),
+            ("performance", "pulse"),
+            ("services", "services_nav"),
+            ("startup", "power"),
+            ("network", "globe"),
+            ("history", "history_clock"),
+            ("components", "components_nav"),
+            ("settings", "settings_nav"),
+            ("about", "about_nav"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (key, icon))| {
+            let active = i == active_index;
+            let enabled = i < 8;
+            let page_label = label(&self.shell["page"][key]);
+            let tip_label = page_label.clone();
+            let icon_color = if active {
+                p.blue
+            } else if enabled {
+                p.muted
+            } else {
+                p.subtle
+            };
+            let text_color = if active {
+                p.ink
+            } else if enabled {
+                p.muted
+            } else {
+                p.subtle
+            };
+            horizontal()
+                .id(("side-page", i))
+                .relative()
+                .flex_shrink_0()
+                .h(theme::spx(36.))
+                .w_full()
+                .rounded_md()
+                .border_1()
+                .when(active, |d| d.bg(rgb(p.card)).border_color(rgb(p.edge)))
+                .when(!active, |d| d.border_color(gpui::transparent_black()))
+                .when(enabled && !active, |d| {
+                    d.hover(move |h| h.bg(rgb(p.surface_hover)))
+                })
+                .when(enabled, |d| {
+                    let target = match i {
+                        0 => Page::Processes,
+                        1 => Page::Performance,
+                        2 => Page::Services,
+                        3 => Page::Startup,
+                        4 => Page::Connections,
+                        5 => Page::History,
+                        6 => Page::Components,
+                        _ => Page::Settings,
+                    };
+                    d.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.switch_page(target, cx);
+                        }))
+                })
+                .when(!expanded, |d| {
+                    d.justify_center().tooltip(move |_, cx| {
+                        cx.new(|_| services_page::ServiceTip(tip_label.clone()))
+                            .into()
+                    })
+                })
+                .when(expanded, |d| d.px_2().gap_2())
+                .when(active, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .w(theme::spx(3.))
+                            .h(theme::spx(16.))
+                            .rounded_full()
+                            .bg(rgb(p.blue)),
+                    )
+                })
+                .child(glyph_colored(
+                    icon,
+                    if expanded { 16. } else { 17. } * scale,
+                    icon_color,
+                ))
+                .when(expanded, |d| {
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::fpx(12.5))
+                            .text_color(rgb(text_color))
+                            .when(active, |d| d.font_weight(FontWeight::MEDIUM))
+                            .child(page_label),
+                    )
+                })
+        });
+
+        column()
+            .flex_shrink_0()
+            .h_full()
+            .min_h_0()
+            .py_1()
+            .gap_1()
+            .w(theme::spx(rail_w))
+            .child(toggle_btn)
+            .child(
+                column()
+                    .id("side-rail-items")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap_1()
+                    .children(items),
+            )
+    }
+
+    fn side_subheader(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = theme::palette();
+        let active_key = [
+            "processes",
+            "performance",
+            "services",
+            "startup",
+            "network",
+            "history",
+            "components",
+            "settings",
+        ][self.active_page_index()];
+        horizontal()
+            .h(theme::spx(38.))
+            .flex_shrink_0()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(theme::fpx(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.ink))
+                    .child(label(&self.shell["page"][active_key])),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .on_mouse_down(MouseButton::Left, Self::drag_window),
+            )
+            .children(self.page_toolbar(cx))
+    }
+
     fn footer(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = theme::palette();
         let t = &self.shell["status"];
         let h = &self.sample.hw;
         horizontal()
-            .h(px(31.))
+            .h(theme::spx(31.))
             .flex_shrink_0()
             .gap_3()
             .px_1()
-            .text_size(px(11.))
-            .text_color(rgb(MUTED))
+            .text_size(theme::fpx(11.))
+            .text_color(rgb(p.muted))
             .child(
                 div()
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(p.edge))
                     .px_2()
                     .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
             )
@@ -941,14 +1295,14 @@ impl Monitor {
                         d.child(
                             div()
                                 .mr_2()
-                                .text_color(rgb(BLUE))
+                                .text_color(rgb(p.blue))
                                 .child(label(&t["orderHeld"])),
                         )
                     })
                     .cursor_pointer()
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(p.edge))
                     .px_2()
                     .child(format!(
                         "●  {}  ⌄",
@@ -984,10 +1338,10 @@ impl Monitor {
             .child(
                 div()
                     .border_1()
-                    .border_color(rgb(0xb6dacc))
+                    .border_color(rgb(p.green_edge))
                     .rounded_full()
                     .px_2()
-                    .text_color(rgb(0x188254))
+                    .text_color(rgb(p.green_text))
                     .child(if self.is_root {
                         label(&self.shell["elevation"]["admin"])
                     } else {
@@ -998,43 +1352,112 @@ impl Monitor {
 }
 impl Render for Monitor {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = match self.app_settings.theme {
+            ThemeMode::System => self.window_dark,
+            ThemeMode::Light => false,
+            ThemeMode::Dark => true,
+        };
+        theme::sync(
+            dark,
+            self.app_settings.ui_scale,
+            self.app_settings.font_size,
+            self.app_settings.ui_font.as_deref(),
+            self.app_settings.mono_font.as_deref(),
+        );
+        let scale = theme::ui_scale();
+        w.set_rem_size(px(16.0 * scale));
+        let p = theme::palette();
+
         if self.text_target().is_none() {
             self.input_layout.borrow_mut().clear_surface();
         }
         self.remember_window_size(w);
         let viewport = w.viewport_size();
-        let wide = self.panel && viewport.width >= px(880.);
         let width = f32::from(viewport.width);
-        let root = column()
+        let side_nav = self.app_settings.nav_position == NavPosition::Side;
+        let rail_w = if side_nav {
+            (if self.nav_expanded { 152. } else { 46. } + 8.) * scale
+        } else {
+            0.
+        };
+        let content_width = (width - rail_w).max(320.);
+        let wide = self.panel && content_width >= 880. * scale;
+
+        let show_cards = match self.app_settings.process_overview_strip {
+            OverviewStripMode::AlwaysShow => true,
+            OverviewStripMode::Hide => false,
+            OverviewStripMode::Auto => {
+                f32::from(viewport.height) >= 620. * scale
+                    && f32::from(viewport.width) >= 840. * scale
+            }
+        };
+
+        let render_page = |this: &mut Self, cx: &mut Context<Self>| -> gpui::AnyElement {
+            match this.page {
+                Page::Performance => this.performance_page(cx, w).into_any_element(),
+                Page::Processes => column()
+                    .flex_1()
+                    .min_h_0()
+                    .when(show_cards, |d| d.child(this.cards(cx)))
+                    .child(this.table(cx, wide, content_width))
+                    .into_any_element(),
+                Page::Services => this.services_page(cx, content_width).into_any_element(),
+                Page::Startup => this.startup_page(cx, content_width).into_any_element(),
+                Page::Connections => this.connections_page(cx, content_width).into_any_element(),
+                Page::History => this.history_page(cx, content_width).into_any_element(),
+                Page::Components => this.components_page(cx).into_any_element(),
+                Page::Settings => this.settings_page(cx).into_any_element(),
+            }
+        };
+
+        let mut root = column()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::keys))
             .size_full()
-            .px(px(14.))
-            .text_size(px(13.))
-            .line_height(px(18.))
-            .text_color(rgb(INK))
+            .px(theme::spx(14.))
+            .text_size(theme::fpx(13.))
+            .line_height(theme::fpx(18.))
+            .text_color(rgb(p.ink))
+            .when_some(theme::ui_font(), |d, font| d.font_family(font))
             .bg(linear_gradient(
                 147.,
-                linear_color_stop(rgb(0xf9efe6), 0.),
-                linear_color_stop(rgb(0xe5f7fc), 0.52),
+                linear_color_stop(rgb(p.bg_start), 0.),
+                linear_color_stop(rgb(p.bg_end), 0.52),
             ))
-            .child(self.header(cx, width))
-            .when(
-                self.memory_setup != crate::memory_setup::Setup::Hidden,
-                |d| d.child(self.setup_banner(cx)),
+            .child(self.title_bar(cx, width));
+
+        if side_nav {
+            let rail = self.side_rail(cx);
+            let subheader = self.side_subheader(cx);
+            let setup = (self.memory_setup != crate::memory_setup::Setup::Hidden)
+                .then(|| self.setup_banner(cx));
+            let page_el = render_page(self, cx);
+            let content_col = column()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(subheader)
+                .when_some(setup, |d, banner| d.child(banner))
+                .child(page_el);
+            root = root.child(
+                horizontal()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_2()
+                    .child(rail)
+                    .child(content_col),
             );
-        let root = match self.page {
-            Page::Performance => root.child(self.performance_page(cx, w)),
-            Page::Processes => root
-                .child(self.cards(cx))
-                .child(self.table(cx, wide, width)),
-            Page::Services => root.child(self.services_page(cx, width)),
-            Page::Startup => root.child(self.startup_page(cx, width)),
-            Page::Connections => root.child(self.connections_page(cx, width)),
-            Page::History => root.child(self.history_page(cx, width)),
-            Page::Components => root.child(self.components_page(cx)),
-            Page::Settings => root.child(self.settings_page(cx)),
-        };
+        } else {
+            let nav = self.top_nav(cx);
+            let setup = (self.memory_setup != crate::memory_setup::Setup::Hidden)
+                .then(|| self.setup_banner(cx));
+            let page_el = render_page(self, cx);
+            root = root
+                .child(nav)
+                .when_some(setup, |d, banner| d.child(banner))
+                .child(page_el);
+        }
+
         let mut root = root
             .child(self.footer(cx))
             .relative()
@@ -1113,10 +1536,8 @@ impl Render for Monitor {
         {
             root = root.child(self.threshold_duration_menu(menu, w, cx));
         }
-        if self.page == Page::Settings
-            && let Some(menu) = self.settings_ui.default_page_menu.clone()
-        {
-            root = root.child(self.default_page_menu(menu, w, cx));
+        if self.page == Page::Settings {
+            root = root.children(self.settings_overlays(w, cx));
         }
         if self.page == Page::Services {
             if self.services_ui.filter_menu_open {
@@ -1146,6 +1567,11 @@ impl Render for Monitor {
                 root = root.child(self.startup_note_modal(modal, cx));
             }
         }
+        if self.page == Page::Processes
+            && let Some(menu) = self.process_context_menu.clone()
+        {
+            root = root.child(self.process_context_menu_view(menu, w, cx));
+        }
         if self.page == Page::Connections {
             if let Some(menu) = self.connections_ui.filter_menu {
                 root = root.child(self.connection_filter_menu(menu, w, cx));
@@ -1153,12 +1579,14 @@ impl Render for Monitor {
             if let Some(menu) = self.connections_ui.context_menu.clone() {
                 root = root.child(self.connection_context_menu(menu, w, cx));
             }
-            if let Some(modal) = self.connections_ui.end_modal.clone() {
-                root = root.child(self.connection_end_modal(modal, cx));
-            }
             if let Some(modal) = self.connections_ui.note_modal.clone() {
                 root = root.child(self.connection_note_modal(modal, cx));
             }
+        }
+        if matches!(self.page, Page::Connections | Page::Processes)
+            && let Some(modal) = self.connections_ui.end_modal.clone()
+        {
+            root = root.child(self.connection_end_modal(modal, cx));
         }
         if let Some(toast) = &self.services_ui.toast {
             root = root.child(self.service_toast(toast));
@@ -1168,12 +1596,14 @@ impl Render for Monitor {
                 column()
                     .id("periods")
                     .absolute()
-                    .top(px(80.))
-                    .right(px(14.))
-                    .w(px(162.))
+                    .top(theme::spx(if side_nav { 77. } else { 80. }))
+                    .right(theme::spx(14.))
+                    .w(theme::spx(162.))
                     .p_2()
                     .rounded_lg()
-                    .bg(rgb(0xffffff))
+                    .border_1()
+                    .border_color(rgb(p.edge_strong))
+                    .bg(rgb(p.menu_bg))
                     .shadow_md()
                     .occlude()
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1184,9 +1614,10 @@ impl Render for Monitor {
                         div()
                             .id(("seconds", seconds as usize))
                             .p_2()
+                            .rounded_md()
                             .cursor_pointer()
-                            .hover(|d| d.bg(rgb(EDGE)))
-                            .when(seconds == self.interval, |d| d.text_color(rgb(BLUE)))
+                            .hover(move |d| d.bg(rgb(p.menu_hover)))
+                            .when(seconds == self.interval, |d| d.text_color(rgb(p.blue)))
                             .child(
                                 label(&self.shell["status"]["interval"])
                                     .replace("{seconds}", &seconds.to_string()),

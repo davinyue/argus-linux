@@ -1,0 +1,52 @@
+{
+  "cancel": "取消",
+  "retry": "重試",
+  "clearFilter": "清除篩選",
+  "enable": "啟用",
+  "disable": "停用",
+  "delete": "刪除",
+  "enabled": "已啟用",
+  "disabled": "已停用",
+  "start": "啟動",
+  "stop": "停止",
+  "restart": "重新啟動",
+  "expand": "展開",
+  "collapse": "摺疊",
+  "name": "名稱",
+  "status": "狀態",
+  "filterColumn": "依「{column}」篩選",
+  "command": "命令",
+  "openFileLocation": "開啟檔案位置",
+  "openFileLocationFailed": "無法開啟檔案位置：{error}",
+  "goToProcess": "移至處理程序",
+  "endProcess": "結束處理程序",
+  "listSeparator": "、",
+  "resource": {
+    "cpu": "CPU",
+    "memory": "記憶體",
+    "disk": "硬碟",
+    "network": "網路",
+    "gpu": "GPU",
+    "temperature": "溫度"
+  },
+  "edit": {
+    "copy": "複製"
+  },
+  "marks": {
+    "pin": "釘選",
+    "unpin": "取消釘選",
+    "pinned": "已釘選",
+    "addNote": "新增備註",
+    "editNote": "編輯備註",
+    "deleteNote": "刪除備註",
+    "note": "備註",
+    "placeholder": "簡要說明此項目的用途",
+    "save": "儲存"
+  },
+  "errors": {
+    "actionFailed": "操作失敗",
+    "permissionDenied": "權限不足",
+    "permissionDeniedDetail": "權限不足：{detail}",
+    "authCancelled": "已取消授權"
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "cancel": "Abbrechen",
+  "retry": "Erneut versuchen",
+  "clearFilter": "Filter löschen",
+  "enable": "Aktivieren",
+  "disable": "Deaktivieren",
+  "delete": "Löschen",
+  "enabled": "Aktiviert",
+  "disabled": "Deaktiviert",
+  "start": "Starten",
+  "stop": "Beenden",
+  "restart": "Neu starten",
+  "expand": "Erweitern",
+  "collapse": "Zuklappen",
+  "name": "Name",
+  "status": "Status",
+  "filterColumn": "Nach „{column}“ filtern",
+  "command": "Befehl",
+  "openFileLocation": "Dateispeicherort öffnen",
+  "openFileLocationFailed": "Dateispeicherort konnte nicht geöffnet werden: {error}",
+  "goToProcess": "Zu Prozess wechseln",
+  "endProcess": "Prozess beenden",
+  "listSeparator": ", ",
+  "resource": {
+    "cpu": "CPU",
+    "memory": "Arbeitsspeicher",
+    "disk": "Datenträger",
+    "network": "Netzwerk",
+    "gpu": "GPU",
+    "temperature": "Temperatur"
+  },
+  "edit": {
+    "copy": "Kopieren"
+  },
+  "marks": {
+    "pin": "Anheften",
+    "unpin": "Loslösen",
+    "pinned": "Angeheftet",
+    "addNote": "Notiz hinzufügen",
+    "editNote": "Notiz bearbeiten",
+    "deleteNote": "Notiz löschen",
+    "note": "Notiz",
+    "placeholder": "Kurze Beschreibung des Zwecks",
+    "save": "Speichern"
+  },
+  "errors": {
+    "actionFailed": "Aktion fehlgeschlagen",
+    "permissionDenied": "Unzureichende Berechtigungen",
+    "permissionDeniedDetail": "Unzureichende Berechtigungen: {detail}",
+    "authCancelled": "Autorisierung abgebrochen"
+  }
+}

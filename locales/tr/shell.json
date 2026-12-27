@@ -1,0 +1,38 @@
+{
+  "page": {
+    "processes": "İşlemler",
+    "performance": "Performans",
+    "services": "Hizmetler",
+    "startup": "Başlangıç",
+    "network": "Bağlantılar",
+    "history": "Geçmiş",
+    "components": "Bileşenler",
+    "settings": "Ayarlar",
+    "about": "Hakkında"
+  },
+  "elevation": {
+    "admin": "Yönetici",
+    "standard": "Standart yetki"
+  },
+  "search": {
+    "processes": "Ad, PID, yol veya hizmet ara"
+  },
+  "viewMode": {
+    "apps": {
+      "label": "Uygulamaya göre"
+    },
+    "tree": {
+      "label": "İşlem ağacı"
+    },
+    "list": {
+      "label": "Liste"
+    }
+  },
+  "status": {
+    "threads": "İş parçacıkları",
+    "cached": "Önbellek",
+    "uptime": "Çalışma süresi",
+    "orderHeld": "Sıralama duraklatıldı",
+    "interval": "Her {seconds} sn'de yenile"
+  }
+}

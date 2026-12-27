@@ -19,7 +19,11 @@ mod hardware;
 #[cfg(target_os = "linux")]
 mod history;
 #[cfg(target_os = "linux")]
+mod i18n;
+#[cfg(target_os = "linux")]
 mod icons;
+#[cfg(target_os = "linux")]
+mod leak;
 #[cfg(target_os = "linux")]
 mod memory;
 #[cfg(target_os = "linux")]

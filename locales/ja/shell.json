@@ -1,0 +1,38 @@
+{
+  "page": {
+    "processes": "プロセス",
+    "performance": "パフォーマンス",
+    "services": "サービス",
+    "startup": "スタートアップ",
+    "network": "接続",
+    "history": "履歴",
+    "components": "コンポーネント",
+    "settings": "設定",
+    "about": "バージョン情報"
+  },
+  "elevation": {
+    "admin": "管理者",
+    "standard": "標準権限"
+  },
+  "search": {
+    "processes": "名前、PID、パス、またはサービスを検索"
+  },
+  "viewMode": {
+    "apps": {
+      "label": "アプリ別"
+    },
+    "tree": {
+      "label": "プロセスツリー"
+    },
+    "list": {
+      "label": "リスト"
+    }
+  },
+  "status": {
+    "threads": "スレッド",
+    "cached": "キャッシュ",
+    "uptime": "稼働時間",
+    "orderHeld": "並べ替え一時停止中",
+    "interval": "{seconds} 秒ごとに更新"
+  }
+}

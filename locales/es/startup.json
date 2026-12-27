@@ -1,0 +1,63 @@
+{
+  "delete": {
+    "title": "¿Eliminar el elemento de inicio {name}?",
+    "done": "Se eliminó el elemento de inicio {name}.",
+    "disableOnly": "Solo se puede deshabilitar",
+    "systemTimerHint": "Esta unidad de temporizador se encuentra en un directorio del sistema. Eliminarla puede impedir que se ejecuten las tareas programadas asociadas; confírmalo antes de continuar.",
+    "bodyUserAutostart": "Se eliminará «{entry}» de la carpeta de inicio automático (usuario actual). Esta acción no se puede deshacer; el programa se conservará.",
+    "bodyUserScriptSymlink": "Se eliminará el enlace simbólico «{entry}» de los scripts de inicio (usuario actual). Esta acción no se puede deshacer; el archivo de script original se conservará.",
+    "bodyUserScript": "Se eliminará el script «{entry}» de los scripts de inicio (usuario actual). Esta acción no se puede deshacer.",
+    "bodyTimer": "Se detendrá y eliminará la unidad de temporizador «{unit}». Esta acción no se puede deshacer; el programa se conservará.",
+    "bodyCron": "Se quitará esta entrada de inicio @reboot de la crontab del usuario actual. Esta acción no se puede deshacer; el programa se conservará.",
+    "bodyGeneric": "Se eliminará el elemento de inicio «{name}». Esta acción no se puede deshacer; el programa se conservará."
+  },
+  "copied": {
+    "command": "Comando"
+  },
+  "search": "Buscar nombre, editor o comando",
+  "column": {
+    "publisher": "Editor",
+    "location": "Ubicación"
+  },
+  "missing": {
+    "label": "Archivo no encontrado",
+    "title": "El ejecutable al que apunta el comando ya no existe; puedes deshabilitar este elemento"
+  },
+  "blocked": {
+    "unavailable": "No se pudo leer el estado de este elemento de inicio; no se realizaron cambios."
+  },
+  "stateUnavailable": "No disponible",
+  "loading": "Leyendo elementos de inicio…",
+  "noMatch": "No hay elementos de inicio coincidentes",
+  "summary": "Habilitados: {enabled} de {total}",
+  "note": "Puedes volver a habilitar los elementos deshabilitados. Modificar elementos de «Todos los usuarios» requiere permisos de administrador.",
+  "clearFilter": "Limpiar filtro",
+  "location": {
+    "userAutostart": "Carpeta de inicio (usuario actual)",
+    "systemAutostart": "Carpeta de inicio (todos los usuarios)",
+    "flatpakAutostart": "Paquete de aplicación (usuario actual)",
+    "userScript": "Script de inicio (usuario actual)",
+    "userTask": "Tarea programada (usuario actual)",
+    "systemTask": "Tarea programada (todos los usuarios)"
+  },
+  "locationFilter": {
+    "all": "Todos",
+    "autostart": "Carpeta de inicio",
+    "package": "Paquete de aplicación",
+    "script": "Script de inicio",
+    "task": "Tarea programada"
+  },
+  "error": {
+    "toggleAccessDenied": "No tienes permisos para modificar el elemento de inicio {name}. Modificar tareas programadas o configuraciones del sistema requiere autorización del sistema o ejecutar Argus como administrador.",
+    "toggleAuthCancelled": "Se canceló la autorización para el elemento de inicio {name}.",
+    "toggleNotFound": "No se encontró el elemento de inicio {name}.",
+    "toggleInvalid": "La ruta de destino o el nombre de unidad del elemento de inicio {name} no es válido; se rechazó el cambio.",
+    "toggleFailed": "No se pudo modificar el elemento de inicio {name}: {reason}",
+    "deleteDisableOnly": "No se puede eliminar el elemento de inicio {name}; este elemento solo se puede deshabilitar.",
+    "deleteAccessDenied": "No tienes permisos para eliminar el elemento de inicio {name}. Autoriza la acción mediante el sistema o ejecuta Argus como administrador.",
+    "deleteAuthCancelled": "Se canceló la autorización para eliminar el elemento de inicio {name}.",
+    "deleteNotFound": "No se encontró el elemento de inicio {name}.",
+    "deleteInvalid": "El elemento de inicio {name} no se encuentra en un directorio seguro permitido o tiene un nombre de unidad no válido; se rechazó la eliminación.",
+    "deleteFailed": "No se pudo eliminar el elemento de inicio {name}: {reason}"
+  }
+}

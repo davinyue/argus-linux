@@ -1,0 +1,18 @@
+{
+  "overview": {
+    "title": "시스템 사양",
+    "selectTip": "앱이나 프로세스를 클릭하면 세부 정보를 볼 수 있고, 다시 클릭하면 선택이 해제됩니다.",
+    "closeTip": "페이지 막대의 {icon}을(를) 클릭하면 패널을 접을 수 있습니다.",
+    "tips": "사용 팁",
+    "cpu": "프로세서",
+    "cores": "{count}코어",
+    "threads": "{count}스레드",
+    "base": "기본 {speed}",
+    "disk": "스토리지",
+    "gpu": "그래픽"
+  },
+  "group": {
+    "count": "프로세스 {count}개"
+  },
+  "parent": "상위 프로세스"
+}

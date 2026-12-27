@@ -310,6 +310,8 @@
     "pcieWindow": "收发速率为 20 ms 均值",
     "noSensors": "暂无可用的 GPU 传感器读数。",
     "sensors": "显卡传感器",
-    "average": "1 秒平均功耗"
+    "average": "1 秒平均功耗",
+    "vulkanVersion": "Vulkan 版本",
+    "nvmlBoard": "NVIDIA NVML · 板卡"
   }
 }

@@ -1,0 +1,67 @@
+{
+  "visibility": {
+    "show": "顯示系統處理程序",
+    "hide": "隱藏系統處理程序",
+    "processHint": "隱藏系統處理程序及隱藏規則中指定的程式。僅影響清單顯示。",
+    "networkHint": "隱藏系統處理程序的連線及 PID 為 0 的無所屬處理程序紀錄。僅影響清單顯示。",
+    "empty": "目前篩選條件下沒有可顯示的項目。",
+    "clear": "顯示全部並清除篩選"
+  },
+  "userGroup": "{user}（{count}）",
+  "leak": {
+    "fd": "控制代碼外洩",
+    "fdTip": "檔案描述元持續成長：目前 {current}（+{delta}）",
+    "children": "處理程序外洩",
+    "childrenTip": "子處理程序或殭屍處理程序持續累積：子處理程序 {children}，殭屍 {zombies}"
+  },
+  "badges": {
+    "root": "Root",
+    "suspended": "已暫停",
+    "zombie": "殭屍",
+    "flatpak": "Flatpak",
+    "snap": "Snap",
+    "container": "容器",
+    "wine": "Wine",
+    "service": "服務",
+    "kernel": "核心"
+  },
+  "column": {
+    "name": {
+      "label": "名稱"
+    },
+    "pid": {
+      "label": "PID"
+    },
+    "cpu": {
+      "label": "CPU"
+    },
+    "mem": {
+      "label": "記憶體"
+    },
+    "diskRead": {
+      "label": "硬碟讀取"
+    },
+    "diskWrite": {
+      "label": "硬碟寫入"
+    },
+    "io": {
+      "label": "I/O"
+    },
+    "gpu": {
+      "label": "GPU"
+    },
+    "net": {
+      "label": "網路"
+    },
+    "threads": {
+      "label": "執行緒"
+    }
+  },
+  "noMatch": "沒有與「{query}」相符的處理程序",
+  "pidExited": "PID {pid} 已經結束。",
+  "menu": {
+    "copyColumn": "複製「{column}」",
+    "columnWhat": "「{column}」",
+    "details": "詳細資訊"
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "state": {
+    "running": "Running",
+    "stopped": "Stopped",
+    "startPending": "Starting",
+    "stopPending": "Stopping",
+    "failed": "Failed"
+  },
+  "startType": {
+    "auto": "Automatic",
+    "manual": "Manual",
+    "disabled": "Disabled",
+    "static": "Static"
+  },
+  "filter": {
+    "all": "All",
+    "running": "Running",
+    "stopped": "Stopped"
+  },
+  "search": "Search service name, description, or PID",
+  "control": {
+    "start": "Start service",
+    "stop": "Stop service",
+    "restart": "Restart service"
+  },
+  "menu": {
+    "startType": "Startup type: {type}"
+  },
+  "delete": {
+    "title": "Delete service {name}?",
+    "userTitle": "Delete user service {name}?",
+    "body": "This will delete service {service} and its configuration. This action cannot be undone; the service binary will be kept.",
+    "runningHint": "This service is currently running and will be stopped and disabled before deletion.",
+    "systemHint": "This service's unit file is in a system directory. Deleting it may break system features or prevent the system from booting properly.",
+    "done": "Deleted service {name}.",
+    "error": {
+      "accessDenied": "Permission denied to delete service {name}. Authorize via the system prompt or run Argus as an administrator.",
+      "notFound": "Service {name} not found.",
+      "generic": "Could not delete service {name}: {error}"
+    }
+  },
+  "scope": {
+    "user": "User",
+    "userLine": "Scope: User",
+    "unitWithUser": "{unit} (user)"
+  },
+  "manageHint": "Managing most services requires administrator privileges.",
+  "actionError": {
+    "notFound": "Service or unit file not found",
+    "invalidUnit": "Invalid service unit name"
+  },
+  "copied": {
+    "name": "service name"
+  },
+  "column": {
+    "display": "Service",
+    "startType": "Startup type",
+    "description": "Description"
+  },
+  "loading": "Loading services…",
+  "noMatch": "No matching services",
+  "clearFilter": "Clear filter",
+  "summary": "{running} running / {total} total services",
+  "failed": {
+    "start": "Could not start service {name}: {error}",
+    "stop": "Could not stop service {name}: {error}",
+    "restart": "Could not restart service {name}: {error}",
+    "startType": "Could not change startup type of {name}: {error}"
+  }
+}

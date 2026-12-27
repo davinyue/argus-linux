@@ -1,0 +1,52 @@
+{
+  "cancel": "Отмена",
+  "retry": "Повторить",
+  "clearFilter": "Сбросить фильтр",
+  "enable": "Включить",
+  "disable": "Отключить",
+  "delete": "Удалить",
+  "enabled": "Включено",
+  "disabled": "Отключено",
+  "start": "Запустить",
+  "stop": "Остановить",
+  "restart": "Перезапустить",
+  "expand": "Развернуть",
+  "collapse": "Свернуть",
+  "name": "Имя",
+  "status": "Состояние",
+  "filterColumn": "Фильтр по «{column}»",
+  "command": "Команда",
+  "openFileLocation": "Открыть расположение файла",
+  "openFileLocationFailed": "Не удалось открыть расположение файла: {error}",
+  "goToProcess": "Перейти к процессу",
+  "endProcess": "Завершить процесс",
+  "listSeparator": ", ",
+  "resource": {
+    "cpu": "CPU",
+    "memory": "Память",
+    "disk": "Диск",
+    "network": "Сеть",
+    "gpu": "GPU",
+    "temperature": "Температура"
+  },
+  "edit": {
+    "copy": "Копировать"
+  },
+  "marks": {
+    "pin": "Закрепить",
+    "unpin": "Открепить",
+    "pinned": "Закреплено",
+    "addNote": "Добавить заметку",
+    "editNote": "Изменить заметку",
+    "deleteNote": "Удалить заметку",
+    "note": "Заметка",
+    "placeholder": "Кратко опишите назначение этого элемента",
+    "save": "Сохранить"
+  },
+  "errors": {
+    "actionFailed": "Операция не выполнена",
+    "permissionDenied": "Недостаточно прав",
+    "permissionDeniedDetail": "Недостаточно прав: {detail}",
+    "authCancelled": "Авторизация отменена"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "endAll": "全部結束",
+  "end": {
+    "title": "結束 {name}？",
+    "body": "PID {pid}。未儲存的資料將會遺失。",
+    "done": "已結束 {name}。",
+    "failed": "無法結束 {name}。{error}"
+  },
+  "endGroup": {
+    "body": "將結束 {name} 的全部 {count} 個處理程序，未儲存的資料將會遺失。",
+    "done": "已結束 {name} 的 {count} 個處理程序。",
+    "partial": "{error}（尚餘 {count} 個未結束）"
+  },
+  "copied": "已複製{what}。",
+  "copyWhat": {
+    "name": "名稱"
+  },
+  "endError": {
+    "refused": "已拒絕結束受保護的系統或自身處理程序",
+    "stale": "目標處理程序已結束或 PID 已被重複使用",
+    "notFound": "處理程序已結束或不存在",
+    "failed": "結束處理程序失敗",
+    "partialFailed": "部分處理程序未能結束"
+  }
+}

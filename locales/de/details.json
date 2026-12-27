@@ -1,0 +1,18 @@
+{
+  "overview": {
+    "title": "Systemkonfiguration",
+    "selectTip": "Klicken Sie auf eine App oder einen Prozess, um Details anzuzeigen; erneuter Klick hebt die Auswahl auf.",
+    "closeTip": "Klicken Sie auf {icon} in der Seitenleiste, um das Panel einzuklappen.",
+    "tips": "Bedienungshinweise",
+    "cpu": "Prozessor",
+    "cores": "{count} Kerne",
+    "threads": "{count} Threads",
+    "base": "Basis {speed}",
+    "disk": "Speicher",
+    "gpu": "Grafikkarte"
+  },
+  "group": {
+    "count": "{count} Prozesse"
+  },
+  "parent": "Übergeordneter Prozess"
+}

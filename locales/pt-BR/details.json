@@ -1,0 +1,18 @@
+{
+  "overview": {
+    "title": "Especificações do sistema",
+    "selectTip": "Clique em um aplicativo ou processo para ver os detalhes; clique novamente para desmarcar.",
+    "closeTip": "Clique em {icon} na barra de páginas para recolher o painel.",
+    "tips": "Dicas",
+    "cpu": "Processador",
+    "cores": "{count} núcleos",
+    "threads": "{count} threads",
+    "base": "Base {speed}",
+    "disk": "Armazenamento",
+    "gpu": "Placa de vídeo"
+  },
+  "group": {
+    "count": "{count} processos"
+  },
+  "parent": "Processo pai"
+}

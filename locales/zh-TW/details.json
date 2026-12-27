@@ -1,0 +1,18 @@
+{
+  "overview": {
+    "title": "本機組態",
+    "selectTip": "按一下應用程式或處理程序檢視詳細資訊，再按一下取消選取。",
+    "closeTip": "按一下頁面列的 {icon} 可收合面板。",
+    "tips": "操作提示",
+    "cpu": "處理器",
+    "cores": "{count} 核心",
+    "threads": "{count} 執行緒",
+    "base": "基準 {speed}",
+    "disk": "儲存裝置",
+    "gpu": "顯示卡"
+  },
+  "group": {
+    "count": "{count} 個處理程序"
+  },
+  "parent": "父處理程序"
+}

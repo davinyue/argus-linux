@@ -1,0 +1,63 @@
+{
+  "delete": {
+    "title": "Supprimer l'entrée de démarrage {name} ?",
+    "done": "Entrée de démarrage {name} supprimée.",
+    "disableOnly": "Désactivation uniquement",
+    "systemTimerHint": "Cette unité de minuterie se trouve dans un répertoire système. Sa suppression peut empêcher l'exécution des tâches planifiées associées ; veuillez confirmer avant de continuer.",
+    "bodyUserAutostart": "« {entry} » sera supprimé du dossier de démarrage automatique (utilisateur actuel). Cette opération est irréversible ; le programme lui-même est conservé.",
+    "bodyUserScriptSymlink": "Le lien symbolique « {entry} » sera supprimé des scripts de démarrage (utilisateur actuel). Cette opération est irréversible ; le fichier script d'origine est conservé.",
+    "bodyUserScript": "Le script « {entry} » sera supprimé des scripts de démarrage (utilisateur actuel). Cette opération est irréversible.",
+    "bodyTimer": "L'unité de minuterie « {unit} » sera arrêtée et supprimée. Cette opération est irréversible ; le programme lui-même est conservé.",
+    "bodyCron": "Cette entrée de démarrage @reboot sera retirée de la crontab de l'utilisateur actuel. Cette opération est irréversible ; le programme lui-même est conservé.",
+    "bodyGeneric": "L'entrée de démarrage « {name} » sera supprimée. Cette opération est irréversible ; le programme lui-même est conservé."
+  },
+  "copied": {
+    "command": "Commande"
+  },
+  "search": "Rechercher nom, éditeur ou commande",
+  "column": {
+    "publisher": "Éditeur",
+    "location": "Emplacement"
+  },
+  "missing": {
+    "label": "Fichier manquant",
+    "title": "Le programme ciblé par la commande n'existe plus ; vous pouvez désactiver cette entrée"
+  },
+  "blocked": {
+    "unavailable": "Impossible de lire temporairement l'état de cette entrée de démarrage ; aucune modification effectuée."
+  },
+  "stateUnavailable": "Illisible",
+  "loading": "Lecture des entrées de démarrage…",
+  "noMatch": "Aucune entrée de démarrage correspondante",
+  "summary": "{enabled} activée(s) / {total} au total",
+  "note": "Peut être réactivée après désactivation. La modification pour « Tous les utilisateurs » nécessite des droits administrateur.",
+  "clearFilter": "Effacer le filtre",
+  "location": {
+    "userAutostart": "Dossier de démarrage (utilisateur actuel)",
+    "systemAutostart": "Dossier de démarrage (tous les utilisateurs)",
+    "flatpakAutostart": "Paquet d'application (utilisateur actuel)",
+    "userScript": "Script de démarrage (utilisateur actuel)",
+    "userTask": "Tâche planifiée (utilisateur actuel)",
+    "systemTask": "Tâche planifiée (tous les utilisateurs)"
+  },
+  "locationFilter": {
+    "all": "Tous",
+    "autostart": "Dossier de démarrage",
+    "package": "Paquet d'application",
+    "script": "Script de démarrage",
+    "task": "Tâche planifiée"
+  },
+  "error": {
+    "toggleAccessDenied": "Autorisation insuffisante pour modifier l'entrée de démarrage {name}. La modification des tâches planifiées système ou de la configuration système nécessite une autorisation système ou l'exécution d'Argus en tant qu'administrateur.",
+    "toggleAuthCancelled": "L'autorisation pour l'entrée de démarrage {name} a été annulée.",
+    "toggleNotFound": "Entrée de démarrage {name} introuvable.",
+    "toggleInvalid": "Le chemin cible ou le nom d'unité de l'entrée de démarrage {name} est invalide ; modification refusée.",
+    "toggleFailed": "Impossible de modifier l'entrée de démarrage {name} : {reason}",
+    "deleteDisableOnly": "Impossible de supprimer l'entrée de démarrage {name} ; cet élément peut uniquement être désactivé.",
+    "deleteAccessDenied": "Autorisation insuffisante pour supprimer l'entrée de démarrage {name}. Veuillez autoriser via le système ou exécuter Argus en tant qu'administrateur.",
+    "deleteAuthCancelled": "L'autorisation pour supprimer l'entrée de démarrage {name} a été annulée.",
+    "deleteNotFound": "Entrée de démarrage {name} introuvable.",
+    "deleteInvalid": "L'entrée de démarrage {name} ne se trouve pas dans un répertoire sûr autorisé ou son nom d'unité est invalide ; suppression refusée.",
+    "deleteFailed": "Impossible de supprimer l'entrée de démarrage {name} : {reason}"
+  }
+}

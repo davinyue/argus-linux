@@ -1,0 +1,38 @@
+{
+  "page": {
+    "processes": "תהליכים",
+    "performance": "ביצועים",
+    "services": "שירותים",
+    "startup": "אתחול",
+    "network": "חיבורים",
+    "history": "היסטוריה",
+    "components": "רכיבים",
+    "settings": "הגדרות",
+    "about": "אודות"
+  },
+  "elevation": {
+    "admin": "מנהל",
+    "standard": "הרשאה רגילה"
+  },
+  "search": {
+    "processes": "חיפוש שם, PID, נתיב או שירות"
+  },
+  "viewMode": {
+    "apps": {
+      "label": "לפי יישום"
+    },
+    "tree": {
+      "label": "עץ תהליכים"
+    },
+    "list": {
+      "label": "רשימה"
+    }
+  },
+  "status": {
+    "threads": "תהליכונים",
+    "cached": "במטמון",
+    "uptime": "זמן פעולה",
+    "orderHeld": "המיון מושהה",
+    "interval": "רענון כל {seconds} שנ'"
+  }
+}

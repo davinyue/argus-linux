@@ -1,0 +1,67 @@
+{
+  "visibility": {
+    "show": "시스템 프로세스 표시",
+    "hide": "시스템 프로세스 숨기기",
+    "processHint": "시스템 프로세스와 숨기기 규칙에 지정된 프로그램을 숨깁니다. 목록 표시만 변경됩니다.",
+    "networkHint": "시스템 프로세스의 연결과 PID가 0인 소유 프로세스 없는 항목을 숨깁니다. 목록 표시만 변경됩니다.",
+    "empty": "현재 필터 조건에서 표시할 항목이 없습니다.",
+    "clear": "모두 표시 및 필터 지우기"
+  },
+  "userGroup": "{user} ({count})",
+  "leak": {
+    "fd": "핸들 누수",
+    "fdTip": "파일 디스크립터가 계속 증가 중: 현재 {current} (+{delta})",
+    "children": "프로세스 누수",
+    "childrenTip": "하위 프로세스 또는 좀비 프로세스가 누적 중: 하위 {children}, 좀비 {zombies}"
+  },
+  "badges": {
+    "root": "Root",
+    "suspended": "일시 중단됨",
+    "zombie": "좀비",
+    "flatpak": "Flatpak",
+    "snap": "Snap",
+    "container": "컨테이너",
+    "wine": "Wine",
+    "service": "서비스",
+    "kernel": "커널"
+  },
+  "column": {
+    "name": {
+      "label": "이름"
+    },
+    "pid": {
+      "label": "PID"
+    },
+    "cpu": {
+      "label": "CPU"
+    },
+    "mem": {
+      "label": "메모리"
+    },
+    "diskRead": {
+      "label": "디스크 읽기"
+    },
+    "diskWrite": {
+      "label": "디스크 쓰기"
+    },
+    "io": {
+      "label": "I/O"
+    },
+    "gpu": {
+      "label": "GPU"
+    },
+    "net": {
+      "label": "네트워크"
+    },
+    "threads": {
+      "label": "스레드"
+    }
+  },
+  "noMatch": "\"{query}\"와(과) 일치하는 프로세스가 없습니다",
+  "pidExited": "PID {pid}이(가) 이미 종료되었습니다.",
+  "menu": {
+    "copyColumn": "\"{column}\" 복사",
+    "columnWhat": "\"{column}\"",
+    "details": "세부 정보"
+  }
+}

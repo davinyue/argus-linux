@@ -1,0 +1,70 @@
+{
+  "state": {
+    "running": "En cours",
+    "stopped": "Arrêté",
+    "startPending": "Démarrage",
+    "stopPending": "Arrêt",
+    "failed": "En échec"
+  },
+  "startType": {
+    "auto": "Automatique",
+    "manual": "Manuel",
+    "disabled": "Désactivé",
+    "static": "Statique"
+  },
+  "filter": {
+    "all": "Tous",
+    "running": "En cours",
+    "stopped": "Arrêtés"
+  },
+  "search": "Rechercher un nom de service, description ou PID",
+  "control": {
+    "start": "Démarrer le service",
+    "stop": "Arrêter le service",
+    "restart": "Redémarrer le service"
+  },
+  "menu": {
+    "startType": "Type de démarrage : {type}"
+  },
+  "delete": {
+    "title": "Supprimer le service {name} ?",
+    "userTitle": "Supprimer le service utilisateur {name} ?",
+    "body": "Le service {service} et sa configuration seront supprimés. Cette opération est irréversible ; les fichiers du programme du service sont conservés.",
+    "runningHint": "Ce service est en cours d'exécution ; il sera arrêté et désactivé avant d'être supprimé.",
+    "systemHint": "Le fichier d'unité de ce service se trouve dans un répertoire système. Sa suppression peut altérer des fonctions du système, voire empêcher le démarrage normal.",
+    "done": "Service {name} supprimé.",
+    "error": {
+      "accessDenied": "Autorisation insuffisante pour supprimer le service {name}. Veuillez autoriser via le système ou exécuter Argus en tant qu'administrateur.",
+      "notFound": "Service {name} introuvable.",
+      "generic": "Impossible de supprimer le service {name} : {error}"
+    }
+  },
+  "scope": {
+    "user": "Utilisateur",
+    "userLine": "Portée : Utilisateur",
+    "unitWithUser": "{unit} (Utilisateur)"
+  },
+  "manageHint": "La gestion de la plupart des services nécessite des droits administrateur.",
+  "actionError": {
+    "notFound": "Service ou fichier d'unité correspondant introuvable",
+    "invalidUnit": "Nom d'unité de service invalide"
+  },
+  "copied": {
+    "name": "Nom du service"
+  },
+  "column": {
+    "display": "Service",
+    "startType": "Type de démarrage",
+    "description": "Description"
+  },
+  "loading": "Chargement des services…",
+  "noMatch": "Aucun service correspondant",
+  "clearFilter": "Effacer le filtre",
+  "summary": "{running} en cours / {total} services au total",
+  "failed": {
+    "start": "Impossible de démarrer le service {name} : {error}",
+    "stop": "Impossible d'arrêter le service {name} : {error}",
+    "restart": "Impossible de redémarrer le service {name} : {error}",
+    "startType": "Impossible de modifier le type de démarrage du service {name} : {error}"
+  }
+}

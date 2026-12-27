@@ -5,10 +5,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::{
-        OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -18,13 +15,7 @@ const MAX_DESKTOP_ENTRY_BYTES: u64 = 256 * 1024;
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn tr(key: &str) -> &'static str {
-    static TEXT: OnceLock<serde_json::Value> = OnceLock::new();
-    TEXT.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../locales/zh-CN/settings.json")).unwrap()
-    })
-    .get(key)
-    .and_then(|v| v.as_str())
-    .unwrap_or("—")
+    crate::i18n::settings_tr(key)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +86,394 @@ fn default_true() -> bool {
     true
 }
 
+fn default_ui_scale() -> u16 {
+    AppSettings::UI_SCALE_DEFAULT
+}
+
+fn default_font_size() -> u16 {
+    AppSettings::FONT_SIZE_DEFAULT
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Language {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    #[serde(rename = "zh-TW")]
+    ZhTw,
+    #[serde(rename = "en")]
+    En,
+    #[serde(rename = "es")]
+    Es,
+    #[serde(rename = "de")]
+    De,
+    #[serde(rename = "ja")]
+    Ja,
+    #[serde(rename = "ko")]
+    Ko,
+    #[serde(rename = "fr")]
+    Fr,
+    #[serde(rename = "ru")]
+    Ru,
+    #[serde(rename = "tr")]
+    Tr,
+    #[serde(rename = "pt-BR")]
+    PtBr,
+    #[serde(rename = "he")]
+    He,
+    #[serde(rename = "uk")]
+    Uk,
+}
+
+impl Language {
+    pub const ALL: [Self; 14] = [
+        Self::System,
+        Self::ZhCn,
+        Self::ZhTw,
+        Self::En,
+        Self::Es,
+        Self::De,
+        Self::Ja,
+        Self::Ko,
+        Self::Fr,
+        Self::Ru,
+        Self::Tr,
+        Self::PtBr,
+        Self::He,
+        Self::Uk,
+    ];
+
+    pub const fn native_label(self) -> Option<&'static str> {
+        match self {
+            Self::System => None,
+            Self::ZhCn => Some("简体中文"),
+            Self::ZhTw => Some("繁體中文"),
+            Self::En => Some("English"),
+            Self::Es => Some("Español"),
+            Self::De => Some("Deutsch"),
+            Self::Ja => Some("日本語"),
+            Self::Ko => Some("한국어"),
+            Self::Fr => Some("Français"),
+            Self::Ru => Some("Русский"),
+            Self::Tr => Some("Türkçe"),
+            Self::PtBr => Some("Português (Brasil)"),
+            Self::He => Some("עברית"),
+            Self::Uk => Some("Українська"),
+        }
+    }
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::ZhCn => "zh-CN",
+            Self::ZhTw => "zh-TW",
+            Self::En => "en",
+            Self::Es => "es",
+            Self::De => "de",
+            Self::Ja => "ja",
+            Self::Ko => "ko",
+            Self::Fr => "fr",
+            Self::Ru => "ru",
+            Self::Tr => "tr",
+            Self::PtBr => "pt-BR",
+            Self::He => "he",
+            Self::Uk => "uk",
+        }
+    }
+}
+
+fn deserialize_language<'de, D>(deserializer: D) -> Result<Language, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some(code) => Language::ALL
+            .into_iter()
+            .find(|lang| lang.code() == code)
+            .unwrap_or(Language::System),
+        None => Language::System,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+fn deserialize_theme_mode<'de, D>(deserializer: D) -> Result<ThemeMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some("system") => ThemeMode::System,
+        Some("light") => ThemeMode::Light,
+        Some("dark") => ThemeMode::Dark,
+        _ => ThemeMode::System,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NavPosition {
+    Side,
+    #[default]
+    Top,
+}
+
+fn deserialize_nav_position<'de, D>(deserializer: D) -> Result<NavPosition, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some("side") => NavPosition::Side,
+        Some("top") => NavPosition::Top,
+        _ => NavPosition::Top,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewStripMode {
+    #[default]
+    Auto,
+    AlwaysShow,
+    Hide,
+}
+
+fn deserialize_overview_strip_mode<'de, D>(deserializer: D) -> Result<OverviewStripMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some("auto") => OverviewStripMode::Auto,
+        Some("always_show") => OverviewStripMode::AlwaysShow,
+        Some("hide") => OverviewStripMode::Hide,
+        _ => OverviewStripMode::Auto,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupByUserMode {
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
+fn deserialize_group_by_user_mode<'de, D>(deserializer: D) -> Result<GroupByUserMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some("auto") => GroupByUserMode::Auto,
+        Some("always") => GroupByUserMode::Always,
+        Some("never") => GroupByUserMode::Never,
+        _ => GroupByUserMode::Auto,
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProcessHideRules {
+    pub always_show: Vec<String>,
+    pub always_hide: Vec<String>,
+}
+
+impl ProcessHideRules {
+    pub fn normalize_pattern(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }
+
+    fn add_rule(target: &mut Vec<String>, opposite: &mut Vec<String>, raw: &str) -> bool {
+        let Some(pattern) = Self::normalize_pattern(raw) else {
+            return false;
+        };
+        let prev_opp_len = opposite.len();
+        opposite.retain(|existing| !existing.eq_ignore_ascii_case(&pattern));
+        let removed_conflict = opposite.len() != prev_opp_len;
+        if target
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&pattern))
+        {
+            return removed_conflict;
+        }
+        target.push(pattern);
+        true
+    }
+
+    pub fn add_always_show(&mut self, raw: &str) -> bool {
+        Self::add_rule(&mut self.always_show, &mut self.always_hide, raw)
+    }
+
+    pub fn add_always_hide(&mut self, raw: &str) -> bool {
+        Self::add_rule(&mut self.always_hide, &mut self.always_show, raw)
+    }
+
+    pub fn remove_always_show(&mut self, index: usize) -> bool {
+        if index < self.always_show.len() {
+            self.always_show.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn remove_always_hide(&mut self, index: usize) -> bool {
+        if index < self.always_hide.len() {
+            self.always_hide.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.always_show.clear();
+        self.always_hide.clear();
+    }
+
+    pub fn matches_process(patterns: &[String], name: &str, executable: &str) -> bool {
+        let proc_name = name.trim();
+        let exe_trimmed = executable.trim();
+        let exe_clean = exe_trimmed
+            .strip_suffix(" (deleted)")
+            .unwrap_or(exe_trimmed);
+        let exe_base = exe_clean.rsplit('/').next().unwrap_or(exe_clean);
+
+        patterns.iter().any(|raw| {
+            let pat = raw.trim();
+            if pat.is_empty() {
+                return false;
+            }
+            let matches_name = !proc_name.is_empty() && proc_name.eq_ignore_ascii_case(pat);
+            let matches_base = !exe_base.is_empty() && exe_base.eq_ignore_ascii_case(pat);
+            let matches_full_exe =
+                pat.contains('/') && !exe_clean.is_empty() && exe_clean.eq_ignore_ascii_case(pat);
+            matches_name || matches_base || matches_full_exe
+        })
+    }
+
+    pub fn should_hide(&self, name: &str, executable: &str, is_system: bool) -> bool {
+        if Self::matches_process(&self.always_show, name, executable) {
+            return false;
+        }
+        if Self::matches_process(&self.always_hide, name, executable) {
+            return true;
+        }
+        is_system
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NameBadgesSettings {
+    #[serde(default = "default_true")]
+    pub elevated: bool,
+    #[serde(default = "default_true")]
+    pub suspended: bool,
+    #[serde(default = "default_true")]
+    pub sandbox: bool,
+    #[serde(default = "default_true")]
+    pub service: bool,
+}
+
+impl Default for NameBadgesSettings {
+    fn default() -> Self {
+        Self {
+            elevated: true,
+            suspended: true,
+            sandbox: true,
+            service: true,
+        }
+    }
+}
+
+impl NameBadgesSettings {
+    pub const TOTAL: usize = 4;
+
+    pub const fn enabled_count(self) -> usize {
+        (self.elevated as usize)
+            + (self.suspended as usize)
+            + (self.sandbox as usize)
+            + (self.service as usize)
+    }
+}
+
+fn deserialize_clamped_u16<'de, D>(
+    deserializer: D,
+    default: u16,
+    min: u16,
+    max: u16,
+) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if let Some(n) = value.as_i64() {
+        Ok(n.clamp(i64::from(min), i64::from(max)) as u16)
+    } else if let Some(n) = value.as_u64() {
+        Ok(n.clamp(u64::from(min), u64::from(max)) as u16)
+    } else {
+        Ok(default)
+    }
+}
+
+fn deserialize_ui_scale<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_clamped_u16(
+        deserializer,
+        AppSettings::UI_SCALE_DEFAULT,
+        AppSettings::UI_SCALE_MIN,
+        AppSettings::UI_SCALE_MAX,
+    )
+}
+
+fn deserialize_font_size<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_clamped_u16(
+        deserializer,
+        AppSettings::FONT_SIZE_DEFAULT,
+        AppSettings::FONT_SIZE_MIN,
+        AppSettings::FONT_SIZE_MAX,
+    )
+}
+
+fn deserialize_optional_font<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().and_then(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -104,6 +483,48 @@ pub struct AppSettings {
     pub kernel_sensors_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_xfce_shortcut: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_language")]
+    pub language: Language,
+    #[serde(default, deserialize_with = "deserialize_theme_mode")]
+    pub theme: ThemeMode,
+    #[serde(default, deserialize_with = "deserialize_nav_position")]
+    pub nav_position: NavPosition,
+    #[serde(
+        default = "default_ui_scale",
+        deserialize_with = "deserialize_ui_scale"
+    )]
+    pub ui_scale: u16,
+    #[serde(
+        default = "default_font_size",
+        deserialize_with = "deserialize_font_size"
+    )]
+    pub font_size: u16,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_font"
+    )]
+    pub ui_font: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_font"
+    )]
+    pub mono_font: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_overview_strip_mode")]
+    pub process_overview_strip: OverviewStripMode,
+    #[serde(default)]
+    pub hide_rules: ProcessHideRules,
+    #[serde(default, deserialize_with = "deserialize_group_by_user_mode")]
+    pub group_by_user: GroupByUserMode,
+    #[serde(default = "default_true")]
+    pub pause_sort_on_hover: bool,
+    #[serde(default = "default_true")]
+    pub confirm_end_process: bool,
+    #[serde(default = "default_true")]
+    pub resource_leak_alert: bool,
+    #[serde(default)]
+    pub name_badges: NameBadgesSettings,
 }
 
 impl Default for AppSettings {
@@ -112,6 +533,20 @@ impl Default for AppSettings {
             default_page: DefaultPage::Processes,
             kernel_sensors_enabled: true,
             saved_xfce_shortcut: None,
+            language: Language::System,
+            theme: ThemeMode::System,
+            nav_position: NavPosition::Top,
+            ui_scale: Self::UI_SCALE_DEFAULT,
+            font_size: Self::FONT_SIZE_DEFAULT,
+            ui_font: None,
+            mono_font: None,
+            process_overview_strip: OverviewStripMode::Auto,
+            hide_rules: ProcessHideRules::default(),
+            group_by_user: GroupByUserMode::Auto,
+            pause_sort_on_hover: true,
+            confirm_end_process: true,
+            resource_leak_alert: true,
+            name_badges: NameBadgesSettings::default(),
         }
     }
 }
@@ -164,6 +599,13 @@ fn atomic_write_file(path: &Path, prefix: &str, mode: u32, content: &[u8]) -> io
 }
 
 impl AppSettings {
+    pub const UI_SCALE_DEFAULT: u16 = 100;
+    pub const UI_SCALE_MIN: u16 = 80;
+    pub const UI_SCALE_MAX: u16 = 150;
+    pub const FONT_SIZE_DEFAULT: u16 = 13;
+    pub const FONT_SIZE_MIN: u16 = 11;
+    pub const FONT_SIZE_MAX: u16 = 20;
+
     fn path() -> Option<PathBuf> {
         Some(config_base_dir()?.join("argus-linux").join("settings.json"))
     }
@@ -173,6 +615,7 @@ impl AppSettings {
             .map(|p| Self::load_from(&p))
             .unwrap_or_default();
         sync_kernel_sensors_enabled(settings.kernel_sensors_enabled);
+        crate::i18n::set_language(settings.language);
         settings
     }
 
@@ -656,6 +1099,7 @@ mod tests {
             default_page: DefaultPage::Components,
             kernel_sensors_enabled: false,
             saved_xfce_shortcut: Some("xfce4-taskmanager".into()),
+            ..AppSettings::default()
         };
         custom.save_to(&path).unwrap();
         assert_eq!(AppSettings::load_from(&path), custom);
@@ -920,5 +1364,211 @@ mod tests {
         .unwrap();
         assert!(is_autostart_enabled_in(Some(&user_dir), &[], "GNOME"));
         assert!(!is_autostart_enabled_in(Some(&user_dir), &[], "KDE"));
+    }
+
+    #[test]
+    fn extended_settings_round_trip_and_language_metadata() {
+        let tmp = TempDir::new("extended-settings");
+        let path = tmp.path().join("settings.json");
+
+        assert_eq!(Language::ALL.len(), 14);
+        assert_eq!(Language::ALL[0], Language::System);
+        assert_eq!(Language::System.native_label(), None);
+        assert_eq!(Language::ZhCn.native_label(), Some("简体中文"));
+        assert_eq!(Language::PtBr.native_label(), Some("Português (Brasil)"));
+        assert_eq!(Language::Uk.native_label(), Some("Українська"));
+
+        let expected_codes = [
+            "system", "zh-CN", "zh-TW", "en", "es", "de", "ja", "ko", "fr", "ru", "tr", "pt-BR",
+            "he", "uk",
+        ];
+        for (lang, expected_code) in Language::ALL.into_iter().zip(expected_codes) {
+            assert_eq!(lang.code(), expected_code);
+            if lang != Language::System {
+                assert!(lang.native_label().is_some());
+            }
+            let cfg = AppSettings {
+                language: lang,
+                ..AppSettings::default()
+            };
+            cfg.save_to(&path).unwrap();
+            assert_eq!(AppSettings::load_from(&path), cfg);
+        }
+
+        let mut rules = ProcessHideRules::default();
+        rules.add_always_show("systemd");
+        rules.add_always_hide("chrome");
+
+        let custom = AppSettings {
+            default_page: DefaultPage::History,
+            kernel_sensors_enabled: false,
+            saved_xfce_shortcut: Some("xfce4-taskmanager".into()),
+            language: Language::Ja,
+            theme: ThemeMode::Dark,
+            nav_position: NavPosition::Side,
+            ui_scale: 125,
+            font_size: 16,
+            ui_font: Some("Noto Sans".into()),
+            mono_font: Some("JetBrains Mono".into()),
+            process_overview_strip: OverviewStripMode::AlwaysShow,
+            hide_rules: rules,
+            group_by_user: GroupByUserMode::Always,
+            pause_sort_on_hover: false,
+            confirm_end_process: false,
+            resource_leak_alert: false,
+            name_badges: NameBadgesSettings {
+                elevated: true,
+                suspended: false,
+                sandbox: true,
+                service: false,
+            },
+        };
+        custom.save_to(&path).unwrap();
+        assert_eq!(AppSettings::load_from(&path), custom);
+    }
+
+    #[test]
+    fn extended_settings_clamping_normalization_and_fallbacks() {
+        let tmp = TempDir::new("extended-fallback");
+        let path = tmp.path().join("settings.json");
+
+        // Legacy JSON preserves all new defaults.
+        fs::write(&path, br#"{"default_page":"services"}"#).unwrap();
+        let legacy = AppSettings::load_from(&path);
+        assert_eq!(legacy.default_page, DefaultPage::Services);
+        assert_eq!(legacy.language, Language::System);
+        assert_eq!(legacy.theme, ThemeMode::System);
+        assert_eq!(legacy.nav_position, NavPosition::Top);
+        assert_eq!(legacy.ui_scale, AppSettings::UI_SCALE_DEFAULT);
+        assert_eq!(legacy.font_size, AppSettings::FONT_SIZE_DEFAULT);
+        assert_eq!(legacy.ui_font, None);
+        assert_eq!(legacy.mono_font, None);
+        assert_eq!(legacy.process_overview_strip, OverviewStripMode::Auto);
+        assert_eq!(legacy.hide_rules, ProcessHideRules::default());
+        assert_eq!(legacy.group_by_user, GroupByUserMode::Auto);
+        assert!(legacy.pause_sort_on_hover);
+        assert!(legacy.confirm_end_process);
+        assert!(legacy.resource_leak_alert);
+        assert_eq!(legacy.name_badges, NameBadgesSettings::default());
+
+        // Clamping below min and above max.
+        fs::write(
+            &path,
+            br#"{"ui_scale":10,"font_size":99,"ui_font":"   ","mono_font":"  Fira Code  "}"#,
+        )
+        .unwrap();
+        let clamped_low_high = AppSettings::load_from(&path);
+        assert_eq!(clamped_low_high.ui_scale, AppSettings::UI_SCALE_MIN);
+        assert_eq!(clamped_low_high.font_size, AppSettings::FONT_SIZE_MAX);
+        assert_eq!(clamped_low_high.ui_font, None);
+        assert_eq!(clamped_low_high.mono_font.as_deref(), Some("Fira Code"));
+
+        fs::write(
+            &path,
+            br#"{"ui_scale":500,"font_size":-3,"ui_font":"bad\nfont"}"#,
+        )
+        .unwrap();
+        let clamped_high_neg = AppSettings::load_from(&path);
+        assert_eq!(clamped_high_neg.ui_scale, AppSettings::UI_SCALE_MAX);
+        assert_eq!(clamped_high_neg.font_size, AppSettings::FONT_SIZE_MIN);
+        assert_eq!(clamped_high_neg.ui_font, None);
+
+        // Unknown enum strings & invalid types fall back cleanly.
+        fs::write(
+            &path,
+            br#"{
+                "language": "klingon",
+                "theme": "solarized",
+                "nav_position": 123,
+                "process_overview_strip": "compact",
+                "group_by_user": true,
+                "ui_scale": "huge",
+                "font_size": null
+            }"#,
+        )
+        .unwrap();
+        let fallback = AppSettings::load_from(&path);
+        assert_eq!(fallback.language, Language::System);
+        assert_eq!(fallback.theme, ThemeMode::System);
+        assert_eq!(fallback.nav_position, NavPosition::Top);
+        assert_eq!(fallback.process_overview_strip, OverviewStripMode::Auto);
+        assert_eq!(fallback.group_by_user, GroupByUserMode::Auto);
+        assert_eq!(fallback.ui_scale, AppSettings::UI_SCALE_DEFAULT);
+        assert_eq!(fallback.font_size, AppSettings::FONT_SIZE_DEFAULT);
+    }
+
+    #[test]
+    fn process_hide_rules_precedence_and_matching() {
+        assert_eq!(ProcessHideRules::normalize_pattern("   "), None);
+        assert_eq!(ProcessHideRules::normalize_pattern("bad\npat"), None);
+        assert_eq!(
+            ProcessHideRules::normalize_pattern("  Firefox  ").as_deref(),
+            Some("Firefox")
+        );
+
+        let mut rules = ProcessHideRules::default();
+        assert!(rules.add_always_hide("  python3 "));
+        // Case-insensitive duplicate is rejected.
+        assert!(!rules.add_always_hide("PYTHON3"));
+        assert_eq!(rules.always_hide, vec!["python3"]);
+
+        // Adding to always_show removes conflicting entry from always_hide.
+        assert!(rules.add_always_show("Python3"));
+        assert!(rules.always_hide.is_empty());
+        assert_eq!(rules.always_show, vec!["Python3"]);
+
+        // Adding back to always_hide removes from always_show.
+        assert!(rules.add_always_hide("python3"));
+        assert!(rules.always_show.is_empty());
+        assert_eq!(rules.always_hide, vec!["python3"]);
+
+        // always_show wins over always_hide and is_system.
+        assert!(rules.add_always_show("systemd"));
+        assert!(rules.add_always_hide("systemd")); // Wait: moves to always_hide
+        assert!(rules.add_always_show("systemd")); // Moves back to always_show
+        rules.always_hide.push("systemd".into()); // Simulate hand-edited conflict
+        assert!(!rules.should_hide("systemd", "/usr/lib/systemd/systemd", true));
+
+        // Exe basename matching with "(deleted)" suffix stripped.
+        assert!(rules.should_hide("worker", "/usr/bin/Python3 (deleted)", false));
+        // Full exe path matching when pattern contains '/'.
+        assert!(rules.add_always_hide("/opt/custom/agent"));
+        assert!(rules.should_hide("agent-bin", "/opt/custom/agent (deleted)", false));
+        assert!(!rules.should_hide("agent-bin", "/usr/bin/agent", false));
+        // Kernel thread name with '/' still matches name.
+        assert!(rules.add_always_hide("kworker/0:1"));
+        assert!(rules.should_hide("kworker/0:1", "", false));
+
+        // Removal & clear.
+        assert!(!rules.remove_always_show(99));
+        assert!(rules.remove_always_show(0));
+        assert!(!rules.remove_always_hide(99));
+        assert!(rules.remove_always_hide(0));
+        rules.clear();
+        assert!(rules.always_show.is_empty());
+        assert!(rules.always_hide.is_empty());
+    }
+
+    #[test]
+    fn name_badges_enabled_count_and_partial_deserialize() {
+        assert_eq!(NameBadgesSettings::TOTAL, 4);
+        let all = NameBadgesSettings::default();
+        assert_eq!(all.enabled_count(), 4);
+
+        let partial: NameBadgesSettings =
+            serde_json::from_str(r#"{"elevated":false,"service":false}"#).unwrap();
+        assert!(!partial.elevated);
+        assert!(partial.suspended);
+        assert!(partial.sandbox);
+        assert!(!partial.service);
+        assert_eq!(partial.enabled_count(), 2);
+
+        let none = NameBadgesSettings {
+            elevated: false,
+            suspended: false,
+            sandbox: false,
+            service: false,
+        };
+        assert_eq!(none.enabled_count(), 0);
     }
 }

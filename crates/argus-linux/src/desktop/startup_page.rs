@@ -1,10 +1,10 @@
 use super::{
-    BLUE, EDGE, INK, MUTED, Monitor, column, columns, horizontal, label,
+    Monitor, column, columns, horizontal, label,
     services_page::{
-        COPY_SUBMENU_WIDTH, DANGER_RED, DANGER_RED_HOVER, DISABLED_INK, MENU_WIDTH, MUTED_CELL,
-        NOTE_MAX_CHARS, ServiceTip, cmp_ci, menu_divider, menu_item_shell, point_in_bounds,
+        COPY_SUBMENU_WIDTH, MENU_WIDTH, NOTE_MAX_CHARS, ServiceTip, cmp_ci, menu_divider,
+        menu_item_shell, point_in_bounds, scaled_glyph,
     },
-    surface::glyph_colored,
+    theme,
 };
 use crate::startup::{DeleteTarget, LocationFilter, StartupItem, StartupMarks, StartupSnapshot};
 use gpui::{
@@ -12,14 +12,6 @@ use gpui::{
     UniformListScrollHandle, Window, div, img, prelude::*, px, rgb, rgba, uniform_list,
 };
 use std::{cell::Cell, cmp::Ordering, path::PathBuf, rc::Rc, sync::Arc, time::Instant};
-
-const DISABLED_NAME_INK: u32 = 0x6d7486;
-const MISSING_BADGE_BORDER: u32 = 0xc27a008c;
-const MISSING_BADGE_BG: u32 = 0xc27a0014;
-const MISSING_BADGE_INK: u32 = 0xb56b00;
-const PIN_DIVIDER: u32 = 0xc6cfda;
-const SYSTEM_TIMER_DELETE_HINT: &str =
-    "此定时任务单元位于系统目录中。删除可能导致相关定时任务不再执行，请确认后再继续。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StartupSort {
@@ -59,6 +51,7 @@ struct VisibleCacheKey {
     query: String,
     sort: StartupSort,
     descending: bool,
+    location_labels: [String; 6],
 }
 
 pub(super) struct StartupUi {
@@ -169,6 +162,7 @@ pub(super) fn visible_startup(
     query: &str,
     sort: StartupSort,
     descending: bool,
+    startup_l10n: &serde_json::Value,
 ) -> VisibleStartup {
     let tokens: Vec<String> = query
         .trim()
@@ -188,7 +182,7 @@ pub(super) fn visible_startup(
             let name = item.name.to_lowercase();
             let entry = item.entry.to_lowercase();
             let publisher = item.publisher.as_deref().map(str::to_lowercase);
-            let location = item.location.label().to_lowercase();
+            let location = item.location.localized_label(startup_l10n).to_lowercase();
             let command = item.command.to_lowercase();
             let note = marks.note(&item.id).map(str::to_lowercase);
             tokens.iter().all(|tok| {
@@ -214,7 +208,10 @@ pub(super) fn visible_startup(
                 (None, None) => Ordering::Equal,
             },
             StartupSort::Enabled => enabled_sort_key(ia).cmp(&enabled_sort_key(ib)),
-            StartupSort::Location => cmp_ci(ia.location.label(), ib.location.label()),
+            StartupSort::Location => cmp_ci(
+                &ia.location.localized_label(startup_l10n),
+                &ib.location.localized_label(startup_l10n),
+            ),
         };
         (if descending { cmp.reverse() } else { cmp })
             .then_with(|| cmp_ci(&ia.name, &ib.name))
@@ -279,7 +276,7 @@ pub(super) fn cell_value(
         0 => item.name.clone(),
         1 => item.publisher.as_deref().unwrap_or("—").to_owned(),
         2 => status_label(item, common, startup_l10n),
-        3 => item.location.label().to_owned(),
+        3 => item.location.localized_label(startup_l10n),
         _ => {
             if item.command.trim().is_empty() {
                 "—".to_owned()
@@ -356,6 +353,15 @@ fn resolve_item_icon(
 
 impl Monitor {
     pub(super) fn visible_startup(&mut self) -> Arc<VisibleStartup> {
+        let location_labels = [
+            crate::startup::StartupLocation::UserAutostart,
+            crate::startup::StartupLocation::SystemAutostart,
+            crate::startup::StartupLocation::FlatpakAutostart,
+            crate::startup::StartupLocation::UserScript,
+            crate::startup::StartupLocation::UserTimer,
+            crate::startup::StartupLocation::SystemTimer,
+        ]
+        .map(|loc| loc.localized_label(&self.startup_l10n));
         let key = VisibleCacheKey {
             snapshot_rev: self.startup_ui.snapshot_rev,
             marks_rev: self.startup_ui.marks.rev(),
@@ -363,6 +369,7 @@ impl Monitor {
             query: self.startup_ui.query.clone(),
             sort: self.startup_ui.sort,
             descending: self.startup_ui.descending,
+            location_labels,
         };
         if let Some((cached_key, cached_val)) = &self.startup_ui.cached_visible
             && *cached_key == key
@@ -376,6 +383,7 @@ impl Monitor {
             &self.startup_ui.query,
             self.startup_ui.sort,
             self.startup_ui.descending,
+            &self.startup_l10n,
         ));
         self.startup_ui.cached_visible = Some((key, Arc::clone(&computed)));
         computed
@@ -450,6 +458,7 @@ impl Monitor {
     }
 
     pub(super) fn startup_page(&mut self, cx: &mut Context<Self>, width: f32) -> gpui::Div {
+        let p = theme::palette();
         let card_width = (width - 28.).max(320.);
         let widths = column_widths(card_width);
         let titles = startup_column_titles(&self.common, &self.startup_l10n);
@@ -468,14 +477,29 @@ impl Monitor {
             None,
         ];
 
+        let table_left = Rc::new(Cell::new(25.0_f32));
+        let table_left_cap = table_left.clone();
+
         let mut header = horizontal()
-            .h(px(36.))
+            .relative()
+            .h(theme::row_height(36.))
             .flex_shrink_0()
-            .px(px(10.))
+            .px(theme::spx(10.))
+            .bg(rgb(p.table_header_bg))
             .border_b_1()
-            .border_color(rgb(EDGE))
-            .text_size(px(12.))
-            .text_color(rgb(MUTED));
+            .border_color(rgb(p.edge))
+            .text_size(theme::fpx(12.))
+            .text_color(rgb(p.muted))
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        table_left_cap.set(f32::from(bounds.origin.x) + f32::from(theme::spx(10.)))
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
 
         for (col_idx, title) in titles.iter().enumerate() {
             let sort_kind = sort_cols[col_idx];
@@ -494,15 +518,17 @@ impl Monitor {
             let mut cell = horizontal()
                 .id(("startup-col", col_idx))
                 .h_full()
-                .when(col_idx == 4, |d| d.flex_1().min_w(px(100.)).pr(px(12.)))
-                .when(col_idx < 4, |d| {
-                    d.w(px(widths[col_idx])).flex_shrink_0().pr_2()
+                .when(col_idx == 4, |d| {
+                    d.flex_1().min_w(px(100.)).pr(theme::spx(12.))
                 })
-                .gap_1()
-                .when(active, |d| d.text_color(rgb(INK)))
+                .when(col_idx < 4, |d| {
+                    d.w(px(widths[col_idx])).flex_shrink_0().pr(theme::spx(8.))
+                })
+                .gap(theme::spx(4.))
+                .when(active, |d| d.text_color(rgb(p.ink)))
                 .when_some(sort_kind, |d, sort| {
                     d.cursor_pointer()
-                        .hover(|h| h.bg(rgb(0xebf1f6)))
+                        .hover(move |h| h.bg(rgb(p.surface_hover)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.startup_ui.sort == sort {
                                 this.startup_ui.descending = !this.startup_ui.descending;
@@ -529,11 +555,11 @@ impl Monitor {
                             .id("startup-location-filter")
                             .relative()
                             .justify_center()
-                            .size(px(22.))
-                            .rounded(px(4.))
+                            .size(theme::spx(22.))
+                            .rounded(theme::spx(4.))
                             .cursor_pointer()
-                            .when(filter_active, |d| d.bg(rgba(0x0067c022)))
-                            .hover(|h| h.bg(rgb(0xdce6f0)))
+                            .when(filter_active, |d| d.bg(rgba(p.blue_soft_rgba)))
+                            .hover(move |h| h.bg(rgb(p.surface_muted)))
                             .when(!self.startup_ui.filter_menu_open, |d| {
                                 d.tooltip(move |_, cx| cx.new(|_| ServiceTip(tip.clone())).into())
                             })
@@ -543,9 +569,9 @@ impl Monitor {
                                     .inset_0(),
                             )
                             .child(if filter_active {
-                                glyph_colored("filter_funnel", 13., BLUE)
+                                scaled_glyph("filter_funnel", 13., p.blue)
                             } else {
-                                glyph_colored("chevron_down", 13., MUTED)
+                                scaled_glyph("chevron_down", 13., p.muted)
                             })
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -565,28 +591,34 @@ impl Monitor {
         let body = if visible.rows.is_empty() {
             let empty_view = if !snap.loaded {
                 div()
-                    .p_5()
-                    .text_color(rgb(MUTED))
+                    .p(theme::spx(20.))
+                    .text_size(theme::fpx(13.))
+                    .text_color(rgb(p.muted))
                     .child(label(&self.startup_l10n["loading"]))
             } else if let Some(err) = &snap.error {
                 horizontal()
-                    .p_5()
-                    .gap_3()
-                    .child(div().text_color(rgb(DANGER_RED)).child(err.clone()))
+                    .p(theme::spx(20.))
+                    .gap(theme::spx(12.))
+                    .child(
+                        div()
+                            .text_size(theme::fpx(13.))
+                            .text_color(rgb(p.red))
+                            .child(err.clone()),
+                    )
                     .child(
                         div()
                             .id("startup-retry")
                             .cursor_pointer()
-                            .px_2()
-                            .py_1()
+                            .px(theme::spx(8.))
+                            .py(theme::spx(4.))
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(EDGE))
-                            .bg(rgb(0xffffff))
-                            .text_size(px(12.))
-                            .text_color(rgb(BLUE))
-                            .hover(|h| h.bg(rgb(0xe9eff2)))
-                            .child("重试")
+                            .border_color(rgb(p.edge))
+                            .bg(rgb(p.card))
+                            .text_size(theme::fpx(12.))
+                            .text_color(rgb(p.blue))
+                            .hover(move |h| h.bg(rgb(p.row_hover)))
+                            .child(label(&self.common["retry"]))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_startup(true, cx);
                             })),
@@ -595,11 +627,12 @@ impl Monitor {
                 let has_filter = self.startup_ui.filter != LocationFilter::All
                     || !self.startup_ui.query.trim().is_empty();
                 horizontal()
-                    .p_5()
-                    .gap_3()
+                    .p(theme::spx(20.))
+                    .gap(theme::spx(12.))
                     .child(
                         div()
-                            .text_color(rgb(MUTED))
+                            .text_size(theme::fpx(13.))
+                            .text_color(rgb(p.muted))
                             .child(label(&self.startup_l10n["noMatch"])),
                     )
                     .when(has_filter, |d| {
@@ -607,16 +640,16 @@ impl Monitor {
                             div()
                                 .id("startup-clear-filter")
                                 .cursor_pointer()
-                                .px_2()
-                                .py_1()
+                                .px(theme::spx(8.))
+                                .py(theme::spx(4.))
                                 .rounded_md()
                                 .border_1()
-                                .border_color(rgb(EDGE))
-                                .bg(rgb(0xffffff))
-                                .text_size(px(12.))
-                                .text_color(rgb(BLUE))
-                                .hover(|h| h.bg(rgb(0xe9eff2)))
-                                .child("清除筛选")
+                                .border_color(rgb(p.edge))
+                                .bg(rgb(p.card))
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(p.blue))
+                                .hover(move |h| h.bg(rgb(p.row_hover)))
+                                .child(label(&self.startup_l10n["clearFilter"]))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.startup_ui.filter = LocationFilter::All;
                                     this.startup_ui.query.clear();
@@ -645,6 +678,7 @@ impl Monitor {
             let overlay_open =
                 self.startup_ui.context_menu.is_some() || self.startup_ui.filter_menu_open;
             let snap_items = snap.clone();
+            let table_left_list = table_left.clone();
 
             let missing_label = label(&l10n["missing"]["label"]);
             let missing_tip = label(&l10n["missing"]["title"]);
@@ -676,11 +710,11 @@ impl Monitor {
                         let can_toggle = !is_blocked && !busy;
                         let status_text = status_label(item, &common, &l10n);
                         let status_text_color = if !is_blocked && item.enabled {
-                            INK
+                            p.ink
                         } else {
-                            MUTED_CELL
+                            p.muted
                         };
-                        let loc_text = item.location.label();
+                        let loc_text = item.location.localized_label(&l10n);
                         let cmd_text = item.command.clone();
                         let has_cmd = !cmd_text.is_empty();
 
@@ -688,6 +722,7 @@ impl Monitor {
                         let left_view = view.clone();
                         let switch_view = view.clone();
                         let right_view = view.clone();
+                        let row_table_left = table_left_list.clone();
                         let left_id = item_id.clone();
                         let right_id = item_id;
                         let double_item = item.clone();
@@ -700,14 +735,15 @@ impl Monitor {
                         horizontal()
                             .id(("startup-row", row.index))
                             .relative()
-                            .h(px(30.))
+                            .h(theme::row_height(30.))
                             .w_full()
-                            .px(px(10.))
+                            .px(theme::spx(10.))
+                            .text_size(theme::fpx(13.))
                             .cursor_pointer()
-                            .when(is_selected, |d| d.bg(rgb(0xd9ecfc)))
-                            .when(!is_selected, |d| d.hover(|h| h.bg(rgb(0xe9eff2))))
+                            .when(is_selected, |d| d.bg(rgb(p.row_selected)))
+                            .when(!is_selected, |d| d.hover(move |h| h.bg(rgb(p.row_hover))))
                             .when(show_pin_sep, |d| {
-                                d.border_b_1().border_color(rgb(PIN_DIVIDER))
+                                d.border_b_1().border_color(rgb(p.edge_strong))
                             })
                             .when(is_selected, |d| {
                                 d.child(
@@ -716,32 +752,28 @@ impl Monitor {
                                         .left_0()
                                         .top_0()
                                         .bottom_0()
-                                        .w(px(3.))
-                                        .bg(rgb(BLUE)),
+                                        .w(theme::spx(3.))
+                                        .bg(rgb(p.blue)),
                                 )
                             })
                             .child(
                                 horizontal()
                                     .w(px(widths[0]))
                                     .flex_shrink_0()
-                                    .pr_2()
-                                    .gap(px(6.))
+                                    .pr(theme::spx(8.))
+                                    .gap(theme::spx(6.))
                                     .min_w_0()
                                     .overflow_hidden()
                                     .when_some(icon, |d, image| {
-                                        d.child(image.size(px(16.)).flex_shrink_0())
+                                        d.child(image.size(theme::spx(16.)).flex_shrink_0())
                                     })
                                     .when(missing_icon, |d| {
                                         d.child(
                                             horizontal()
                                                 .justify_center()
-                                                .size(px(16.))
+                                                .size(theme::spx(16.))
                                                 .flex_shrink_0()
-                                                .child(glyph_colored(
-                                                    "app_window",
-                                                    15.,
-                                                    MUTED_CELL,
-                                                )),
+                                                .child(scaled_glyph("app_window", 15., p.muted)),
                                         )
                                     })
                                     .child(
@@ -751,9 +783,9 @@ impl Monitor {
                                             .flex_shrink(1.)
                                             .truncate()
                                             .text_color(rgb(if item.enabled {
-                                                INK
+                                                p.ink
                                             } else {
-                                                DISABLED_NAME_INK
+                                                p.muted
                                             }))
                                             .when(!suppress_row_tips, |d| {
                                                 d.tooltip(move |_, cx| {
@@ -768,14 +800,14 @@ impl Monitor {
                                                 .id(("startup-missing", row.index))
                                                 .flex_shrink_0()
                                                 .rounded_full()
-                                                .px(px(6.))
-                                                .py(px(1.))
+                                                .px(theme::spx(6.))
+                                                .py(theme::spx(1.))
                                                 .border_1()
-                                                .border_color(rgba(MISSING_BADGE_BORDER))
-                                                .bg(rgba(MISSING_BADGE_BG))
-                                                .text_size(px(11.))
-                                                .line_height(px(14.))
-                                                .text_color(rgb(MISSING_BADGE_INK))
+                                                .border_color(rgb(p.amber_edge))
+                                                .bg(rgb(p.badge_warn_bg))
+                                                .text_size(theme::fpx(11.))
+                                                .line_height(theme::fpx(14.))
+                                                .text_color(rgb(p.badge_warn_fg))
                                                 .when(!suppress_row_tips, |d| {
                                                     d.tooltip(move |_, cx| {
                                                         cx.new(|_| ServiceTip(m_tip.clone())).into()
@@ -789,13 +821,13 @@ impl Monitor {
                                         d.child(
                                             horizontal()
                                                 .id(("startup-note", row.index))
-                                                .h(px(20.))
-                                                .px(px(6.))
-                                                .gap(px(4.))
-                                                .rounded(px(4.))
-                                                .bg(rgba(0x0067c01c))
-                                                .text_color(rgb(0x0b5cab))
-                                                .text_size(px(11.))
+                                                .h(theme::fpx(20.))
+                                                .px(theme::spx(6.))
+                                                .gap(theme::spx(4.))
+                                                .rounded(theme::spx(4.))
+                                                .bg(rgb(p.badge_info_bg))
+                                                .text_color(rgb(p.badge_info_fg))
+                                                .text_size(theme::fpx(11.))
                                                 .max_w(px(note_max_w))
                                                 .min_w_0()
                                                 .flex_shrink(1.)
@@ -805,11 +837,11 @@ impl Monitor {
                                                             .into()
                                                     })
                                                 })
-                                                .child(
-                                                    div().flex_shrink_0().child(glyph_colored(
-                                                        "note", 11., 0x0b5cab,
-                                                    )),
-                                                )
+                                                .child(div().flex_shrink_0().child(scaled_glyph(
+                                                    "note",
+                                                    11.,
+                                                    p.badge_info_fg,
+                                                )))
                                                 .child(div().min_w_0().truncate().child(note_text)),
                                         )
                                     })
@@ -824,7 +856,7 @@ impl Monitor {
                                                         cx.new(|_| ServiceTip(p_tip.clone())).into()
                                                     })
                                                 })
-                                                .child(glyph_colored("pin", 12., 0x5c6475)),
+                                                .child(scaled_glyph("pin", 12., p.muted)),
                                         )
                                     }),
                             )
@@ -832,33 +864,33 @@ impl Monitor {
                                 div()
                                     .w(px(widths[1]))
                                     .flex_shrink_0()
-                                    .pr_2()
+                                    .pr(theme::spx(8.))
                                     .truncate()
-                                    .text_color(rgb(MUTED_CELL))
+                                    .text_color(rgb(p.muted))
                                     .child(publisher_text),
                             )
                             .child(
                                 horizontal()
                                     .w(px(widths[2]))
                                     .flex_shrink_0()
-                                    .pr_2()
-                                    .gap(px(8.))
+                                    .pr(theme::spx(8.))
+                                    .gap(theme::spx(8.))
                                     .child({
                                         let mut switch = div()
                                             .id(("startup-switch", row.index))
                                             .flex()
                                             .items_center()
                                             .flex_shrink_0()
-                                            .w(px(30.))
-                                            .h(px(16.))
+                                            .w(theme::spx(30.))
+                                            .h(theme::spx(16.))
                                             .rounded_full()
-                                            .px(px(2.))
+                                            .px(theme::spx(2.))
                                             .when(item.enabled, |d| d.justify_end())
                                             .when(!item.enabled, |d| d.justify_start())
-                                            .when(!can_toggle, |d| d.bg(rgba(0x8a8f9e66)))
-                                            .when(can_toggle && item.enabled, |d| d.bg(rgb(BLUE)))
+                                            .when(!can_toggle, |d| d.bg(rgb(p.disabled)))
+                                            .when(can_toggle && item.enabled, |d| d.bg(rgb(p.blue)))
                                             .when(can_toggle && !item.enabled, |d| {
-                                                d.bg(rgb(0x8a8f9e))
+                                                d.bg(rgb(p.toggle_off))
                                             })
                                             .when(is_blocked && !suppress_row_tips, |d| {
                                                 d.tooltip(move |_, cx| {
@@ -867,9 +899,9 @@ impl Monitor {
                                             })
                                             .child(
                                                 div()
-                                                    .size(px(12.))
+                                                    .size(theme::spx(12.))
                                                     .rounded_full()
-                                                    .bg(rgb(0xffffff)),
+                                                    .bg(rgb(p.on_accent)),
                                             );
                                         if can_toggle {
                                             if overlay_open {
@@ -938,9 +970,9 @@ impl Monitor {
                                 div()
                                     .w(px(widths[3]))
                                     .flex_shrink_0()
-                                    .pr_2()
+                                    .pr(theme::spx(8.))
                                     .truncate()
-                                    .text_color(rgb(MUTED_CELL))
+                                    .text_color(rgb(p.muted))
                                     .child(loc_text),
                             )
                             .child({
@@ -949,11 +981,11 @@ impl Monitor {
                                     .id(("startup-cmd", row.index))
                                     .flex_1()
                                     .min_w(px(100.))
-                                    .pr(px(12.))
-                                    .font_family("monospace")
-                                    .text_size(px(12.))
+                                    .pr(theme::spx(12.))
+                                    .font_family(theme::mono_font())
+                                    .text_size(theme::fpx(12.))
                                     .truncate()
-                                    .text_color(rgb(MUTED_CELL))
+                                    .text_color(rgb(p.muted))
                                     .when(has_cmd && !suppress_row_tips, |d| {
                                         d.tooltip(move |_, cx| {
                                             cx.new(|_| ServiceTip(cmd_tip.clone())).into()
@@ -982,7 +1014,11 @@ impl Monitor {
                                 });
                             })
                             .on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                                let col = column_at_x(f32::from(event.position.x), 25., widths);
+                                let col = column_at_x(
+                                    f32::from(event.position.x),
+                                    row_table_left.get(),
+                                    widths,
+                                );
                                 let pos = event.position;
                                 let _ = right_view.update(cx, |this, cx| {
                                     this.search = false;
@@ -1021,14 +1057,14 @@ impl Monitor {
             .replace("{total}", &snap.total.to_string());
 
         let card_footer = horizontal()
-            .h(px(32.))
+            .h(theme::row_height(32.))
             .flex_shrink_0()
-            .px(px(12.))
+            .px(theme::spx(12.))
             .justify_between()
             .border_t_1()
-            .border_color(rgb(EDGE))
-            .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .border_color(rgb(p.edge))
+            .text_size(theme::fpx(12.))
+            .text_color(rgb(p.muted))
             .child(summary_text)
             .child(label(&self.startup_l10n["note"]));
 
@@ -1036,10 +1072,10 @@ impl Monitor {
             .flex_1()
             .min_h_0()
             .border_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .rounded_lg()
             .overflow_hidden()
-            .bg(rgba(0xffffffa8))
+            .bg(rgba(p.card_subtle_rgba))
             .child(header)
             .child(body)
             .child(card_footer)
@@ -1050,10 +1086,13 @@ impl Monitor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = theme::palette();
         let viewport = window.viewport_size();
         let bounds = self.startup_ui.filter_button_bounds.get();
-        let menu_w = px(150.);
-        let est_h = px(160.);
+        let scale = theme::ui_scale().max(theme::font_ratio());
+        let menu_w = px(150. * scale);
+        let row_h = f32::from(theme::row_height(30.));
+        let est_h = px(LocationFilter::ALL.len() as f32 * row_h + 16. * theme::ui_scale());
         let left = (bounds.right() - menu_w)
             .min(viewport.width - menu_w - px(14.))
             .max(px(14.));
@@ -1069,11 +1108,11 @@ impl Monitor {
             .top(top)
             .left(left)
             .w(menu_w)
-            .p_1()
+            .p(theme::spx(4.))
             .occlude()
-            .bg(rgb(0xfafafc))
+            .bg(rgb(p.menu_bg))
             .border_1()
-            .border_color(rgb(0xd4d6dd))
+            .border_color(rgb(p.edge_strong))
             .rounded_lg()
             .shadow_md()
             .on_mouse_down_out(
@@ -1089,24 +1128,24 @@ impl Monitor {
                 let checked = self.startup_ui.filter == opt;
                 horizontal()
                     .id(("startup-filter-opt", i))
-                    .h(px(30.))
-                    .px_2()
-                    .gap_2()
+                    .h(theme::row_height(30.))
+                    .px(theme::spx(8.))
+                    .gap(theme::spx(8.))
                     .rounded_md()
                     .cursor_pointer()
-                    .hover(|h| h.bg(rgb(0xe8edf3)))
+                    .hover(move |h| h.bg(rgb(p.menu_hover)))
                     .child(
                         div()
-                            .w(px(16.))
+                            .w(theme::spx(16.))
                             .flex()
                             .justify_center()
-                            .when(checked, |d| d.child(glyph_colored("check", 14., BLUE))),
+                            .when(checked, |d| d.child(scaled_glyph("check", 14., p.blue))),
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .when(checked, |d| d.text_color(rgb(BLUE)))
-                            .child(opt.label()),
+                            .text_size(theme::fpx(12.5))
+                            .text_color(rgb(if checked { p.blue } else { p.ink }))
+                            .child(opt.localized_label(&self.startup_l10n)),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.startup_ui.filter = opt;
@@ -1136,6 +1175,7 @@ impl Monitor {
             return div().into_any_element();
         };
 
+        let p = theme::palette();
         let viewport = window.viewport_size();
         let vw = f32::from(viewport.width);
         let vh = f32::from(viewport.height);
@@ -1144,11 +1184,15 @@ impl Monitor {
         let existing_note = self.startup_ui.marks.note(&item.id).map(str::to_owned);
         let has_note = existing_note.is_some();
 
+        let scale = theme::ui_scale().max(theme::font_ratio());
+        let ui_scale = theme::ui_scale();
+        let menu_w = MENU_WIDTH * scale;
+        let sub_w = COPY_SUBMENU_WIDTH * scale;
+        let row_h = f32::from(theme::row_height(30.));
+        let div_h = 9. * ui_scale;
         let item_count = if has_note { 7 } else { 6 };
-        let est_h = item_count as f32 * 30. + 3. * 9. + 10.;
-        let left = f32::from(menu.position.x)
-            .min(vw - MENU_WIDTH - 14.)
-            .max(14.);
+        let est_h = item_count as f32 * row_h + 3. * div_h + 10. * ui_scale;
+        let left = f32::from(menu.position.x).min(vw - menu_w - 14.).max(14.);
         let top = f32::from(menu.position.y).min(vh - est_h - 14.).max(14.);
 
         let busy = self.startup_ui.busy;
@@ -1175,12 +1219,12 @@ impl Monitor {
             .absolute()
             .top(px(top))
             .left(px(left))
-            .w(px(MENU_WIDTH))
-            .p_1()
+            .w(px(menu_w))
+            .p(theme::spx(4.))
             .occlude()
-            .bg(rgb(0xfafafc))
+            .bg(rgb(p.menu_bg))
             .border_1()
-            .border_color(rgb(0xd4d6dd))
+            .border_color(rgb(p.edge_strong))
             .rounded_lg()
             .shadow_md()
             .child({
@@ -1208,7 +1252,7 @@ impl Monitor {
             let next_enabled = !item.enabled;
             let mut row = menu_item_shell(("startup-ctx", 0), can_toggle, false)
                 .on_hover(close_copy_hover(cx))
-                .child(div().w(px(15.)).flex_shrink_0())
+                .child(div().w(theme::spx(15.)).flex_shrink_0())
                 .child(div().flex_1().child(toggle_text));
             if can_toggle {
                 row = row.on_click(cx.listener(move |this, _, _, cx| {
@@ -1225,10 +1269,10 @@ impl Monitor {
         {
             let mut row = menu_item_shell(("startup-ctx", 1), can_open_loc, false)
                 .on_hover(close_copy_hover(cx))
-                .child(glyph_colored(
+                .child(scaled_glyph(
                     "folder",
                     14.,
-                    if can_open_loc { INK } else { DISABLED_INK },
+                    if can_open_loc { p.ink } else { p.disabled },
                 ))
                 .child(
                     div()
@@ -1247,10 +1291,10 @@ impl Monitor {
         // 3: Copy submenu trigger
         {
             let copy_row = menu_item_shell(("startup-ctx", 2), true, false)
-                .when(menu.copy_open, |d| d.bg(rgb(0xe8edf3)))
-                .child(glyph_colored("copy", 14., INK))
+                .when(menu.copy_open, |d| d.bg(rgb(p.menu_hover)))
+                .child(scaled_glyph("copy", 14., p.ink))
                 .child(div().flex_1().child(label(&self.common["edit"]["copy"])))
-                .child(glyph_colored("chevron_right", 13., MUTED))
+                .child(scaled_glyph("chevron_right", 13., p.muted))
                 .on_hover(cx.listener(|this, over: &bool, _, cx| {
                     if *over
                         && let Some(m) = &mut this.startup_ui.context_menu
@@ -1275,17 +1319,17 @@ impl Monitor {
         {
             let mut row = menu_item_shell(("startup-ctx", 3), can_delete, true)
                 .on_hover(close_copy_hover(cx))
-                .child(glyph_colored(
+                .child(scaled_glyph(
                     "trash",
                     14.,
-                    if can_delete { DANGER_RED } else { DISABLED_INK },
+                    if can_delete { p.red } else { p.disabled },
                 ))
                 .child(div().flex_1().child(label(&self.common["delete"])))
                 .when(!item.deletable, |d| {
                     d.child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_size(theme::fpx(11.))
+                            .text_color(rgb(p.muted))
                             .child(label(&self.startup_l10n["delete"]["disableOnly"])),
                     )
                 });
@@ -1308,10 +1352,10 @@ impl Monitor {
         {
             let pin_id = item.id.clone();
             let row = menu_item_shell(("startup-ctx", 4), true, false)
-                .child(glyph_colored(
+                .child(scaled_glyph(
                     if is_pinned { "unpin" } else { "pin" },
                     14.,
-                    INK,
+                    p.ink,
                 ))
                 .child(div().flex_1().child(label(
                     &self.common["marks"][if is_pinned { "unpin" } else { "pin" }],
@@ -1332,10 +1376,10 @@ impl Monitor {
         {
             let note_id = item.id.clone();
             let note_name = item.name.clone();
-            let loc_label = item.location.label().to_owned();
+            let loc_label = item.location.localized_label(&self.startup_l10n);
             let draft = existing_note.unwrap_or_default();
             let row = menu_item_shell(("startup-ctx", 5), true, false)
-                .child(glyph_colored("note", 14., INK))
+                .child(scaled_glyph("note", 14., p.ink))
                 .child(div().flex_1().child(label(
                     &self.common["marks"][if has_note { "editNote" } else { "addNote" }],
                 )))
@@ -1360,7 +1404,7 @@ impl Monitor {
         if has_note {
             let del_note_id = item.id.clone();
             let row = menu_item_shell(("startup-ctx", 6), true, false)
-                .child(glyph_colored("trash", 14., INK))
+                .child(scaled_glyph("trash", 14., p.ink))
                 .child(
                     div()
                         .flex_1()
@@ -1382,13 +1426,13 @@ impl Monitor {
             return panel.into_any_element();
         }
 
-        let copy_item_top = top + 4. + 2. * 30. + 9.;
+        let copy_item_top = top + 4. * ui_scale + 2. * row_h + div_h;
         let sub_count = if col_copy_spec.is_some() { 4 } else { 3 };
-        let sub_h = sub_count as f32 * 30. + 9. + 10.;
-        let sub_left = if left + MENU_WIDTH + 4. + COPY_SUBMENU_WIDTH <= vw - 14. {
-            left + MENU_WIDTH + 4.
+        let sub_h = sub_count as f32 * row_h + div_h + 10. * ui_scale;
+        let sub_left = if left + menu_w + 4. + sub_w <= vw - 14. {
+            left + menu_w + 4.
         } else {
-            (left - COPY_SUBMENU_WIDTH - 4.).max(14.)
+            (left - sub_w - 4.).max(14.)
         };
         let sub_top = copy_item_top.min(vh - sub_h - 14.).max(14.);
 
@@ -1397,12 +1441,12 @@ impl Monitor {
             .absolute()
             .top(px(sub_top))
             .left(px(sub_left))
-            .w(px(COPY_SUBMENU_WIDTH))
-            .p_1()
+            .w(px(sub_w))
+            .p(theme::spx(4.))
             .occlude()
-            .bg(rgb(0xfafafc))
+            .bg(rgb(p.menu_bg))
             .border_1()
-            .border_color(rgb(0xd4d6dd))
+            .border_color(rgb(p.edge_strong))
             .rounded_lg()
             .shadow_md()
             .child({
@@ -1447,8 +1491,8 @@ impl Monitor {
                     .child(div().flex_1().child(label(&self.common["name"])))
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_size(theme::fpx(11.))
+                            .text_color(rgb(p.muted))
                             .child("Ctrl+C"),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1491,8 +1535,8 @@ impl Monitor {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_size(theme::fpx(11.))
+                            .text_color(rgb(p.muted))
                             .child("Ctrl+Shift+C"),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1515,53 +1559,56 @@ impl Monitor {
         modal: StartupDeleteModal,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = theme::palette();
         let item = modal.item;
         let title = label(&self.startup_l10n["delete"]["title"]).replace("{name}", &item.name);
 
         let (body, is_system_timer) = match &item.delete_target {
             Some(DeleteTarget::UserDesktop { entry, .. }) => (
-                format!(
-                    "将从自启动目录（当前用户）中删除“{entry}”，此操作无法撤销；程序本身保留。"
-                ),
+                label(&self.startup_l10n["delete"]["bodyUserAutostart"]).replace("{entry}", entry),
                 false,
             ),
             Some(DeleteTarget::UserScript {
                 entry, is_symlink, ..
             }) => {
-                let text = if *is_symlink {
-                    format!(
-                        "将从启动脚本（当前用户）中删除符号链接“{entry}”，此操作无法撤销；原脚本文件保留。"
-                    )
+                let key = if *is_symlink {
+                    "bodyUserScriptSymlink"
                 } else {
-                    format!("将从启动脚本（当前用户）中删除脚本“{entry}”，此操作无法撤销。")
+                    "bodyUserScript"
                 };
-                (text, false)
+                (
+                    label(&self.startup_l10n["delete"][key]).replace("{entry}", entry),
+                    false,
+                )
             }
             Some(DeleteTarget::CustomTimer {
                 unit, is_system, ..
             }) => (
-                format!("将停止并删除定时任务单元“{unit}”，此操作无法撤销；程序本身保留。"),
+                label(&self.startup_l10n["delete"]["bodyTimer"]).replace("{unit}", unit),
                 *is_system,
             ),
-            Some(DeleteTarget::UserCron { .. }) => (
-                "将从当前用户的 crontab 中移除该 @reboot 启动项，此操作无法撤销；程序本身保留。"
-                    .to_owned(),
-                false,
-            ),
+            Some(DeleteTarget::UserCron { .. }) => {
+                (label(&self.startup_l10n["delete"]["bodyCron"]), false)
+            }
             None => (
-                format!(
-                    "将删除启动项“{}”，此操作无法撤销；程序本身保留。",
-                    item.entry
-                ),
+                label(&self.startup_l10n["delete"]["bodyGeneric"]).replace("{name}", &item.entry),
                 false,
             ),
         };
+
+        let detail_path = item
+            .file_location
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| item.exec_path.as_deref().filter(|s| !s.trim().is_empty()))
+            .or_else(|| (!item.command.trim().is_empty()).then_some(item.command.as_str()))
+            .map(str::to_owned);
 
         div()
             .id("startup-delete-backdrop")
             .absolute()
             .inset_0()
-            .bg(rgba(0x00000048))
+            .bg(rgba(p.modal_scrim_rgba))
             .flex()
             .items_center()
             .justify_center()
@@ -1578,53 +1625,74 @@ impl Monitor {
             .child(
                 column()
                     .id("startup-delete-modal")
-                    .w(px(430.))
-                    .p_5()
-                    .gap_3()
+                    .w(theme::spx(430.))
+                    .p(theme::spx(20.))
+                    .gap(theme::spx(12.))
                     .rounded_xl()
-                    .bg(rgb(0xfafafc))
+                    .bg(rgb(p.card))
                     .border_1()
-                    .border_color(rgb(0xd4d6dd))
+                    .border_color(rgb(p.edge_strong))
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(theme::fpx(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(p.ink))
                             .child(title),
                     )
-                    .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(body))
+                    .child(
+                        div()
+                            .text_size(theme::fpx(13.))
+                            .text_color(rgb(p.muted))
+                            .child(body),
+                    )
+                    .when_some(detail_path, |d, path| {
+                        d.child(
+                            div()
+                                .px(theme::spx(10.))
+                                .py(theme::spx(6.))
+                                .rounded_md()
+                                .bg(rgb(p.panel))
+                                .border_1()
+                                .border_color(rgb(p.edge))
+                                .font_family(theme::mono_font())
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(p.muted))
+                                .child(path),
+                        )
+                    })
                     .when(is_system_timer, |d| {
                         d.child(
                             div()
-                                .p_3()
+                                .p(theme::spx(12.))
                                 .rounded_md()
-                                .bg(rgba(0xc42b1c18))
+                                .bg(rgb(p.red_bg))
                                 .border_1()
-                                .border_color(rgba(0xc42b1c55))
-                                .text_size(px(12.))
-                                .text_color(rgb(DANGER_RED_HOVER))
-                                .child(SYSTEM_TIMER_DELETE_HINT),
+                                .border_color(rgb(p.red_edge))
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(p.red))
+                                .child(label(&self.startup_l10n["delete"]["systemTimerHint"])),
                         )
                     })
                     .child(
                         horizontal()
                             .justify_end()
-                            .gap_2()
-                            .mt_2()
+                            .gap(theme::spx(8.))
+                            .mt(theme::spx(8.))
                             .child(
                                 div()
                                     .id("startup-delete-cancel")
-                                    .px_3()
-                                    .py(px(6.))
+                                    .px(theme::spx(12.))
+                                    .py(theme::spx(6.))
                                     .rounded_md()
                                     .border_1()
-                                    .border_color(rgb(EDGE))
-                                    .bg(rgb(0xffffff))
+                                    .border_color(rgb(p.edge))
+                                    .bg(rgb(p.card))
+                                    .text_color(rgb(p.ink))
                                     .cursor_pointer()
-                                    .hover(|h| h.bg(rgb(0xf0f2f5)))
-                                    .text_size(px(12.5))
+                                    .hover(move |h| h.bg(rgb(p.surface_hover)))
+                                    .text_size(theme::fpx(12.5))
                                     .child(label(&self.common["cancel"]))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.startup_ui.delete_modal = None;
@@ -1634,14 +1702,14 @@ impl Monitor {
                             .child(
                                 div()
                                     .id("startup-delete-confirm")
-                                    .px_3()
-                                    .py(px(6.))
+                                    .px(theme::spx(12.))
+                                    .py(theme::spx(6.))
                                     .rounded_md()
-                                    .bg(rgb(DANGER_RED))
-                                    .text_color(rgb(0xffffff))
+                                    .bg(rgb(p.red))
+                                    .text_color(rgb(p.on_accent))
                                     .cursor_pointer()
-                                    .hover(|h| h.bg(rgb(DANGER_RED_HOVER)))
-                                    .text_size(px(12.5))
+                                    .hover(move |h| h.opacity(0.88))
+                                    .text_size(theme::fpx(12.5))
                                     .child(label(&self.common["delete"]))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.startup_ui.delete_modal = None;
@@ -1657,6 +1725,7 @@ impl Monitor {
         modal: StartupNoteModal,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = theme::palette();
         let count = modal.draft.chars().count();
         let placeholder = label(&self.common["marks"]["placeholder"]);
         let subtitle = format!("{} · {}", modal.name, modal.location_label);
@@ -1665,7 +1734,7 @@ impl Monitor {
             .id("startup-note-backdrop")
             .absolute()
             .inset_0()
-            .bg(rgba(0x00000048))
+            .bg(rgba(p.modal_scrim_rgba))
             .flex()
             .items_center()
             .justify_center()
@@ -1680,26 +1749,26 @@ impl Monitor {
             .child(
                 column()
                     .id("startup-note-modal")
-                    .w(px(420.))
-                    .p_5()
-                    .gap_3()
+                    .w(theme::spx(420.))
+                    .p(theme::spx(20.))
+                    .gap(theme::spx(12.))
                     .rounded_xl()
-                    .bg(rgb(0xfafafc))
+                    .bg(rgb(p.card))
                     .border_1()
-                    .border_color(rgb(0xd4d6dd))
+                    .border_color(rgb(p.edge_strong))
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(theme::fpx(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(p.ink))
                             .child(label(&self.common["marks"]["note"])),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_size(theme::fpx(12.))
+                            .text_color(rgb(p.muted))
                             .truncate()
                             .child(subtitle),
                     )
@@ -1713,15 +1782,16 @@ impl Monitor {
                                     cx.notify();
                                 }),
                             )
-                            .min_h(px(64.))
+                            .min_h(theme::spx(64.))
                             .items_start()
-                            .py_2()
-                            .px_3()
+                            .py(theme::spx(8.))
+                            .px(theme::spx(12.))
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(BLUE))
-                            .bg(rgb(0xffffff))
-                            .text_size(px(13.))
+                            .border_color(rgb(p.blue))
+                            .bg(rgb(p.input_bg))
+                            .text_color(rgb(p.ink))
+                            .text_size(theme::fpx(13.))
                             .child(
                                 div()
                                     .relative()
@@ -1737,16 +1807,16 @@ impl Monitor {
                                         d.child(
                                             div()
                                                 .w(px(1.5))
-                                                .h(px(16.))
-                                                .mt(px(1.))
-                                                .mr(px(2.))
-                                                .bg(rgb(BLUE)),
+                                                .h(theme::fpx(16.))
+                                                .mt(theme::spx(1.))
+                                                .mr(theme::spx(2.))
+                                                .bg(rgb(p.blue)),
                                         )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_color(rgb(0x858aa2))
+                                                .text_color(rgb(p.placeholder))
                                                 .child(placeholder),
                                         )
                                     })
@@ -1757,27 +1827,27 @@ impl Monitor {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_size(theme::fpx(11.))
+                            .text_color(rgb(p.muted))
                             .text_right()
                             .child(format!("{count}/{NOTE_MAX_CHARS}")),
                     )
                     .child(
                         horizontal()
                             .items_center()
-                            .mt_1()
+                            .mt(theme::spx(4.))
                             .when(modal.had_note, |d| {
                                 let id = modal.id.clone();
                                 d.child(
                                     div()
                                         .id("startup-note-delete")
-                                        .px_2()
-                                        .py(px(6.))
+                                        .px(theme::spx(8.))
+                                        .py(theme::spx(6.))
                                         .rounded_md()
                                         .cursor_pointer()
-                                        .hover(|h| h.bg(rgba(0xc42b1c14)))
-                                        .text_size(px(12.5))
-                                        .text_color(rgb(DANGER_RED))
+                                        .hover(move |h| h.bg(rgb(p.red_bg)))
+                                        .text_size(theme::fpx(12.5))
+                                        .text_color(rgb(p.red))
                                         .child(label(&self.common["marks"]["deleteNote"]))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.startup_ui.note_modal = None;
@@ -1793,19 +1863,20 @@ impl Monitor {
                             .child(div().flex_1())
                             .child(
                                 horizontal()
-                                    .gap_2()
+                                    .gap(theme::spx(8.))
                                     .child(
                                         div()
                                             .id("startup-note-cancel")
-                                            .px_3()
-                                            .py(px(6.))
+                                            .px(theme::spx(12.))
+                                            .py(theme::spx(6.))
                                             .rounded_md()
                                             .border_1()
-                                            .border_color(rgb(EDGE))
-                                            .bg(rgb(0xffffff))
+                                            .border_color(rgb(p.edge))
+                                            .bg(rgb(p.card))
+                                            .text_color(rgb(p.ink))
                                             .cursor_pointer()
-                                            .hover(|h| h.bg(rgb(0xf0f2f5)))
-                                            .text_size(px(12.5))
+                                            .hover(move |h| h.bg(rgb(p.surface_hover)))
+                                            .text_size(theme::fpx(12.5))
                                             .child(label(&self.common["cancel"]))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.startup_ui.note_modal = None;
@@ -1817,14 +1888,14 @@ impl Monitor {
                                         let draft = modal.draft;
                                         div()
                                             .id("startup-note-save")
-                                            .px_3()
-                                            .py(px(6.))
+                                            .px(theme::spx(12.))
+                                            .py(theme::spx(6.))
                                             .rounded_md()
-                                            .bg(rgb(BLUE))
-                                            .text_color(rgb(0xffffff))
+                                            .bg(rgb(p.blue))
+                                            .text_color(rgb(p.on_accent))
                                             .cursor_pointer()
-                                            .hover(|h| h.bg(rgb(0x005aa8)))
-                                            .text_size(px(12.5))
+                                            .hover(move |h| h.opacity(0.88))
+                                            .text_size(theme::fpx(12.5))
                                             .child(label(&self.common["marks"]["save"]))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.startup_ui.note_modal = None;
@@ -1882,6 +1953,10 @@ mod tests {
         v.rows.iter().map(|r| r.index).collect()
     }
 
+    fn test_startup_l10n() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../../locales/zh-CN/startup.json")).unwrap()
+    }
+
     fn test_marks(tag: &str) -> (StartupMarks, PathBuf) {
         let dir = env::temp_dir().join(format!("argus-startup-ui-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1926,6 +2001,7 @@ mod tests {
             ),
         ];
 
+        let startup_l10n = test_startup_l10n();
         let (mut marks, dir) = test_marks("filter");
         marks
             .set_note("script:user:backup.sh", "nightly home snapshot")
@@ -1938,7 +2014,8 @@ mod tests {
                 LocationFilter::Autostart,
                 "",
                 StartupSort::Name,
-                false
+                false,
+                &startup_l10n,
             )),
             vec![0]
         );
@@ -1949,7 +2026,8 @@ mod tests {
                 LocationFilter::Package,
                 "",
                 StartupSort::Name,
-                false
+                false,
+                &startup_l10n,
             )),
             vec![1]
         );
@@ -1960,7 +2038,8 @@ mod tests {
                 LocationFilter::Script,
                 "",
                 StartupSort::Name,
-                false
+                false,
+                &startup_l10n,
             )),
             vec![2]
         );
@@ -1971,7 +2050,8 @@ mod tests {
                 LocationFilter::Task,
                 "",
                 StartupSort::Name,
-                false
+                false,
+                &startup_l10n,
             )),
             vec![3]
         );
@@ -1984,7 +2064,8 @@ mod tests {
                 LocationFilter::All,
                 "contoso --minimized alpha",
                 StartupSort::Name,
-                false
+                false,
+                &startup_l10n,
             )),
             vec![0]
         );
@@ -1997,7 +2078,8 @@ mod tests {
                 LocationFilter::All,
                 "启动脚本 nightly",
                 StartupSort::Name,
-                false
+                false,
+                &startup_l10n,
             )),
             vec![2]
         );
@@ -2037,6 +2119,7 @@ mod tests {
             blocked_item,
         ];
 
+        let startup_l10n = test_startup_l10n();
         let (mut marks, dir) = test_marks("sort");
 
         // Name asc / desc
@@ -2047,7 +2130,8 @@ mod tests {
                 LocationFilter::All,
                 "",
                 StartupSort::Name,
-                false
+                false,
+                &startup_l10n,
             )),
             vec![1, 0, 2]
         );
@@ -2058,7 +2142,8 @@ mod tests {
                 LocationFilter::All,
                 "",
                 StartupSort::Name,
-                true
+                true,
+                &startup_l10n,
             )),
             vec![2, 0, 1]
         );
@@ -2071,7 +2156,8 @@ mod tests {
                 LocationFilter::All,
                 "",
                 StartupSort::Publisher,
-                false
+                false,
+                &startup_l10n,
             )),
             vec![1, 0, 2]
         );
@@ -2082,7 +2168,8 @@ mod tests {
                 LocationFilter::All,
                 "",
                 StartupSort::Publisher,
-                true
+                true,
+                &startup_l10n,
             )),
             vec![2, 0, 1]
         );
@@ -2095,7 +2182,8 @@ mod tests {
                 LocationFilter::All,
                 "",
                 StartupSort::Enabled,
-                false
+                false,
+                &startup_l10n,
             )),
             vec![1, 0, 2]
         );
@@ -2106,7 +2194,8 @@ mod tests {
                 LocationFilter::All,
                 "",
                 StartupSort::Enabled,
-                true
+                true,
+                &startup_l10n,
             )),
             vec![2, 0, 1]
         );
@@ -2119,6 +2208,7 @@ mod tests {
             "",
             StartupSort::Location,
             false,
+            &startup_l10n,
         ));
         let mut loc_desc = row_indices(&visible_startup(
             &items,
@@ -2127,6 +2217,7 @@ mod tests {
             "",
             StartupSort::Location,
             true,
+            &startup_l10n,
         ));
         loc_desc.reverse();
         assert_eq!(loc_asc, loc_desc);
@@ -2142,6 +2233,7 @@ mod tests {
             "",
             StartupSort::Name,
             false,
+            &startup_l10n,
         );
         assert_eq!(row_indices(&pinned), vec![0, 2, 1]);
         assert_eq!(pinned.last_pinned_index, Some(1));
@@ -2194,7 +2286,11 @@ mod tests {
         );
         assert_eq!(
             lines[2],
-            format!("{}：{}", titles[3], StartupLocation::UserScript.label())
+            format!(
+                "{}：{}",
+                titles[3],
+                StartupLocation::UserScript.localized_label(&startup_l10n)
+            )
         );
         assert!(!formatted.contains(&titles[1]));
         assert!(!formatted.contains(&titles[4]));
@@ -2242,7 +2338,7 @@ mod tests {
             col_copy_spec(&item, 3, &titles, &common, &startup_l10n),
             Some((
                 titles[3].clone(),
-                StartupLocation::UserAutostart.label().to_owned(),
+                StartupLocation::UserAutostart.localized_label(&startup_l10n),
                 true
             ))
         );

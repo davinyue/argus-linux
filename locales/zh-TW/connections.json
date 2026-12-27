@@ -1,0 +1,65 @@
+{
+  "filter": {
+    "all": {
+      "label": "全部"
+    },
+    "listen": {
+      "label": "接聽"
+    },
+    "established": {
+      "label": "已連線"
+    }
+  },
+  "protocolFilter": {
+    "tcp": "TCP",
+    "tcp6": "TCPv6",
+    "udp": "UDP",
+    "udp6": "UDPv6"
+  },
+  "state": {
+    "listen": "接聽",
+    "established": "已連線",
+    "synSent": "正在連線",
+    "synReceived": "正在接受",
+    "finWait1": "正在關閉",
+    "finWait2": "正在關閉",
+    "closeWait": "等待關閉",
+    "closing": "正在關閉",
+    "lastAck": "正在關閉",
+    "timeWait": "等待逾時",
+    "closed": "已關閉"
+  },
+  "menu": {
+    "end": "結束 {name}",
+    "close": "中斷此連線"
+  },
+  "copied": {
+    "local": "本機位址",
+    "remote": "遠端位址"
+  },
+  "search": "連接埠、位址或處理程序，例如 8080",
+  "column": {
+    "process": "處理程序",
+    "protocol": "通訊協定",
+    "localAddress": "本機位址",
+    "localPort": "本機連接埠",
+    "remoteAddress": "遠端位址",
+    "remotePort": "遠端連接埠"
+  },
+  "exited": "已結束",
+  "unowned": "無所屬處理程序",
+  "loading": "正在讀取連線…",
+  "noMatch": "沒有符合的連線",
+  "noMatchPort": "沒有符合的連線：沒有程式正在使用連接埠 {port}",
+  "clearFilter": "清除篩選",
+  "note": "按兩下連線可移至對應的處理程序。",
+  "close": {
+    "failed": "無法中斷連線 {local} → {remote}。{error}"
+  },
+  "closeError": {
+    "unsupported": "僅支援中斷已連線且包含遠端位址的 TCP 連線",
+    "notFound": "連線已關閉或不存在",
+    "kernelUnsupported": "目前核心不支援中斷 TCP 連線（需要啟用 INET_DIAG_DESTROY）",
+    "failed": "中斷連線失敗"
+  }
+}

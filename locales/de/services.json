@@ -1,0 +1,70 @@
+{
+  "state": {
+    "running": "Wird ausgeführt",
+    "stopped": "Beendet",
+    "startPending": "Wird gestartet",
+    "stopPending": "Wird beendet",
+    "failed": "Fehlgeschlagen"
+  },
+  "startType": {
+    "auto": "Automatisch",
+    "manual": "Manuell",
+    "disabled": "Deaktiviert",
+    "static": "Statisch"
+  },
+  "filter": {
+    "all": "Alle",
+    "running": "Wird ausgeführt",
+    "stopped": "Beendet"
+  },
+  "search": "Dienstname, Beschreibung oder PID suchen",
+  "control": {
+    "start": "Dienst starten",
+    "stop": "Dienst beenden",
+    "restart": "Dienst neu starten"
+  },
+  "menu": {
+    "startType": "Starttyp: {type}"
+  },
+  "delete": {
+    "title": "Dienst {name} löschen?",
+    "userTitle": "Benutzerdienst {name} löschen?",
+    "body": "Der Dienst {service} und seine Konfiguration werden gelöscht. Dieser Vorgang kann nicht rückgängig gemacht werden; die Programmdateien des Dienstes bleiben erhalten.",
+    "runningHint": "Dieser Dienst wird derzeit ausgeführt und wird vor dem Löschen beendet und deaktiviert.",
+    "systemHint": "Die Unit-Datei dieses Dienstes befindet sich in einem Systemverzeichnis. Das Löschen kann Systemfunktionen beeinträchtigen oder verhindern, dass das System normal startet.",
+    "done": "Dienst {name} wurde gelöscht.",
+    "error": {
+      "accessDenied": "Keine Berechtigung zum Löschen des Dienstes {name}. Bitte autorisieren Sie den Vorgang über das System oder führen Sie Argus als Administrator aus.",
+      "notFound": "Dienst {name} wurde nicht gefunden.",
+      "generic": "Dienst {name} konnte nicht gelöscht werden: {error}"
+    }
+  },
+  "scope": {
+    "user": "Benutzer",
+    "userLine": "Bereich: Benutzer",
+    "unitWithUser": "{unit} (Benutzer)"
+  },
+  "manageHint": "Für die Verwaltung der meisten Dienste sind Administratorrechte erforderlich.",
+  "actionError": {
+    "notFound": "Zugehöriger Dienst oder Unit-Datei nicht gefunden",
+    "invalidUnit": "Ungültiger Name der Dienst-Unit"
+  },
+  "copied": {
+    "name": "Dienstname"
+  },
+  "column": {
+    "display": "Dienst",
+    "startType": "Starttyp",
+    "description": "Beschreibung"
+  },
+  "loading": "Dienste werden geladen…",
+  "noMatch": "Keine passenden Dienste",
+  "clearFilter": "Filter löschen",
+  "summary": "{running} aktiv von insgesamt {total} Diensten",
+  "failed": {
+    "start": "Dienst {name} konnte nicht gestartet werden: {error}",
+    "stop": "Dienst {name} konnte nicht beendet werden: {error}",
+    "restart": "Dienst {name} konnte nicht neu gestartet werden: {error}",
+    "startType": "Starttyp von Dienst {name} konnte nicht geändert werden: {error}"
+  }
+}

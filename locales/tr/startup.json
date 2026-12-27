@@ -1,0 +1,63 @@
+{
+  "delete": {
+    "title": "{name} başlangıç öğesi silinsin mi?",
+    "done": "{name} başlangıç öğesi silindi.",
+    "disableOnly": "Yalnızca devre dışı bırakılabilir",
+    "systemTimerHint": "Bu zamanlayıcı birimi sistem dizininde bulunuyor. Silinmesi ilgili zamanlanmış görevlerin artık çalışmamasına neden olabilir; lütfen devam etmeden önce onaylayın.",
+    "bodyUserAutostart": "\"{entry}\" otomatik başlatma dizininden (geçerli kullanıcı) silinecek, bu işlem geri alınamaz; programın kendisi korunur.",
+    "bodyUserScriptSymlink": "\"{entry}\" sembolik bağlantısı başlangıç betiklerinden (geçerli kullanıcı) silinecek, bu işlem geri alınamaz; özgün betik dosyası korunur.",
+    "bodyUserScript": "\"{entry}\" betiği başlangıç betiklerinden (geçerli kullanıcı) silinecek; bu işlem geri alınamaz.",
+    "bodyTimer": "\"{unit}\" zamanlayıcı birimi durdurulup silinecek, bu işlem geri alınamaz; programın kendisi korunur.",
+    "bodyCron": "Bu @reboot başlangıç öğesi geçerli kullanıcının crontab dosyasından kaldırılacak, bu işlem geri alınamaz; programın kendisi korunur.",
+    "bodyGeneric": "\"{name}\" başlangıç öğesi silinecek, bu işlem geri alınamaz; programın kendisi korunur."
+  },
+  "copied": {
+    "command": "Komut"
+  },
+  "search": "Ad, yayıncı veya komut ara",
+  "column": {
+    "publisher": "Yayıncı",
+    "location": "Konum"
+  },
+  "missing": {
+    "label": "Dosya bulunamadı",
+    "title": "Komutun işaret ettiği program artık mevcut değil; bu öğeyi devre dışı bırakabilirsiniz"
+  },
+  "blocked": {
+    "unavailable": "Bu başlangıç öğesinin durumu şu anda okunamıyor; değişiklik yapılmadı."
+  },
+  "stateUnavailable": "Okunamıyor",
+  "loading": "Başlangıç öğeleri okunuyor…",
+  "noMatch": "Eşleşen başlangıç öğesi yok",
+  "summary": "{enabled} etkin / toplam {total} öğe",
+  "note": "Devre dışı bırakıldıktan sonra yeniden etkinleştirilebilir. \"Tüm kullanıcılar\" başlangıç öğelerini değiştirmek yönetici yetkisi gerektirir.",
+  "clearFilter": "Filtreyi temizle",
+  "location": {
+    "userAutostart": "Otomatik başlatma dizini (geçerli kullanıcı)",
+    "systemAutostart": "Otomatik başlatma dizini (tüm kullanıcılar)",
+    "flatpakAutostart": "Uygulama paketi (geçerli kullanıcı)",
+    "userScript": "Başlangıç betiği (geçerli kullanıcı)",
+    "userTask": "Zamanlanmış görev (geçerli kullanıcı)",
+    "systemTask": "Zamanlanmış görev (tüm kullanıcılar)"
+  },
+  "locationFilter": {
+    "all": "Tümü",
+    "autostart": "Otomatik başlatma",
+    "package": "Uygulama paketi",
+    "script": "Başlangıç betiği",
+    "task": "Zamanlanmış görev"
+  },
+  "error": {
+    "toggleAccessDenied": "{name} başlangıç öğesini değiştirme yetkisi yok. Sistem düzeyindeki zamanlanmış görevleri veya sistem yapılandırmasını değiştirmek için sistem yetkilendirmesi onaylanmalı ya da Argus yönetici olarak çalıştırılmalıdır.",
+    "toggleAuthCancelled": "{name} başlangıç öğesi için yetkilendirme iptal edildi.",
+    "toggleNotFound": "{name} başlangıç öğesi bulunamadı.",
+    "toggleInvalid": "{name} başlangıç öğesinin hedef yolu veya birim adı geçersiz; değişiklik reddedildi.",
+    "toggleFailed": "{name} başlangıç öğesi değiştirilemedi: {reason}",
+    "deleteDisableOnly": "{name} başlangıç öğesi silinemez; bu öğe yalnızca devre dışı bırakılabilir.",
+    "deleteAccessDenied": "{name} başlangıç öğesini silme yetkisi yok. Lütfen sistem yetkilendirmesini onaylayın veya Argus'u yönetici olarak çalıştırın.",
+    "deleteAuthCancelled": "{name} başlangıç öğesini silmek için yetkilendirme iptal edildi.",
+    "deleteNotFound": "{name} başlangıç öğesi bulunamadı.",
+    "deleteInvalid": "{name} başlangıç öğesi izin verilen güvenli dizin içinde değil veya birim adı geçersiz; silme reddedildi.",
+    "deleteFailed": "{name} başlangıç öğesi silinemedi: {reason}"
+  }
+}

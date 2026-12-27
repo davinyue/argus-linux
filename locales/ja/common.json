@@ -1,0 +1,52 @@
+{
+  "cancel": "キャンセル",
+  "retry": "再試行",
+  "clearFilter": "フィルターをクリア",
+  "enable": "有効にする",
+  "disable": "無効にする",
+  "delete": "削除",
+  "enabled": "有効",
+  "disabled": "無効",
+  "start": "開始",
+  "stop": "停止",
+  "restart": "再起動",
+  "expand": "展開",
+  "collapse": "折りたたむ",
+  "name": "名前",
+  "status": "状態",
+  "filterColumn": "「{column}」でフィルター",
+  "command": "コマンド",
+  "openFileLocation": "ファイルの場所を開く",
+  "openFileLocationFailed": "ファイルの場所を開けませんでした：{error}",
+  "goToProcess": "プロセスへ移動",
+  "endProcess": "プロセスを終了",
+  "listSeparator": "、",
+  "resource": {
+    "cpu": "CPU",
+    "memory": "メモリ",
+    "disk": "ディスク",
+    "network": "ネットワーク",
+    "gpu": "GPU",
+    "temperature": "温度"
+  },
+  "edit": {
+    "copy": "コピー"
+  },
+  "marks": {
+    "pin": "ピン留め",
+    "unpin": "ピン留め解除",
+    "pinned": "ピン留め済み",
+    "addNote": "メモを追加",
+    "editNote": "メモを編集",
+    "deleteNote": "メモを削除",
+    "note": "メモ",
+    "placeholder": "この項目の用途を簡潔に入力",
+    "save": "保存"
+  },
+  "errors": {
+    "actionFailed": "操作に失敗しました",
+    "permissionDenied": "権限が不足しています",
+    "permissionDeniedDetail": "権限が不足しています：{detail}",
+    "authCancelled": "認証がキャンセルされました"
+  }
+}

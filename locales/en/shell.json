@@ -1,0 +1,38 @@
+{
+  "page": {
+    "processes": "Processes",
+    "performance": "Performance",
+    "services": "Services",
+    "startup": "Startup",
+    "network": "Connections",
+    "history": "History",
+    "components": "Components",
+    "settings": "Settings",
+    "about": "About"
+  },
+  "elevation": {
+    "admin": "Administrator",
+    "standard": "Standard"
+  },
+  "search": {
+    "processes": "Search name, PID, path, or service"
+  },
+  "viewMode": {
+    "apps": {
+      "label": "By app"
+    },
+    "tree": {
+      "label": "Process tree"
+    },
+    "list": {
+      "label": "List"
+    }
+  },
+  "status": {
+    "threads": "Threads",
+    "cached": "Cached",
+    "uptime": "Uptime",
+    "orderHeld": "Sort paused",
+    "interval": "Refresh every {seconds}s"
+  }
+}

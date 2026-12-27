@@ -1,0 +1,67 @@
+{
+  "visibility": {
+    "show": "Sistem işlemlerini göster",
+    "hide": "Sistem işlemlerini gizle",
+    "processHint": "Sistem işlemlerini ve gizleme kurallarında belirtilen programları gizler. Yalnızca liste görünümünü etkiler.",
+    "networkHint": "Sistem işlemlerinin bağlantılarını ve PID'si 0 olan sahipsiz kayıtları gizler. Yalnızca liste görünümünü etkiler.",
+    "empty": "Geçerli filtre koşullarıyla gösterilecek öğe yok.",
+    "clear": "Tümünü göster ve filtreyi temizle"
+  },
+  "userGroup": "{user} ({count})",
+  "leak": {
+    "fd": "Tanıtıcı sızıntısı",
+    "fdTip": "Dosya tanıtıcıları sürekli artıyor: şu an {current} (+{delta})",
+    "children": "İşlem sızıntısı",
+    "childrenTip": "Alt veya zombi işlemler birikiyor: alt işlem {children}, zombi {zombies}"
+  },
+  "badges": {
+    "root": "Root",
+    "suspended": "Askıda",
+    "zombie": "Zombi",
+    "flatpak": "Flatpak",
+    "snap": "Snap",
+    "container": "Kapsayıcı",
+    "wine": "Wine",
+    "service": "Hizmet",
+    "kernel": "Çekirdek"
+  },
+  "column": {
+    "name": {
+      "label": "Ad"
+    },
+    "pid": {
+      "label": "PID"
+    },
+    "cpu": {
+      "label": "CPU"
+    },
+    "mem": {
+      "label": "Bellek"
+    },
+    "diskRead": {
+      "label": "Disk okuma"
+    },
+    "diskWrite": {
+      "label": "Disk yazma"
+    },
+    "io": {
+      "label": "I/O"
+    },
+    "gpu": {
+      "label": "GPU"
+    },
+    "net": {
+      "label": "Ağ"
+    },
+    "threads": {
+      "label": "İş parçacıkları"
+    }
+  },
+  "noMatch": "\"{query}\" ile eşleşen işlem yok",
+  "pidExited": "PID {pid} zaten sonlandı.",
+  "menu": {
+    "copyColumn": "\"{column}\" değerini kopyala",
+    "columnWhat": "\"{column}\"",
+    "details": "Ayrıntılar"
+  }
+}

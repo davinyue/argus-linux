@@ -1,0 +1,67 @@
+{
+  "visibility": {
+    "show": "הצג תהליכי מערכת",
+    "hide": "הסתר תהליכי מערכת",
+    "processHint": "מסתיר תהליכי מערכת ותוכניות שצוינו בכללי ההסתרה. משפיע רק על תצוגת הרשימה.",
+    "networkHint": "מסתיר חיבורים של תהליכי מערכת ורשומות ללא תהליך משויך עם PID 0. משפיע רק על תצוגת הרשימה.",
+    "empty": "אין פריטים להצגה בתנאי הסינון הנוכחיים.",
+    "clear": "הצג הכול ונקה סינון"
+  },
+  "userGroup": "{user} ({count})",
+  "leak": {
+    "fd": "דליפת מתארי קבצים",
+    "fdTip": "מתארי הקבצים גדלים בהתמדה: כעת {current} (+{delta})",
+    "children": "דליפת תהליכים",
+    "childrenTip": "מצטברים תהליכי בן או זומבי: תהליכי בן {children}, זומבי {zombies}"
+  },
+  "badges": {
+    "root": "Root",
+    "suspended": "מושהה",
+    "zombie": "זומבי",
+    "flatpak": "Flatpak",
+    "snap": "Snap",
+    "container": "קונטיינר",
+    "wine": "Wine",
+    "service": "שירות",
+    "kernel": "ליבה"
+  },
+  "column": {
+    "name": {
+      "label": "שם"
+    },
+    "pid": {
+      "label": "PID"
+    },
+    "cpu": {
+      "label": "CPU"
+    },
+    "mem": {
+      "label": "זיכרון"
+    },
+    "diskRead": {
+      "label": "קריאה מדיסק"
+    },
+    "diskWrite": {
+      "label": "כתיבה לדיסק"
+    },
+    "io": {
+      "label": "I/O"
+    },
+    "gpu": {
+      "label": "GPU"
+    },
+    "net": {
+      "label": "רשת"
+    },
+    "threads": {
+      "label": "תהליכונים"
+    }
+  },
+  "noMatch": "אין תהליכים התואמים ל-\"{query}\"",
+  "pidExited": "PID {pid} כבר הסתיים.",
+  "menu": {
+    "copyColumn": "העתק \"{column}\"",
+    "columnWhat": "\"{column}\"",
+    "details": "פרטים"
+  }
+}

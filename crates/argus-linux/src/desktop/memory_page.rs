@@ -3,26 +3,24 @@ use crate::memory::inventory;
 use gpui::{Bounds, Pixels, pattern_slash, relative, rgba};
 use std::{cell::Cell, rc::Rc};
 
-const PURPLE: u32 = 0x7658ff;
-const OUTLINE: u32 = 0xb6abff;
-const WARN: u32 = 0xc36b0b;
-const WARN_BG: u32 = 0xfef5e7;
-const WARN_EDGE: u32 = 0xf3d4a0;
-const PARTS: [u32; 5] = [0xa99bef, 0x927fff, 0x775df7, 0xdddafa, 0xf8faff];
+const LIGHT_PARTS: [u32; 5] = [0xa99bef, 0x927fff, 0x775df7, 0xdddafa, 0xf8faff];
+const DARK_PARTS: [u32; 5] = [0x8c7cf0, 0xa594ff, 0x6b53db, 0x3f3a66, 0x1e2430];
 
 struct CrcTip(String);
 impl gpui::Render for CrcTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = super::theme::palette();
         div()
-            .max_w(px(320.))
-            .px(px(10.))
-            .py(px(6.))
+            .max_w(super::theme::spx(320.))
+            .px(super::theme::spx(10.))
+            .py(super::theme::spx(6.))
             .rounded_md()
             .border_1()
-            .border_color(rgb(WARN_EDGE))
-            .bg(rgb(0xfffcf7))
-            .text_size(px(12.))
-            .text_color(rgb(INK))
+            .border_color(rgb(p.amber_edge))
+            .bg(rgb(p.amber_bg))
+            .when_some(super::theme::ui_font(), |d, f| d.font_family(f))
+            .text_size(super::theme::fpx(12.))
+            .text_color(rgb(p.ink))
             .child(self.0.clone())
     }
 }
@@ -43,47 +41,73 @@ fn nonempty(v: &str) -> String {
     }
 }
 fn pair(k: String, v: String) -> gpui::Div {
+    let p = super::theme::palette();
     horizontal()
-        .min_h(px(24.))
-        .text_size(px(12.))
+        .min_h(super::theme::spx(24.))
+        .text_size(super::theme::fpx(12.))
         .child(
             div()
-                .w(px(150.))
+                .w(super::theme::spx(150.))
                 .flex_shrink_0()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(p.muted))
                 .child(k),
         )
-        .child(div().flex_1().min_w_0().child(nonempty(&v)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(rgb(p.ink))
+                .child(nonempty(&v)),
+        )
 }
 fn pair_muted(k: String, v: String) -> gpui::Div {
+    let p = super::theme::palette();
     horizontal()
-        .min_h(px(22.))
-        .text_size(px(12.))
-        .text_color(rgb(MUTED))
-        .child(div().w(px(150.)).flex_shrink_0().child(k))
+        .min_h(super::theme::spx(22.))
+        .text_size(super::theme::fpx(12.))
+        .text_color(rgb(p.muted))
+        .child(div().w(super::theme::spx(150.)).flex_shrink_0().child(k))
         .child(div().flex_1().min_w_0().child(v))
 }
 fn reading(k: String, v: String) -> gpui::Div {
+    let p = super::theme::palette();
     column()
         .flex_1()
         .min_w_0()
         .gap_1()
-        .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(k))
-        .child(div().text_size(px(18.)).line_height(px(24.)).child(v))
+        .child(
+            div()
+                .text_size(super::theme::fpx(12.))
+                .text_color(rgb(p.muted))
+                .child(k),
+        )
+        .child(
+            div()
+                .text_size(super::theme::fpx(18.))
+                .line_height(super::theme::fpx(24.))
+                .text_color(rgb(p.ink))
+                .child(v),
+        )
 }
 fn block(title: String) -> gpui::Div {
+    let p = super::theme::palette();
     column()
         .flex_shrink_0()
-        .bg(rgba(0xffffff88))
+        .bg(rgba(p.card_subtle_rgba))
         .rounded_lg()
         .border_1()
-        .border_color(rgb(EDGE))
-        .p_4()
+        .border_color(rgb(p.edge))
+        .p(super::theme::spx(16.))
         .gap_3()
-        .child(title)
+        .text_color(rgb(p.ink))
+        .child(div().text_size(super::theme::fpx(14.)).child(title))
 }
 impl Monitor {
     fn memory_plot(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = super::theme::palette();
+        let dark = super::theme::is_dark();
+        let purple = p.colors[1];
+        let outline = if dark { 0x504585 } else { 0xb6abff };
         let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let area = bounds.clone();
         let mut graph = div()
@@ -93,8 +117,8 @@ impl Monitor {
             .min_h_0()
             .rounded_sm()
             .border_1()
-            .border_color(rgb(OUTLINE))
-            .bg(rgb(0xf9f9fb))
+            .border_color(rgb(outline))
+            .bg(rgb(p.panel))
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                     let b = area.get();
@@ -123,7 +147,7 @@ impl Monitor {
             )
             .child(chart(
                 self.history.iter().map(|v| v[1]).collect(),
-                PURPLE,
+                purple,
                 100.,
                 true,
             ));
@@ -145,64 +169,68 @@ impl Monitor {
                         .bottom_0()
                         .left(relative(x))
                         .w(px(1.))
-                        .bg(rgb(0xb0b3bd)),
+                        .bg(rgb(p.edge_strong)),
                 )
                 .child(
                     div()
                         .absolute()
                         .left(relative(x))
                         .top(relative(1. - value as f32 / 100.))
-                        .ml(px(-4.))
-                        .mt(px(-4.))
-                        .size(px(8.))
-                        .bg(rgb(PURPLE))
+                        .ml(super::theme::spx(-4.))
+                        .mt(super::theme::spx(-4.))
+                        .size(super::theme::spx(8.))
+                        .bg(rgb(purple))
                         .border_1()
-                        .border_color(rgb(0xffffff))
+                        .border_color(rgb(p.card))
                         .rounded_full(),
                 )
                 .child(
                     column()
                         .absolute()
                         .left(relative(x))
-                        .ml(px(if x > 0.78 { -112. } else { 10. }))
-                        .top(px(6.))
-                        .w(px(100.))
+                        .ml(super::theme::spx(if x > 0.78 { -112. } else { 10. }))
+                        .top(super::theme::spx(6.))
+                        .w(super::theme::spx(100.))
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(0xd7d9e0))
-                        .bg(rgb(0xfafafd))
-                        .p_2()
-                        .text_size(px(11.))
-                        .text_color(rgb(MUTED))
+                        .border_color(rgb(p.edge))
+                        .bg(rgb(p.menu_bg))
+                        .p(super::theme::spx(8.))
+                        .text_size(super::theme::fpx(11.))
+                        .text_color(rgb(p.muted))
                         .child(ago)
                         .child(
                             horizontal()
                                 .justify_between()
-                                .child(div().text_color(rgb(PURPLE)).child("━━"))
-                                .child(div().text_color(rgb(INK)).child(size(used))),
+                                .child(div().text_color(rgb(purple)).child("━━"))
+                                .child(div().text_color(rgb(p.ink)).child(size(used))),
                         ),
                 );
         }
         graph
     }
     fn composition(&self) -> gpui::Div {
+        let p = super::theme::palette();
+        let dark = super::theme::is_dark();
+        let outline = if dark { 0x504585 } else { 0xb6abff };
+        let palette_parts = if dark { DARK_PARTS } else { LIGHT_PARTS };
         let t = &self.perf["memory"];
         let parts = self.sample.memory.parts;
         let total = self.sample.capacity.max(1) as f32;
         let mut bar = div()
             .flex()
             .w_full()
-            .h(px(28.))
+            .h(super::theme::spx(28.))
             .rounded_sm()
             .border_1()
-            .border_color(rgb(OUTLINE))
+            .border_color(rgb(outline))
             .overflow_hidden();
         let mut legend = horizontal()
             .flex_wrap()
             .gap_x_4()
             .gap_y_1()
-            .text_size(px(11.))
-            .text_color(rgb(MUTED));
+            .text_size(super::theme::fpx(11.))
+            .text_color(rgb(p.muted));
         for (i, key) in [
             "legendInUse",
             "legendCompressed",
@@ -215,8 +243,10 @@ impl Monitor {
         {
             let swatch = || {
                 div()
-                    .when(i == 1, |d| d.bg(pattern_slash(rgb(PARTS[i]), 2., 4.)))
-                    .when(i != 1, |d| d.bg(rgb(PARTS[i])))
+                    .when(i == 1, |d| {
+                        d.bg(pattern_slash(rgb(palette_parts[i]), 2., 4.))
+                    })
+                    .when(i != 1, |d| d.bg(rgb(palette_parts[i])))
             };
             if parts[i] > 0 {
                 bar = bar.child(swatch().h_full().w(relative(parts[i] as f32 / total)));
@@ -226,9 +256,9 @@ impl Monitor {
                     .gap_1()
                     .child(
                         swatch()
-                            .size(px(10.))
+                            .size(super::theme::spx(10.))
                             .rounded_sm()
-                            .when(i == 4, |d| d.border_1().border_color(rgb(0xcbd2df))),
+                            .when(i == 4, |d| d.border_1().border_color(rgb(p.edge_strong))),
                     )
                     .child(label(&t[key]).replace("{value}", &size(parts[i]))),
             );
@@ -236,6 +266,7 @@ impl Monitor {
         column().gap_1().child(bar).child(legend)
     }
     pub(super) fn memory_overview(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let p = super::theme::palette();
         let s = &self.sample;
         let m = &s.memory;
         let t = &self.perf["memory"];
@@ -245,8 +276,8 @@ impl Monitor {
             .h(px(
                 (f32::from(window.viewport_size().height) - 406.).max(190.)
             ))
-            .text_color(rgb(MUTED))
-            .text_size(px(11.))
+            .text_color(rgb(p.muted))
+            .text_size(super::theme::fpx(11.))
             .child(
                 horizontal()
                     .justify_between()
@@ -321,37 +352,43 @@ impl Monitor {
             )
     }
     pub(super) fn memory_details(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = super::theme::palette();
+        let purple = p.colors[1];
         let t = &self.perf["memory"];
         let info = inventory();
         let m = &self.sample.memory;
         let has_empty = info.slots.len() > info.count && info.count > 0;
         let show_all = self.memory_all_slots || info.count == 0;
-        let mut slots_header = horizontal().justify_between().child(label(&t["slots"]));
+        let mut slots_header = horizontal()
+            .justify_between()
+            .text_size(super::theme::fpx(14.))
+            .text_color(rgb(p.ink))
+            .child(label(&t["slots"]));
         if has_empty {
             let mut toggle = horizontal()
-                .p(px(2.))
+                .p(super::theme::spx(2.))
                 .border_1()
-                .border_color(rgb(EDGE))
+                .border_color(rgb(p.edge))
                 .rounded_md()
-                .bg(rgba(0xf9f9f999))
-                .text_size(px(12.));
+                .bg(rgba(p.segmented_bg_rgba))
+                .text_size(super::theme::fpx(12.));
             for (all, key) in [(false, "installed"), (true, "all")] {
                 let active = self.memory_all_slots == all;
                 toggle = toggle.child(
                     div()
                         .id(("memory-slots-filter", usize::from(all)))
                         .cursor_pointer()
-                        .px_2()
-                        .py(px(2.))
+                        .px(super::theme::spx(8.))
+                        .py(super::theme::spx(2.))
                         .rounded_sm()
                         .when(active, |d| {
-                            d.bg(rgb(0xffffff))
+                            d.bg(rgb(p.card))
                                 .shadow_sm()
                                 .border_1()
-                                .border_color(rgb(EDGE))
-                                .text_color(rgb(INK))
+                                .border_color(rgb(p.edge))
+                                .text_color(rgb(p.ink))
                         })
-                        .when(!active, |d| d.text_color(rgb(MUTED)))
+                        .when(!active, |d| d.text_color(rgb(p.muted)))
                         .child(label(&t[key]))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.memory_all_slots = all;
@@ -364,8 +401,8 @@ impl Monitor {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_size(super::theme::fpx(12.))
+                            .text_color(rgb(p.muted))
                             .child(format!("{} / {}", info.count, info.slots.len())),
                     )
                     .child(toggle),
@@ -373,12 +410,13 @@ impl Monitor {
         }
         let mut slots = column()
             .flex_shrink_0()
-            .bg(rgba(0xffffff88))
+            .bg(rgba(p.card_subtle_rgba))
             .rounded_lg()
             .border_1()
-            .border_color(rgb(EDGE))
-            .p_4()
+            .border_color(rgb(p.edge))
+            .p(super::theme::spx(16.))
             .gap_3()
+            .text_color(rgb(p.ink))
             .child(slots_header);
         let configured_rates: std::collections::BTreeSet<u32> = info
             .slots
@@ -411,9 +449,10 @@ impl Monitor {
         for (id, slot) in info.slots.iter().filter(|(_, s)| show_all || s.size > 0) {
             let mut item = column()
                 .border_t_1()
-                .border_color(rgb(EDGE))
+                .border_color(rgb(p.edge))
                 .pt_2()
                 .gap_1()
+                .text_size(super::theme::fpx(13.))
                 .child(
                     horizontal()
                         .justify_between()
@@ -425,7 +464,7 @@ impl Monitor {
                         ))
                         .child(
                             div()
-                                .text_color(rgb(if slot.size > 0 { PURPLE } else { MUTED }))
+                                .text_color(rgb(if slot.size > 0 { purple } else { p.muted }))
                                 .child(if slot.size > 0 {
                                     format!("{}  {}", size(slot.size), slot.kind)
                                 } else {
@@ -459,13 +498,13 @@ impl Monitor {
                             let badge = div()
                                 .id(("spd-crc", id * 16 + idx))
                                 .cursor_pointer()
-                                .px(px(6.))
-                                .py(px(1.))
+                                .px(super::theme::spx(6.))
+                                .py(super::theme::spx(1.))
                                 .rounded_sm()
                                 .border_1()
-                                .border_color(rgb(WARN_EDGE))
-                                .bg(rgb(WARN_BG))
-                                .text_color(rgb(WARN))
+                                .border_color(rgb(p.amber_edge))
+                                .bg(rgb(p.amber_bg))
+                                .text_color(rgb(p.amber))
                                 .child(format!("⚠ {}", label(&t["crcMismatch"])))
                                 .tooltip(move |_, cx| cx.new(|_| CrcTip(tip.clone())).into())
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -483,13 +522,13 @@ impl Monitor {
                         }
                         item = item.child(
                             horizontal()
-                                .min_h(px(24.))
-                                .text_size(px(12.))
+                                .min_h(super::theme::spx(24.))
+                                .text_size(super::theme::fpx(12.))
                                 .child(
                                     div()
-                                        .w(px(150.))
+                                        .w(super::theme::spx(150.))
                                         .flex_shrink_0()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(p.muted))
                                         .child(profile.name.clone()),
                                 )
                                 .child(value),
@@ -497,19 +536,19 @@ impl Monitor {
                         if let Some(detail) = crc_detail {
                             item = item.child(
                                 horizontal()
-                                    .text_size(px(12.))
-                                    .child(div().w(px(150.)).flex_shrink_0())
+                                    .text_size(super::theme::fpx(12.))
+                                    .child(div().w(super::theme::spx(150.)).flex_shrink_0())
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .px(px(10.))
-                                            .py(px(6.))
+                                            .px(super::theme::spx(10.))
+                                            .py(super::theme::spx(6.))
                                             .rounded_md()
                                             .border_1()
-                                            .border_color(rgb(WARN_EDGE))
-                                            .bg(rgb(WARN_BG))
-                                            .text_color(rgb(WARN))
+                                            .border_color(rgb(p.amber_edge))
+                                            .bg(rgb(p.amber_bg))
+                                            .text_color(rgb(p.amber))
                                             .child(detail),
                                     ),
                             );
@@ -520,7 +559,7 @@ impl Monitor {
                     && let Some(rated) = &slot.rated
                 {
                     item =
-                        item.child(pair(label(&t["rated"]), rated.clone()).text_color(rgb(PURPLE)));
+                        item.child(pair(label(&t["rated"]), rated.clone()).text_color(rgb(purple)));
                 }
                 let (active_value, active_source) = match (
                     slot.configured.map(crate::dram::clock),
@@ -535,30 +574,36 @@ impl Monitor {
                 };
                 item = item.child(
                     horizontal()
-                        .mx(px(-9.))
-                        .my(px(2.))
-                        .px(px(8.))
-                        .py(px(3.))
-                        .min_h(px(26.))
+                        .mx(super::theme::spx(-9.))
+                        .my(super::theme::spx(2.))
+                        .px(super::theme::spx(8.))
+                        .py(super::theme::spx(3.))
+                        .min_h(super::theme::spx(26.))
                         .rounded_md()
                         .border_1()
-                        .border_color(rgba(0x7658ff28))
-                        .bg(rgba(0x7658ff0c))
-                        .text_size(px(12.))
+                        .border_color(rgba((purple << 8) | 0x28))
+                        .bg(rgba((purple << 8) | 0x12))
+                        .text_size(super::theme::fpx(12.))
                         .child(
                             div()
-                                .w(px(150.))
+                                .w(super::theme::spx(150.))
                                 .flex_shrink_0()
-                                .text_color(rgb(PURPLE))
+                                .text_color(rgb(purple))
                                 .child(label(&t["activeConfig"])),
                         )
-                        .child(div().flex_1().min_w_0().child(nonempty(&active_value)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(rgb(p.ink))
+                                .child(nonempty(&active_value)),
+                        )
                         .when_some(active_source, |d, source| {
                             d.child(
                                 div()
                                     .flex_shrink_0()
                                     .ml_2()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(p.muted))
                                     .child(source),
                             )
                         }),

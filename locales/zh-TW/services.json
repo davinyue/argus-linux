@@ -1,0 +1,70 @@
+{
+  "state": {
+    "running": "執行中",
+    "stopped": "已停止",
+    "startPending": "正在啟動",
+    "stopPending": "正在停止",
+    "failed": "已失敗"
+  },
+  "startType": {
+    "auto": "自動",
+    "manual": "手動",
+    "disabled": "已停用",
+    "static": "靜態"
+  },
+  "filter": {
+    "all": "全部",
+    "running": "執行中",
+    "stopped": "已停止"
+  },
+  "search": "搜尋服務名稱、描述或 PID",
+  "control": {
+    "start": "啟動服務",
+    "stop": "停止服務",
+    "restart": "重新啟動服務"
+  },
+  "menu": {
+    "startType": "啟動類型：{type}"
+  },
+  "delete": {
+    "title": "刪除服務 {name}？",
+    "userTitle": "刪除使用者服務 {name}？",
+    "body": "將刪除服務 {service} 及其設定，此操作無法復原；服務的程式檔案將會保留。",
+    "runningHint": "該服務正在執行，刪除前將先停止並停用它。",
+    "systemHint": "此服務的單元檔案位於系統目錄中。刪除可能導致系統功能失效，甚至使系統無法正常啟動。",
+    "done": "已刪除服務 {name}。",
+    "error": {
+      "accessDenied": "沒有權限刪除服務 {name}。請透過系統授權或以系統管理員身分執行 Argus。",
+      "notFound": "找不到服務 {name}。",
+      "generic": "無法刪除服務 {name}：{error}"
+    }
+  },
+  "scope": {
+    "user": "使用者",
+    "userLine": "範圍：使用者",
+    "unitWithUser": "{unit}（使用者）"
+  },
+  "manageHint": "管理多數服務需要系統管理員權限。",
+  "actionError": {
+    "notFound": "找不到對應的服務或單元檔案",
+    "invalidUnit": "無效的服務單元名稱"
+  },
+  "copied": {
+    "name": "服務名稱"
+  },
+  "column": {
+    "display": "服務",
+    "startType": "啟動類型",
+    "description": "描述"
+  },
+  "loading": "正在讀取服務…",
+  "noMatch": "沒有符合的服務",
+  "clearFilter": "清除篩選",
+  "summary": "執行中 {running} / 共 {total} 個服務",
+  "failed": {
+    "start": "無法啟動服務 {name}：{error}",
+    "stop": "無法停止服務 {name}：{error}",
+    "restart": "無法重新啟動服務 {name}：{error}",
+    "startType": "無法變更服務 {name} 的啟動類型：{error}"
+  }
+}

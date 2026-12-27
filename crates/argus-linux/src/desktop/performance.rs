@@ -15,7 +15,8 @@ struct Metric {
 }
 impl Metric {
     fn graph(&self, grid: bool) -> impl IntoElement {
-        chart(self.values.clone(), COLORS[self.kind], self.limit, grid)
+        let p = super::theme::palette();
+        chart(self.values.clone(), p.colors[self.kind], self.limit, grid)
     }
     fn ceiling(&self) -> String {
         if let Some(label) = &self.ceiling_label {
@@ -41,7 +42,8 @@ struct SidebarRow {
 }
 impl SidebarRow {
     fn preview(&self) -> gpui::AnyElement {
-        let color = COLORS[self.kind];
+        let p = super::theme::palette();
+        let color = p.colors[self.kind];
         if let Some(secondary) = &self.secondary {
             div()
                 .relative()
@@ -147,16 +149,24 @@ impl Monitor {
         m
     }
     pub(super) fn cards(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = super::theme::palette();
+        let dark = super::theme::is_dark();
+        let card_bg = if dark { p.card_subtle_rgba } else { 0xffffffbf };
+        let card_hover = if dark {
+            (p.surface_hover << 8) | 0xcc
+        } else {
+            0xffffff88
+        };
         let mut cards = div()
             .flex()
-            .h(px(128.))
+            .min_h(super::theme::spx(128.))
             .flex_shrink_0()
-            .mb(px(10.))
+            .mb(super::theme::spx(10.))
             .rounded_lg()
             .border_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .overflow_hidden()
-            .bg(rgba(0xffffffbf));
+            .bg(rgba(card_bg));
         for i in 0..5 {
             let mut m = self.metric(i);
             if i == 2 {
@@ -167,7 +177,7 @@ impl Monitor {
                 );
             }
             let cap = if i == 1 { m.model.clone() } else { m.ceiling() };
-            let color = COLORS[i];
+            let color = p.colors[i];
             cards = cards.child(
                 column()
                     .id(("metric", i))
@@ -180,16 +190,16 @@ impl Monitor {
                             .flex_basis(gpui::relative(0.245))
                     })
                     .border_r_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(p.edge))
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgba(0xffffff88)))
+                    .hover(move |d| d.bg(rgba(card_hover)))
                     .child(
                         div()
                             .absolute()
                             .left_0()
                             .right_0()
-                            .top(px(20.))
-                            .bottom(px(8.))
+                            .top(super::theme::spx(20.))
+                            .bottom(super::theme::spx(8.))
                             .border_t_1()
                             .border_color(rgba(color << 8 | 43))
                             .child(m.graph(false)),
@@ -199,29 +209,38 @@ impl Monitor {
                             .absolute()
                             .left_0()
                             .right_0()
-                            .top(px(22.))
-                            .h(px(69.))
+                            .top(super::theme::spx(22.))
+                            .h(super::theme::spx(69.))
                             .bg(gpui::linear_gradient(
                                 90.,
-                                gpui::linear_color_stop(rgba(0xf9fafbfa), 0.45),
-                                gpui::linear_color_stop(rgba(0xf9fafb00), 0.93),
+                                gpui::linear_color_stop(rgba((p.panel << 8) | 0xfa), 0.45),
+                                gpui::linear_color_stop(rgba((p.panel << 8) | 0x00), 0.93),
                             )),
                     )
                     .child(
                         column()
-                            .px(px(15.))
-                            .pt(px(9.))
+                            .px(super::theme::spx(15.))
+                            .pt(super::theme::spx(9.))
                             .gap_1()
-                            .text_color(rgb(MUTED))
-                            .text_size(px(11.))
+                            .text_color(rgb(p.muted))
+                            .text_size(super::theme::fpx(11.))
                             .child(
                                 horizontal()
                                     .gap_1()
-                                    .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
+                                    .child(
+                                        div()
+                                            .size(super::theme::spx(6.))
+                                            .rounded_full()
+                                            .bg(rgb(color)),
+                                    )
                                     .child(m.title)
                                     .child(div().flex_1())
                                     .child(
-                                        div().relative().top(px(-8.)).text_size(px(10.)).child(cap),
+                                        div()
+                                            .relative()
+                                            .top(super::theme::spx(-8.))
+                                            .text_size(super::theme::fpx(10.))
+                                            .child(cap),
                                     ),
                             )
                             .child(
@@ -229,17 +248,16 @@ impl Monitor {
                                     .flex()
                                     .items_baseline()
                                     .gap_1()
-                                    .h(px(40.))
+                                    .min_h(super::theme::fpx(40.))
                                     .child(
                                         div()
-                                            .font_family("Noto Sans")
-                                            .text_size(px(32.))
+                                            .text_size(super::theme::fpx(32.))
                                             .font_weight(FontWeight::LIGHT)
-                                            .line_height(px(40.))
-                                            .text_color(rgb(INK))
+                                            .line_height(super::theme::fpx(40.))
+                                            .text_color(rgb(p.ink))
                                             .child(m.value),
                                     )
-                                    .child(div().text_size(px(14.)).child(m.unit)),
+                                    .child(div().text_size(super::theme::fpx(14.)).child(m.unit)),
                             )
                             .child(div().truncate().child(m.sub)),
                     )
@@ -472,48 +490,61 @@ impl Monitor {
             Device::Gpu(Some(id)) => h.gpus.iter().find(|g| g.id == *id),
             _ => None,
         };
+        let p = super::theme::palette();
+        let dark = super::theme::is_dark();
+        let active_bg = if dark {
+            (p.card << 8) | 0xe6
+        } else {
+            0xffffffc8
+        };
+        let hover_bg = if dark {
+            (p.surface_hover << 8) | 0xcc
+        } else {
+            0xffffffbb
+        };
         let mut side = column()
             .id("devices")
-            .w(px(246.))
+            .w(super::theme::spx(246.))
             .flex_shrink_0()
             .overflow_y_scroll()
             .gap_1()
             .pr_2()
             .border_r_1()
-            .border_color(rgb(EDGE));
+            .border_color(rgb(p.edge));
         for (index, row) in rows.iter().enumerate() {
             let active = index == selected;
             let target = row.device.clone();
             side = side.child(
                 horizontal()
                     .id(("dev", index))
-                    .h(px(70.))
+                    .min_h(super::theme::spx(70.))
+                    .py(super::theme::spx(4.))
                     .flex_shrink_0()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgba(if active { 0xe4e6ebff } else { 0 }))
-                    .when(active, |d| d.bg(rgba(0xffffffc8)))
-                    .hover(|d| d.bg(rgba(0xffffffbb)))
+                    .border_color(rgba(if active { (p.edge << 8) | 0xff } else { 0 }))
+                    .when(active, |d| d.bg(rgba(active_bg)))
+                    .hover(move |d| d.bg(rgba(hover_bg)))
                     .cursor_pointer()
                     .gap_2()
                     .pr_2()
                     .child(
                         div()
-                            .w(px(3.))
-                            .h(px(20.))
+                            .w(super::theme::spx(3.))
+                            .h(super::theme::spx(20.))
                             .rounded_full()
-                            .when(active, |d| d.bg(rgb(BLUE))),
+                            .when(active, |d| d.bg(rgb(p.blue))),
                     )
                     .child(
                         column()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_size(super::theme::fpx(11.))
+                            .text_color(rgb(p.muted))
                             .child(
                                 div()
-                                    .text_size(px(13.))
-                                    .text_color(rgb(INK))
+                                    .text_size(super::theme::fpx(13.))
+                                    .text_color(rgb(p.ink))
                                     .truncate()
                                     .child(row.title.clone()),
                             )
@@ -522,12 +553,12 @@ impl Monitor {
                     )
                     .child(
                         div()
-                            .w(px(76.))
-                            .h(px(40.))
+                            .w(super::theme::spx(76.))
+                            .h(super::theme::spx(40.))
                             .rounded_sm()
                             .border_1()
-                            .border_color(rgba(COLORS[row.kind] << 8 | 138))
-                            .bg(rgb(0xf9fafb))
+                            .border_color(rgba(p.colors[row.kind] << 8 | 138))
+                            .bg(rgb(p.panel))
                             .child(row.preview()),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -547,9 +578,10 @@ impl Monitor {
         let cpu = &self.perf["cpu"];
         let mut heading = horizontal().gap_2().child(
             div()
-                .text_size(px(25.))
-                .line_height(px(32.))
+                .text_size(super::theme::fpx(25.))
+                .line_height(super::theme::fpx(32.))
                 .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(p.ink))
                 .child(current.title.clone()),
         );
         if current.kind <= 1 || disk_key.is_some() || gpu_selected.is_some() {
@@ -568,25 +600,29 @@ impl Monitor {
             };
             let mut tabs = horizontal()
                 .ml_1()
-                .p(px(2.))
+                .p(super::theme::spx(2.))
                 .border_1()
-                .border_color(rgb(EDGE))
+                .border_color(rgb(p.edge))
                 .rounded_md()
-                .bg(rgba(0xf9f9f999));
+                .bg(rgba(p.segmented_bg_rgba))
+                .text_size(super::theme::fpx(13.));
             for (details, key) in [(false, "overview"), (true, "details")] {
+                let is_active = details == active_details;
                 tabs = tabs.child(
                     div()
                         .id(key)
                         .cursor_pointer()
-                        .py_1()
-                        .px_2()
+                        .py(super::theme::spx(4.))
+                        .px(super::theme::spx(8.))
                         .rounded_md()
-                        .when(details == active_details, |d| {
-                            d.bg(rgb(0xffffff))
+                        .when(is_active, |d| {
+                            d.bg(rgb(p.card))
                                 .shadow_sm()
                                 .border_1()
-                                .border_color(rgb(EDGE))
+                                .border_color(rgb(p.edge))
+                                .text_color(rgb(p.ink))
                         })
+                        .when(!is_active, |d| d.text_color(rgb(p.muted)))
                         .child(label(&cpu["page"][key]))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if is_disk {
@@ -616,11 +652,12 @@ impl Monitor {
                     div()
                         .id("refresh-health")
                         .rounded_md()
-                        .px_2()
-                        .py_1()
+                        .px(super::theme::spx(8.))
+                        .py(super::theme::spx(4.))
                         .cursor_pointer()
-                        .hover(|d| d.bg(rgb(EDGE)))
-                        .text_size(px(18.))
+                        .hover(move |d| d.bg(rgb(p.surface_hover)))
+                        .text_size(super::theme::fpx(18.))
+                        .text_color(rgb(p.ink))
                         .child(if self.refreshing { "…" } else { "↻" })
                         .on_click(cx.listener(|this, _, _, cx| this.refresh_health(cx))),
                 );
@@ -632,8 +669,8 @@ impl Monitor {
                 .min_w_0()
                 .truncate()
                 .text_right()
-                .text_size(px(15.))
-                .text_color(rgb(MUTED))
+                .text_size(super::theme::fpx(15.))
+                .text_color(rgb(p.muted))
                 .child(current.model.clone()),
         );
         let mut body = column()
@@ -669,12 +706,13 @@ impl Monitor {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(rgba(0xffffffad))
+            .bg(rgba(p.card_subtle_rgba))
+            .text_color(rgb(p.ink))
             .rounded_lg()
             .border_1()
-            .border_color(rgb(EDGE))
-            .p_5()
-            .gap_4()
+            .border_color(rgb(p.edge))
+            .p(super::theme::spx(20.))
+            .gap(super::theme::spx(16.))
             .child(heading.flex_shrink_0());
         if let Some(key) = disk_key {
             body = body.child(self.disk_page(key, &h.disks[key], window, cx));
@@ -704,10 +742,11 @@ impl Monitor {
                 .child(
                     div()
                         .relative()
-                        .h(px(240.))
+                        .h(super::theme::spx(240.))
                         .flex_shrink_0()
                         .border_1()
-                        .border_color(rgb(EDGE))
+                        .border_color(rgb(p.edge))
+                        .bg(rgb(p.panel))
                         .child(m.graph(true))
                         .child(
                             horizontal()
@@ -732,7 +771,7 @@ impl Monitor {
                 )
                 .child(
                     div()
-                        .text_size(px(22.))
+                        .text_size(super::theme::fpx(22.))
                         .child(format!("{} {}", m.value, m.unit)),
                 )
                 .child(m.sub.clone());
@@ -741,7 +780,7 @@ impl Monitor {
             .flex()
             .flex_1()
             .min_h_0()
-            .gap(px(14.))
+            .gap(super::theme::spx(14.))
             .child(side)
             .child(
                 div()

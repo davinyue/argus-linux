@@ -1,0 +1,67 @@
+{
+  "visibility": {
+    "show": "Show system processes",
+    "hide": "Hide system processes",
+    "processHint": "Hide system processes and programs matching hide rules. Affects list display only.",
+    "networkHint": "Hide connections from system processes and unowned entries with PID 0. Affects list display only.",
+    "empty": "No items match the current filter.",
+    "clear": "Show all and clear filters"
+  },
+  "userGroup": "{user} ({count})",
+  "leak": {
+    "fd": "FD leak",
+    "fdTip": "File descriptors keep growing: {current} (+{delta})",
+    "children": "Process leak",
+    "childrenTip": "Child or zombie processes keep accumulating: {children} children, {zombies} zombies"
+  },
+  "badges": {
+    "root": "Root",
+    "suspended": "Suspended",
+    "zombie": "Zombie",
+    "flatpak": "Flatpak",
+    "snap": "Snap",
+    "container": "Container",
+    "wine": "Wine",
+    "service": "Service",
+    "kernel": "Kernel"
+  },
+  "column": {
+    "name": {
+      "label": "Name"
+    },
+    "pid": {
+      "label": "PID"
+    },
+    "cpu": {
+      "label": "CPU"
+    },
+    "mem": {
+      "label": "Memory"
+    },
+    "diskRead": {
+      "label": "Disk read"
+    },
+    "diskWrite": {
+      "label": "Disk write"
+    },
+    "io": {
+      "label": "I/O"
+    },
+    "gpu": {
+      "label": "GPU"
+    },
+    "net": {
+      "label": "Network"
+    },
+    "threads": {
+      "label": "Threads"
+    }
+  },
+  "noMatch": "No processes match \"{query}\"",
+  "pidExited": "PID {pid} has exited.",
+  "menu": {
+    "copyColumn": "Copy \"{column}\"",
+    "columnWhat": "\"{column}\"",
+    "details": "Details"
+  }
+}

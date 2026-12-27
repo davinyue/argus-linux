@@ -1,0 +1,25 @@
+{
+  "endAll": "Finalizar tudo",
+  "end": {
+    "title": "Finalizar {name}?",
+    "body": "PID {pid}. Dados não salvos serão perdidos.",
+    "done": "{name} finalizado.",
+    "failed": "Não foi possível finalizar {name}. {error}"
+  },
+  "endGroup": {
+    "body": "Todos os {count} processos de {name} serão finalizados e dados não salvos serão perdidos.",
+    "done": "{count} processos de {name} finalizados.",
+    "partial": "{error} ({count} não finalizados)"
+  },
+  "copied": "Copiado: {what}.",
+  "copyWhat": {
+    "name": "Nome"
+  },
+  "endError": {
+    "refused": "Recusado finalizar processo protegido do sistema ou o próprio processo",
+    "stale": "O processo de destino já foi encerrado ou o PID foi reutilizado",
+    "notFound": "O processo já foi encerrado ou não existe",
+    "failed": "Não foi possível finalizar o processo",
+    "partialFailed": "Alguns processos não puderam ser finalizados"
+  }
+}

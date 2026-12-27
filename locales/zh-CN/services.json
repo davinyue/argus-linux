@@ -3,12 +3,14 @@
     "running": "正在运行",
     "stopped": "已停止",
     "startPending": "正在启动",
-    "stopPending": "正在停止"
+    "stopPending": "正在停止",
+    "failed": "已失败"
   },
   "startType": {
     "auto": "自动",
     "manual": "手动",
-    "disabled": "禁用"
+    "disabled": "禁用",
+    "static": "静态"
   },
   "filter": {
     "all": "全部",
@@ -26,12 +28,26 @@
   },
   "delete": {
     "title": "删除服务 {name}？",
+    "userTitle": "删除用户服务 {name}？",
     "body": "将删除服务 {service} 及其配置，此操作无法撤销；服务的程序文件保留。",
+    "runningHint": "该服务正在运行，删除前将先停止并禁用它。",
+    "systemHint": "此服务的单元文件位于系统目录中。删除可能导致系统功能失效，甚至使系统无法正常启动。",
     "done": "已删除服务 {name}。",
     "error": {
+      "accessDenied": "没有权限删除服务 {name}。请通过系统授权或以管理员身份运行 Argus。",
       "notFound": "找不到服务 {name}。",
       "generic": "无法删除服务 {name}：{error}"
     }
+  },
+  "scope": {
+    "user": "用户",
+    "userLine": "作用域：用户",
+    "unitWithUser": "{unit}（用户）"
+  },
+  "manageHint": "管理多数服务需要管理员权限。",
+  "actionError": {
+    "notFound": "未找到对应的服务或单元文件",
+    "invalidUnit": "无效的服务单元名称"
   },
   "copied": {
     "name": "服务名称"

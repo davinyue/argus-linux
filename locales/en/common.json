@@ -1,0 +1,52 @@
+{
+  "cancel": "Cancel",
+  "retry": "Retry",
+  "clearFilter": "Clear filter",
+  "enable": "Enable",
+  "disable": "Disable",
+  "delete": "Delete",
+  "enabled": "Enabled",
+  "disabled": "Disabled",
+  "start": "Start",
+  "stop": "Stop",
+  "restart": "Restart",
+  "expand": "Expand",
+  "collapse": "Collapse",
+  "name": "Name",
+  "status": "Status",
+  "filterColumn": "Filter by \"{column}\"",
+  "command": "Command",
+  "openFileLocation": "Open file location",
+  "openFileLocationFailed": "Could not open file location: {error}",
+  "goToProcess": "Go to process",
+  "endProcess": "End process",
+  "listSeparator": ", ",
+  "resource": {
+    "cpu": "CPU",
+    "memory": "Memory",
+    "disk": "Disk",
+    "network": "Network",
+    "gpu": "GPU",
+    "temperature": "Temperature"
+  },
+  "edit": {
+    "copy": "Copy"
+  },
+  "marks": {
+    "pin": "Pin",
+    "unpin": "Unpin",
+    "pinned": "Pinned",
+    "addNote": "Add note",
+    "editNote": "Edit note",
+    "deleteNote": "Delete note",
+    "note": "Note",
+    "placeholder": "Briefly describe what this item is for",
+    "save": "Save"
+  },
+  "errors": {
+    "actionFailed": "Action failed",
+    "permissionDenied": "Permission denied",
+    "permissionDeniedDetail": "Permission denied: {detail}",
+    "authCancelled": "Authorization cancelled"
+  }
+}

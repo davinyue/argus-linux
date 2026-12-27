@@ -1415,6 +1415,11 @@ mod tests {
             cpu: Some(cpu),
             gpu: (gpu > 0.).then_some(gpu),
             rss_kib: Some(rss_kib),
+            uid: None,
+            user: String::new(),
+            is_system: false,
+            state: 'S',
+            badges: crate::sample::ProcessBadges::default(),
         }
     }
 

@@ -1,0 +1,65 @@
+{
+  "filter": {
+    "all": {
+      "label": "Tümü"
+    },
+    "listen": {
+      "label": "Dinliyor"
+    },
+    "established": {
+      "label": "Bağlı"
+    }
+  },
+  "protocolFilter": {
+    "tcp": "TCP",
+    "tcp6": "TCPv6",
+    "udp": "UDP",
+    "udp6": "UDPv6"
+  },
+  "state": {
+    "listen": "Dinliyor",
+    "established": "Bağlı",
+    "synSent": "Bağlanıyor",
+    "synReceived": "Kabul ediliyor",
+    "finWait1": "Kapatılıyor",
+    "finWait2": "Kapatılıyor",
+    "closeWait": "Kapatma bekleniyor",
+    "closing": "Kapatılıyor",
+    "lastAck": "Kapatılıyor",
+    "timeWait": "Zaman aşımı bekleniyor",
+    "closed": "Kapalı"
+  },
+  "menu": {
+    "end": "{name} işlemini sonlandır",
+    "close": "Bu bağlantıyı kapat"
+  },
+  "copied": {
+    "local": "Yerel adres",
+    "remote": "Uzak adres"
+  },
+  "search": "Bağlantı noktası, adres veya işlem, örn. 8080",
+  "column": {
+    "process": "İşlem",
+    "protocol": "Protokol",
+    "localAddress": "Yerel adres",
+    "localPort": "Yerel bağlantı noktası",
+    "remoteAddress": "Uzak adres",
+    "remotePort": "Uzak bağlantı noktası"
+  },
+  "exited": "Sonlandı",
+  "unowned": "Sahipsiz işlem",
+  "loading": "Bağlantılar okunuyor…",
+  "noMatch": "Eşleşen bağlantı yok",
+  "noMatchPort": "Eşleşen bağlantı yok: {port} numaralı bağlantı noktasını kullanan program yok",
+  "clearFilter": "Filtreyi temizle",
+  "note": "İlgili işleme gitmek için bağlantıya çift tıklayın.",
+  "close": {
+    "failed": "{local} → {remote} bağlantısı kapatılamadı. {error}"
+  },
+  "closeError": {
+    "unsupported": "Yalnızca uzak adresi olan kurulmuş TCP bağlantılarının kapatılması desteklenir",
+    "notFound": "Bağlantı zaten kapalı veya mevcut değil",
+    "kernelUnsupported": "Mevcut çekirdek TCP bağlantılarını kapatmayı desteklemiyor (INET_DIAG_DESTROY etkinleştirilmelidir)",
+    "failed": "Bağlantı kapatılamadı"
+  }
+}

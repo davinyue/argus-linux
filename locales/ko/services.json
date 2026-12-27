@@ -1,0 +1,70 @@
+{
+  "state": {
+    "running": "실행 중",
+    "stopped": "중지됨",
+    "startPending": "시작 보류 중",
+    "stopPending": "중지 보류 중",
+    "failed": "실패"
+  },
+  "startType": {
+    "auto": "자동",
+    "manual": "수동",
+    "disabled": "사용 안 함",
+    "static": "정적"
+  },
+  "filter": {
+    "all": "전체",
+    "running": "실행 중",
+    "stopped": "중지됨"
+  },
+  "search": "서비스 이름, 설명 또는 PID 검색",
+  "control": {
+    "start": "서비스 시작",
+    "stop": "서비스 중지",
+    "restart": "서비스 다시 시작"
+  },
+  "menu": {
+    "startType": "시작 유형: {type}"
+  },
+  "delete": {
+    "title": "{name} 서비스를 삭제하시겠습니까?",
+    "userTitle": "사용자 서비스 {name}을(를) 삭제하시겠습니까?",
+    "body": "{service} 서비스와 해당 구성을 삭제합니다. 이 작업은 취소할 수 없으며, 서비스의 프로그램 파일은 유지됩니다.",
+    "runningHint": "이 서비스는 현재 실행 중이며 삭제하기 전에 중지하고 비활성화합니다.",
+    "systemHint": "이 서비스의 유닛 파일은 시스템 디렉터리에 있습니다. 삭제하면 시스템 기능이 손상되거나 시스템이 정상적으로 부팅되지 않을 수 있습니다.",
+    "done": "{name} 서비스를 삭제했습니다.",
+    "error": {
+      "accessDenied": "서비스 {name}을(를) 삭제할 권한이 없습니다. 시스템 인증을 통해 승인하거나 관리자 권한으로 Argus를 실행하세요.",
+      "notFound": "{name} 서비스를 찾을 수 없습니다.",
+      "generic": "{name} 서비스를 삭제할 수 없습니다: {error}"
+    }
+  },
+  "scope": {
+    "user": "사용자",
+    "userLine": "범위: 사용자",
+    "unitWithUser": "{unit} (사용자)"
+  },
+  "manageHint": "대부분의 서비스를 관리하려면 관리자 권한이 필요합니다.",
+  "actionError": {
+    "notFound": "해당 서비스 또는 유닛 파일을 찾을 수 없습니다",
+    "invalidUnit": "유효하지 않은 서비스 유닛 이름입니다"
+  },
+  "copied": {
+    "name": "서비스 이름"
+  },
+  "column": {
+    "display": "서비스",
+    "startType": "시작 유형",
+    "description": "설명"
+  },
+  "loading": "서비스를 읽는 중…",
+  "noMatch": "일치하는 서비스가 없습니다",
+  "clearFilter": "필터 지우기",
+  "summary": "실행 중 {running} / 전체 {total}개 서비스",
+  "failed": {
+    "start": "{name} 서비스를 시작할 수 없습니다: {error}",
+    "stop": "{name} 서비스를 중지할 수 없습니다: {error}",
+    "restart": "{name} 서비스를 다시 시작할 수 없습니다: {error}",
+    "startType": "{name} 서비스의 시작 유형을 변경할 수 없습니다: {error}"
+  }
+}

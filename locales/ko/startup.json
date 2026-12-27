@@ -1,0 +1,63 @@
+{
+  "delete": {
+    "title": "시작 항목 {name}을(를) 삭제하시겠습니까?",
+    "done": "시작 항목 {name}을(를) 삭제했습니다.",
+    "disableOnly": "비활성화만 가능",
+    "systemTimerHint": "이 타이머 유닛은 시스템 디렉터리에 있습니다. 삭제하면 관련 예약 작업이 더 이상 실행되지 않을 수 있으므로 확인 후 계속하세요.",
+    "bodyUserAutostart": "자동 시작 디렉터리(현재 사용자)에서 \"{entry}\"을(를) 삭제합니다. 이 작업은 취소할 수 없으며, 프로그램 자체는 유지됩니다.",
+    "bodyUserScriptSymlink": "시작 스크립트(현재 사용자)에서 심볼릭 링크 \"{entry}\"을(를) 삭제합니다. 이 작업은 취소할 수 없으며, 원본 스크립트 파일은 유지됩니다.",
+    "bodyUserScript": "시작 스크립트(현재 사용자)에서 스크립트 \"{entry}\"을(를) 삭제합니다. 이 작업은 취소할 수 없습니다.",
+    "bodyTimer": "타이머 유닛 \"{unit}\"을(를) 중지하고 삭제합니다. 이 작업은 취소할 수 없으며, 프로그램 자체는 유지됩니다.",
+    "bodyCron": "현재 사용자의 crontab에서 이 @reboot 시작 항목을 제거합니다. 이 작업은 취소할 수 없으며, 프로그램 자체는 유지됩니다.",
+    "bodyGeneric": "시작 항목 \"{name}\"을(를) 삭제합니다. 이 작업은 취소할 수 없으며, 프로그램 자체는 유지됩니다."
+  },
+  "copied": {
+    "command": "명령"
+  },
+  "search": "이름, 게시자 또는 명령 검색",
+  "column": {
+    "publisher": "게시자",
+    "location": "위치"
+  },
+  "missing": {
+    "label": "파일 없음",
+    "title": "명령이 가리키는 프로그램이 더 이상 존재하지 않습니다. 이 항목을 비활성화할 수 있습니다"
+  },
+  "blocked": {
+    "unavailable": "이 시작 항목의 상태를 일시적으로 읽을 수 없어 변경하지 않았습니다."
+  },
+  "stateUnavailable": "읽을 수 없음",
+  "loading": "시작 항목을 읽는 중…",
+  "noMatch": "일치하는 시작 항목이 없습니다",
+  "summary": "활성화 {enabled} / 전체 {total}개 항목",
+  "note": "비활성화 후 다시 활성화할 수 있습니다. \"모든 사용자\"의 시작 항목을 변경하려면 관리자 권한이 필요합니다.",
+  "clearFilter": "필터 지우기",
+  "location": {
+    "userAutostart": "자동 시작 디렉터리(현재 사용자)",
+    "systemAutostart": "자동 시작 디렉터리(모든 사용자)",
+    "flatpakAutostart": "앱 패키지(현재 사용자)",
+    "userScript": "시작 스크립트(현재 사용자)",
+    "userTask": "예약 작업(현재 사용자)",
+    "systemTask": "예약 작업(모든 사용자)"
+  },
+  "locationFilter": {
+    "all": "전체",
+    "autostart": "자동 시작 디렉터리",
+    "package": "앱 패키지",
+    "script": "시작 스크립트",
+    "task": "예약 작업"
+  },
+  "error": {
+    "toggleAccessDenied": "시작 항목 {name}을(를) 변경할 권한이 없습니다. 시스템 수준의 예약 작업이나 시스템 구성을 수정하려면 시스템 인증을 통해 승인하거나 관리자 권한으로 Argus를 실행하세요.",
+    "toggleAuthCancelled": "시작 항목 {name}에 대한 권한 인증이 취소되었습니다.",
+    "toggleNotFound": "시작 항목 {name}을(를) 찾을 수 없습니다.",
+    "toggleInvalid": "시작 항목 {name}의 대상 경로 또는 유닛 이름이 유효하지 않아 변경이 거부되었습니다.",
+    "toggleFailed": "시작 항목 {name}을(를) 변경할 수 없습니다: {reason}",
+    "deleteDisableOnly": "시작 항목 {name}은(는) 삭제할 수 없으며 비활성화만 가능합니다.",
+    "deleteAccessDenied": "시작 항목 {name}을(를) 삭제할 권한이 없습니다. 시스템 인증을 통해 승인하거나 관리자 권한으로 Argus를 실행하세요.",
+    "deleteAuthCancelled": "시작 항목 {name} 삭제에 대한 권한 인증이 취소되었습니다.",
+    "deleteNotFound": "시작 항목 {name}을(를) 찾을 수 없습니다.",
+    "deleteInvalid": "시작 항목 {name}이(가) 허용된 안전 디렉터리 내에 있지 않거나 유닛 이름이 유효하지 않아 삭제가 거부되었습니다.",
+    "deleteFailed": "시작 항목 {name}을(를) 삭제할 수 없습니다: {reason}"
+  }
+}

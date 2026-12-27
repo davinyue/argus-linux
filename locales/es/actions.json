@@ -1,0 +1,25 @@
+{
+  "endAll": "Finalizar todo",
+  "end": {
+    "title": "¿Finalizar {name}?",
+    "body": "PID {pid}. Se perderán los datos no guardados.",
+    "done": "Se finalizó {name}.",
+    "failed": "No se pudo finalizar {name}. {error}"
+  },
+  "endGroup": {
+    "body": "Se finalizarán los {count} procesos de {name} y se perderán los datos no guardados.",
+    "done": "Se finalizaron los {count} procesos de {name}.",
+    "partial": "{error} ({count} sin finalizar)"
+  },
+  "copied": "Copiado: {what}.",
+  "copyWhat": {
+    "name": "Nombre"
+  },
+  "endError": {
+    "refused": "Se rechazó finalizar un proceso del sistema protegido o el propio proceso",
+    "stale": "El proceso de destino ya finalizó o el PID fue reutilizado",
+    "notFound": "El proceso ya finalizó o no existe",
+    "failed": "No se pudo finalizar el proceso",
+    "partialFailed": "No se pudieron finalizar algunos procesos"
+  }
+}

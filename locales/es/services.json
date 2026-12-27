@@ -1,0 +1,70 @@
+{
+  "state": {
+    "running": "En ejecución",
+    "stopped": "Detenido",
+    "startPending": "Iniciando",
+    "stopPending": "Deteniendo",
+    "failed": "Fallido"
+  },
+  "startType": {
+    "auto": "Automático",
+    "manual": "Manual",
+    "disabled": "Deshabilitado",
+    "static": "Estático"
+  },
+  "filter": {
+    "all": "Todos",
+    "running": "En ejecución",
+    "stopped": "Detenidos"
+  },
+  "search": "Buscar nombre del servicio, descripción o PID",
+  "control": {
+    "start": "Iniciar servicio",
+    "stop": "Detener servicio",
+    "restart": "Reiniciar servicio"
+  },
+  "menu": {
+    "startType": "Tipo de inicio: {type}"
+  },
+  "delete": {
+    "title": "¿Eliminar el servicio {name}?",
+    "userTitle": "¿Eliminar el servicio de usuario {name}?",
+    "body": "Se eliminará el servicio {service} y su configuración; esta acción no se puede deshacer. Los archivos ejecutables se conservarán.",
+    "runningHint": "Este servicio está en ejecución; se detendrá y deshabilitará antes de eliminarlo.",
+    "systemHint": "El archivo de unidad de este servicio se encuentra en un directorio del sistema. Eliminarlo puede afectar funciones del sistema o incluso impedir que arranque normalmente.",
+    "done": "Se eliminó el servicio {name}.",
+    "error": {
+      "accessDenied": "No tienes permisos para eliminar el servicio {name}. Autoriza la acción mediante el sistema o ejecuta Argus como administrador.",
+      "notFound": "No se encontró el servicio {name}.",
+      "generic": "No se pudo eliminar el servicio {name}: {error}"
+    }
+  },
+  "scope": {
+    "user": "Usuario",
+    "userLine": "Ámbito: Usuario",
+    "unitWithUser": "{unit} (Usuario)"
+  },
+  "manageHint": "Administrar la mayoría de los servicios requiere permisos de administrador.",
+  "actionError": {
+    "notFound": "No se encontró el servicio o archivo de unidad correspondiente",
+    "invalidUnit": "Nombre de unidad de servicio no válido"
+  },
+  "copied": {
+    "name": "Nombre del servicio"
+  },
+  "column": {
+    "display": "Servicio",
+    "startType": "Tipo de inicio",
+    "description": "Descripción"
+  },
+  "loading": "Leyendo servicios…",
+  "noMatch": "No hay servicios coincidentes",
+  "clearFilter": "Limpiar filtro",
+  "summary": "En ejecución: {running} de {total} servicios",
+  "failed": {
+    "start": "No se pudo iniciar el servicio {name}: {error}",
+    "stop": "No se pudo detener el servicio {name}: {error}",
+    "restart": "No se pudo reiniciar el servicio {name}: {error}",
+    "startType": "No se pudo cambiar el tipo de inicio del servicio {name}: {error}"
+  }
+}

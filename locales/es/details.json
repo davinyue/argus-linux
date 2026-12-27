@@ -1,0 +1,18 @@
+{
+  "overview": {
+    "title": "Especificaciones del equipo",
+    "selectTip": "Haz clic en una aplicación o proceso para ver sus detalles; vuelve a hacer clic para deseleccionar.",
+    "closeTip": "Haz clic en {icon} en la barra de páginas para contraer el panel.",
+    "tips": "Consejos de uso",
+    "cpu": "Procesador",
+    "cores": "{count} núcleos",
+    "threads": "{count} hilos",
+    "base": "Base {speed}",
+    "disk": "Almacenamiento",
+    "gpu": "Tarjeta gráfica"
+  },
+  "group": {
+    "count": "{count} procesos"
+  },
+  "parent": "Proceso padre"
+}

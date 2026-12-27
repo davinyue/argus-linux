@@ -1,0 +1,25 @@
+{
+  "endAll": "Alle beenden",
+  "end": {
+    "title": "{name} beenden?",
+    "body": "PID {pid}. Ungespeicherte Daten gehen verloren.",
+    "done": "{name} wurde beendet.",
+    "failed": "{name} konnte nicht beendet werden. {error}"
+  },
+  "endGroup": {
+    "body": "Alle {count} Prozesse von {name} werden beendet. Ungespeicherte Daten gehen verloren.",
+    "done": "{count} Prozesse von {name} wurden beendet.",
+    "partial": "{error} ({count} nicht beendet)"
+  },
+  "copied": "{what} kopiert.",
+  "copyWhat": {
+    "name": "Name"
+  },
+  "endError": {
+    "refused": "Beenden eines geschützten System- oder eigenen Prozesses verweigert",
+    "stale": "Zielprozess wurde bereits beendet oder die PID wurde wiederverwendet",
+    "notFound": "Prozess wurde bereits beendet oder existiert nicht",
+    "failed": "Prozess konnte nicht beendet werden",
+    "partialFailed": "Einige Prozesse konnten nicht beendet werden"
+  }
+}

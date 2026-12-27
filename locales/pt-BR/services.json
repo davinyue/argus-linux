@@ -1,0 +1,70 @@
+{
+  "state": {
+    "running": "Em execução",
+    "stopped": "Parado",
+    "startPending": "Iniciando",
+    "stopPending": "Parando",
+    "failed": "Com falha"
+  },
+  "startType": {
+    "auto": "Automático",
+    "manual": "Manual",
+    "disabled": "Desabilitado",
+    "static": "Estático"
+  },
+  "filter": {
+    "all": "Todos",
+    "running": "Em execução",
+    "stopped": "Parados"
+  },
+  "search": "Pesquisar nome do serviço, descrição ou PID",
+  "control": {
+    "start": "Iniciar serviço",
+    "stop": "Parar serviço",
+    "restart": "Reiniciar serviço"
+  },
+  "menu": {
+    "startType": "Tipo de inicialização: {type}"
+  },
+  "delete": {
+    "title": "Excluir o serviço {name}?",
+    "userTitle": "Excluir o serviço de usuário {name}?",
+    "body": "O serviço {service} e sua configuração serão removidos; esta ação não pode ser desfeita. Os arquivos executáveis serão mantidos.",
+    "runningHint": "Este serviço está em execução; ele será parado e desabilitado antes de ser excluído.",
+    "systemHint": "O arquivo de unidade deste serviço está em um diretório do sistema. Excluí-lo pode afetar funções do sistema ou até impedir que ele inicialize normalmente.",
+    "done": "Serviço {name} excluído.",
+    "error": {
+      "accessDenied": "Sem permissão para excluir o serviço {name}. Autorize pelo sistema ou execute o Argus como administrador.",
+      "notFound": "Serviço {name} não encontrado.",
+      "generic": "Não foi possível excluir o serviço {name}: {error}"
+    }
+  },
+  "scope": {
+    "user": "Usuário",
+    "userLine": "Escopo: Usuário",
+    "unitWithUser": "{unit} (Usuário)"
+  },
+  "manageHint": "Gerenciar a maioria dos serviços requer privilégios de administrador.",
+  "actionError": {
+    "notFound": "Serviço ou arquivo de unidade correspondente não encontrado",
+    "invalidUnit": "Nome de unidade de serviço inválido"
+  },
+  "copied": {
+    "name": "Nome do serviço"
+  },
+  "column": {
+    "display": "Serviço",
+    "startType": "Tipo de inicialização",
+    "description": "Descrição"
+  },
+  "loading": "Lendo serviços…",
+  "noMatch": "Nenhum serviço correspondente",
+  "clearFilter": "Limpar filtro",
+  "summary": "Em execução: {running} de {total} serviços",
+  "failed": {
+    "start": "Não foi possível iniciar o serviço {name}: {error}",
+    "stop": "Não foi possível parar o serviço {name}: {error}",
+    "restart": "Não foi possível reiniciar o serviço {name}: {error}",
+    "startType": "Não foi possível alterar o tipo de inicialização do serviço {name}: {error}"
+  }
+}

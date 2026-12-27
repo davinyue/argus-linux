@@ -1,5 +1,7 @@
 {
   "cancel": "取消",
+  "retry": "重试",
+  "clearFilter": "清除筛选",
   "enable": "启用",
   "disable": "禁用",
   "delete": "删除",
@@ -40,5 +42,11 @@
     "note": "备注",
     "placeholder": "简要说明此项的用途",
     "save": "保存"
+  },
+  "errors": {
+    "actionFailed": "操作失败",
+    "permissionDenied": "权限不足",
+    "permissionDeniedDetail": "权限不足：{detail}",
+    "authCancelled": "已取消授权"
   }
 }

@@ -1,0 +1,67 @@
+{
+  "visibility": {
+    "show": "Systemprozesse anzeigen",
+    "hide": "Systemprozesse ausblenden",
+    "processHint": "Blendet Systemprozesse und in den Ausblendregeln angegebene Programme aus. Wirkt sich nur auf die Listenansicht aus.",
+    "networkHint": "Blendet Verbindungen von Systemprozessen und Einträge ohne Prozess (PID 0) aus. Wirkt sich nur auf die Listenansicht aus.",
+    "empty": "Unter den aktuellen Filterbedingungen sind keine Einträge sichtbar.",
+    "clear": "Alle anzeigen & Filter löschen"
+  },
+  "userGroup": "{user} ({count})",
+  "leak": {
+    "fd": "Handle-Leck",
+    "fdTip": "Dateideskriptoren nehmen kontinuierlich zu: aktuell {current} (+{delta})",
+    "children": "Prozess-Leck",
+    "childrenTip": "Kind- oder Zombie-Prozesse häufen sich an: Kindprozesse {children}, Zombies {zombies}"
+  },
+  "badges": {
+    "root": "Root",
+    "suspended": "Angehalten",
+    "zombie": "Zombie",
+    "flatpak": "Flatpak",
+    "snap": "Snap",
+    "container": "Container",
+    "wine": "Wine",
+    "service": "Dienst",
+    "kernel": "Kernel"
+  },
+  "column": {
+    "name": {
+      "label": "Name"
+    },
+    "pid": {
+      "label": "PID"
+    },
+    "cpu": {
+      "label": "CPU"
+    },
+    "mem": {
+      "label": "Arbeitsspeicher"
+    },
+    "diskRead": {
+      "label": "Datenträger Lesen"
+    },
+    "diskWrite": {
+      "label": "Datenträger Schreiben"
+    },
+    "io": {
+      "label": "I/O"
+    },
+    "gpu": {
+      "label": "GPU"
+    },
+    "net": {
+      "label": "Netzwerk"
+    },
+    "threads": {
+      "label": "Threads"
+    }
+  },
+  "noMatch": "Kein Prozess entspricht „{query}“",
+  "pidExited": "PID {pid} wurde bereits beendet.",
+  "menu": {
+    "copyColumn": "„{column}“ kopieren",
+    "columnWhat": "„{column}“",
+    "details": "Details"
+  }
+}

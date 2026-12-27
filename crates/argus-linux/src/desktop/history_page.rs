@@ -164,8 +164,7 @@ pub(super) struct HistoryUi {
 impl Default for HistoryUi {
     fn default() -> Self {
         Self {
-            l10n: serde_json::from_str(include_str!("../../../../locales/zh-CN/history.json"))
-                .unwrap(),
+            l10n: crate::i18n::cloned(crate::i18n::LocaleFile::History),
             tracks: vec![Track::default()],
             menu: None,
             group: None,
@@ -210,6 +209,10 @@ impl Default for HistoryUi {
 }
 
 impl HistoryUi {
+    pub(super) fn reload_locale(&mut self) {
+        self.l10n = crate::i18n::cloned(crate::i18n::LocaleFile::History);
+    }
+
     pub(super) fn release_caches(&mut self) {
         self.cached = Vec::new();
         self.trends = BTreeMap::new();
@@ -398,37 +401,154 @@ mod split_tests {
 }
 
 fn time_label(time: u64, long: bool) -> String {
-    h::local_time(
-        time,
-        if long {
-            c"%m月%d日 %H:%M:%S"
-        } else {
-            c"%H:%M:%S"
-        },
-    )
+    h::local_time(time, if long { c"%m-%d %H:%M:%S" } else { c"%H:%M:%S" })
+}
+
+fn group_color(group: Group, p: super::theme::Palette) -> u32 {
+    match group {
+        Group::Cpu => p.colors[0],
+        Group::Memory => p.colors[1],
+        Group::Disk => p.colors[2],
+        Group::Network => p.colors[3],
+        Group::Gpu => p.colors[4],
+        Group::Battery => p.green,
+        Group::System => p.muted,
+    }
+}
+
+fn metric_color(metric: &Metric, p: super::theme::Palette) -> u32 {
+    match metric.kind {
+        Kind::Temperature => p.amber,
+        Kind::Power => p.green_text,
+        _ => group_color(metric.group, p),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct BadgeLabels {
+    root: String,
+    suspended: String,
+    zombie: String,
+    flatpak: String,
+    snap: String,
+    container: String,
+    wine: String,
+    service: String,
+    kernel: String,
+}
+
+impl BadgeLabels {
+    fn from_l10n(processes_l10n: &serde_json::Value) -> Self {
+        let badges = &processes_l10n["badges"];
+        let get = |key: &str, fallback: &str| -> String {
+            badges[key].as_str().unwrap_or(fallback).to_owned()
+        };
+        Self {
+            root: get("root", "Root"),
+            suspended: get("suspended", "Suspended"),
+            zombie: get("zombie", "Zombie"),
+            flatpak: get("flatpak", "Flatpak"),
+            snap: get("snap", "Snap"),
+            container: get("container", "Container"),
+            wine: get("wine", "Wine"),
+            service: get("service", "Service"),
+            kernel: get("kernel", "Kernel"),
+        }
+    }
+}
+
+fn resolve_process_badges(
+    proc: &Process,
+    live_badges: &std::collections::HashMap<(u32, u64), crate::sample::ProcessBadges>,
+) -> crate::sample::ProcessBadges {
+    if proc.badges != 0 {
+        crate::sample::ProcessBadges::from_bits(proc.badges)
+    } else {
+        live_badges
+            .get(&proc.identity())
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+fn process_badge_pills(
+    badges: crate::sample::ProcessBadges,
+    settings: crate::settings::NameBadgesSettings,
+    labels: &BadgeLabels,
+    p: super::theme::Palette,
+) -> Vec<(String, u32, u32)> {
+    use crate::sample::ProcessBadges;
+    let mut pills = Vec::new();
+    if settings.elevated && badges.has(ProcessBadges::ELEVATED) {
+        pills.push((labels.root.clone(), p.badge_root_bg, p.badge_root_fg));
+    }
+    if settings.suspended {
+        if badges.has(ProcessBadges::ZOMBIE) {
+            pills.push((labels.zombie.clone(), p.badge_warn_bg, p.badge_warn_fg));
+        } else if badges.has(ProcessBadges::SUSPENDED) {
+            pills.push((labels.suspended.clone(), p.badge_warn_bg, p.badge_warn_fg));
+        }
+    }
+    if settings.sandbox {
+        if badges.has(ProcessBadges::FLATPAK) {
+            pills.push((labels.flatpak.clone(), p.badge_info_bg, p.badge_info_fg));
+        } else if badges.has(ProcessBadges::SNAP) {
+            pills.push((labels.snap.clone(), p.badge_info_bg, p.badge_info_fg));
+        } else if badges.has(ProcessBadges::CONTAINER) {
+            pills.push((labels.container.clone(), p.badge_info_bg, p.badge_info_fg));
+        } else if badges.has(ProcessBadges::WINE) {
+            pills.push((labels.wine.clone(), p.badge_info_bg, p.badge_info_fg));
+        }
+    }
+    if settings.service {
+        if badges.has(ProcessBadges::KERNEL) {
+            pills.push((
+                labels.kernel.clone(),
+                p.badge_neutral_bg,
+                p.badge_neutral_fg,
+            ));
+        } else if badges.has(ProcessBadges::SERVICE) {
+            pills.push((
+                labels.service.clone(),
+                p.badge_neutral_bg,
+                p.badge_neutral_fg,
+            ));
+        }
+    }
+    pills
 }
 
 fn chip(text: String, active: bool) -> gpui::Stateful<gpui::Div> {
+    let p = super::theme::palette();
     horizontal()
         .id(gpui::ElementId::from(gpui::SharedString::from(
             text.clone(),
         )))
-        .gap_1()
-        .px_2()
-        .py_1()
+        .gap(super::theme::spx(4.))
+        .px(super::theme::spx(8.))
+        .py(super::theme::spx(4.))
         .rounded_md()
         .border_1()
-        .border_color(rgb(if active { 0xaacde8 } else { EDGE }))
-        .bg(rgb(if active { 0xe6f2fb } else { 0xf9fafb }))
+        .border_color(rgb(if active { p.blue } else { p.edge }))
+        .when(active, |d| d.bg(rgba(p.blue_soft_rgba)))
+        .when(!active, |d| d.bg(rgb(p.surface_pill)))
+        .text_size(super::theme::fpx(12.))
+        .text_color(rgb(if active { p.blue } else { p.ink }))
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(0xe8eff5)))
+        .hover(move |d| {
+            d.bg(rgb(if active {
+                p.row_selected
+            } else {
+                p.surface_hover
+            }))
+        })
         .child(text)
 }
 
 fn dot(color: u32) -> gpui::Div {
     div()
-        .size(px(9.))
-        .rounded(px(2.))
+        .size(super::theme::spx(9.))
+        .rounded(super::theme::spx(2.))
         .bg(rgb(color))
         .flex_shrink_0()
 }
@@ -465,7 +585,7 @@ fn series_chart(
                 grid.line_to(at(x, 1.));
             }
             if let Ok(path) = grid.build() {
-                window.paint_path(path, rgb(EDGE));
+                window.paint_path(path, rgb(super::theme::palette().edge));
             }
             for (data, scale, color, fill_area) in [
                 (&points, axis, color, true),
@@ -516,7 +636,8 @@ fn series_chart(
                     }
                 }
                 if fill_area && let Ok(path) = fill.build() {
-                    window.paint_path(path, rgba(color << 8 | 0x12));
+                    let alpha = if super::theme::is_dark() { 0x22 } else { 0x12 };
+                    window.paint_path(path, rgba(color << 8 | alpha));
                 }
                 if let Ok(path) = line.build() {
                     window.paint_path(path, rgb(color));
@@ -641,15 +762,19 @@ impl Monitor {
         } else {
             track.main.unit()
         };
+        let p = super::theme::palette();
         let axis = Axis::for_values(unit, data.iter().filter_map(|(_, v)| *v));
         let right_unit = track.right.as_ref().map_or(Unit::Percent, Metric::unit);
         let right_axis = Axis::for_values(right_unit, right.iter().filter_map(|(_, v)| *v));
         let color = if ui.process_mode {
-            COLORS[0]
+            p.colors[0]
         } else {
-            track.main.color()
+            metric_color(&track.main, p)
         };
-        let right_color = track.right.as_ref().map_or(COLORS[1], Metric::color);
+        let right_color = track
+            .right
+            .as_ref()
+            .map_or(p.colors[1], |m| metric_color(m, p));
         let selected = ui.pin.or(ui.hover);
         let read = selected
             .and_then(|t| h::nearest(&self.history_store.records, t))
@@ -672,8 +797,8 @@ impl Monitor {
         };
         let mut head =
             horizontal()
-                .gap_2()
-                .h(px(32.))
+                .gap(super::theme::spx(8.))
+                .h(super::theme::row_height(32.))
                 .child(chip(title, false).child("⌄").on_click(cx.listener(
                     move |this, _, w, cx| {
                         this.focus.focus(w, cx);
@@ -683,13 +808,16 @@ impl Monitor {
                 )))
                 .child(
                     div()
+                        .text_size(super::theme::fpx(13.))
                         .text_color(rgb(color))
+                        .font_family(super::theme::mono_font())
                         .child(value.map_or_else(|| "—".into(), |v| unit.format(v))),
                 );
         if !ui.process_mode && !track.main.device.is_empty() {
             head = head.child(
                 div()
-                    .text_color(rgb(MUTED))
+                    .text_size(super::theme::fpx(12.5))
+                    .text_color(rgb(p.muted))
                     .truncate()
                     .child(track.main.device.to_string()),
             );
@@ -698,10 +826,25 @@ impl Monitor {
             && let Some((id, name)) = &ui.process
         {
             head = head.child(
-                div()
-                    .text_color(rgb(MUTED))
-                    .truncate()
-                    .child(format!("{name} · {}", id.0)),
+                horizontal()
+                    .min_w_0()
+                    .gap(super::theme::spx(4.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(super::theme::fpx(12.5))
+                            .text_color(rgb(p.ink))
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(super::theme::fpx(12.))
+                            .text_color(rgb(p.muted))
+                            .font_family(super::theme::mono_font())
+                            .child(format!("· {}", id.0)),
+                    ),
             );
         }
         if let Some(m) = &track.right {
@@ -711,21 +854,25 @@ impl Monitor {
             head = head.child(
                 horizontal()
                     .id(("right-track", index))
-                    .gap_1()
-                    .px_2()
-                    .py_1()
+                    .gap(super::theme::spx(4.))
+                    .px(super::theme::spx(8.))
+                    .py(super::theme::spx(4.))
                     .rounded_full()
                     .border_1()
                     .border_color(rgba(right_color << 8 | 0x66))
+                    .bg(rgb(p.surface_pill))
+                    .text_size(super::theme::fpx(12.))
+                    .text_color(rgb(p.ink))
                     .cursor_pointer()
                     .child(dot(right_color))
                     .child(ui.metric_label(m))
-                    .child(v)
-                    .child(ui.ui("right"))
+                    .child(div().font_family(super::theme::mono_font()).child(v))
+                    .child(div().text_color(rgb(p.muted)).child(ui.ui("right")))
                     .child(
                         div()
                             .id(("remove-right", index))
-                            .px_1()
+                            .px(super::theme::spx(4.))
+                            .text_color(rgb(p.muted))
                             .child("×")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.history_ui.tracks[index].right = None;
@@ -830,7 +977,8 @@ impl Monitor {
                     .absolute()
                     .top(relative(0.45))
                     .left(relative(0.28))
-                    .text_color(rgb(MUTED))
+                    .text_size(super::theme::fpx(13.))
+                    .text_color(rgb(p.muted))
                     .child(ui.ui("select_process")),
             );
         } else if self.history_store.records.is_empty() {
@@ -839,15 +987,20 @@ impl Monitor {
                     .absolute()
                     .top(relative(0.45))
                     .left(relative(0.28))
-                    .text_color(rgb(MUTED))
+                    .text_size(super::theme::fpx(13.))
+                    .text_color(rgb(p.muted))
                     .child(ui.ui("no_data")),
             );
         }
         if let Some(r) = read {
             let x = r.time.saturating_sub(start) as f32 / end.saturating_sub(start).max(1) as f32;
-            let mut tip = column()
-                .gap_1()
-                .child(div().text_color(rgb(INK)).child(time_label(r.time, true)));
+            let mut tip = column().gap(super::theme::spx(4.)).child(
+                div()
+                    .text_size(super::theme::fpx(12.))
+                    .text_color(rgb(p.ink))
+                    .font_family(super::theme::mono_font())
+                    .child(time_label(r.time, true)),
+            );
             let v = if ui.process_mode {
                 let observed = ui.process.as_ref().map(|(id, _)| *id);
                 let observed_metric = ui.process_kind.process_metric();
@@ -878,24 +1031,50 @@ impl Monitor {
             };
             tip = tip.child(
                 horizontal()
-                    .gap_2()
+                    .gap(super::theme::spx(6.))
+                    .text_size(super::theme::fpx(12.))
+                    .text_color(rgb(p.ink))
                     .child(dot(color))
-                    .child(if ui.process_mode {
-                        ui.ui(ui.process_kind.label())
-                    } else {
-                        ui.metric_label(&track.main)
-                    })
-                    .child(v.map_or_else(|| "—".into(), |v| unit.format(v))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(if ui.process_mode {
+                                ui.ui(ui.process_kind.label())
+                            } else {
+                                ui.metric_label(&track.main)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(super::theme::mono_font())
+                            .child(v.map_or_else(|| "—".into(), |v| unit.format(v))),
+                    ),
             );
             if let Some(m) = &track.right {
                 tip = tip.child(
                     horizontal()
-                        .gap_2()
+                        .gap(super::theme::spx(6.))
+                        .text_size(super::theme::fpx(12.))
+                        .text_color(rgb(p.ink))
                         .child(dot(right_color))
-                        .child(ui.metric_label(m))
                         .child(
-                            r.value(m)
-                                .map_or_else(|| "—".into(), |v| m.unit().format(v)),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(ui.metric_label(m)),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(super::theme::mono_font())
+                                .child(
+                                    r.value(m)
+                                        .map_or_else(|| "—".into(), |v| m.unit().format(v)),
+                                ),
                         ),
                 );
             }
@@ -939,36 +1118,56 @@ impl Monitor {
                                 .unwrap_or_default()
                                 .total_cmp(&(if gpu { a.gpu } else { a.cpu }).unwrap_or_default())
                         });
-                        for p in top.into_iter().take(3) {
-                            tip = tip.child(div().text_color(rgb(MUTED)).child(format!(
-                                "{}  {}",
-                                p.name,
-                                if gpu {
-                                    Column::Gpu.format(p.gpu.map(f64::from))
-                                } else {
-                                    Column::Cpu.format(p.cpu.map(f64::from))
-                                }
-                            )));
+                        for proc in top.into_iter().take(3) {
+                            let val_str = if gpu {
+                                Column::Gpu.format(proc.gpu.map(f64::from))
+                            } else {
+                                Column::Cpu.format(proc.cpu.map(f64::from))
+                            };
+                            tip = tip.child(
+                                horizontal()
+                                    .justify_between()
+                                    .gap(super::theme::spx(8.))
+                                    .text_size(super::theme::fpx(11.5))
+                                    .text_color(rgb(p.muted))
+                                    .child(div().min_w_0().truncate().child(proc.name.to_string()))
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_family(super::theme::mono_font())
+                                            .child(val_str),
+                                    ),
+                            );
                         }
                     }
                 } else if let Some((_, top)) = disk_candidate {
                     for (name, val) in top {
-                        tip = tip.child(div().text_color(rgb(MUTED)).child(format!(
-                            "{}  {}",
-                            name,
-                            if gpu {
-                                Column::Gpu.format(Some(*val))
-                            } else {
-                                Column::Cpu.format(Some(*val))
-                            }
-                        )));
+                        let val_str = if gpu {
+                            Column::Gpu.format(Some(*val))
+                        } else {
+                            Column::Cpu.format(Some(*val))
+                        };
+                        tip = tip.child(
+                            horizontal()
+                                .justify_between()
+                                .gap(super::theme::spx(8.))
+                                .text_size(super::theme::fpx(11.5))
+                                .text_color(rgb(p.muted))
+                                .child(div().min_w_0().truncate().child(name.to_string()))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .font_family(super::theme::mono_font())
+                                        .child(val_str),
+                                ),
+                        );
                     }
                 }
             }
             tip = tip.child(
                 div()
-                    .text_size(px(10.))
-                    .text_color(rgb(MUTED))
+                    .text_size(super::theme::fpx(10.))
+                    .text_color(rgb(p.subtle))
                     .child(ui.ui("hint")),
             );
             graph = graph
@@ -979,19 +1178,20 @@ impl Monitor {
                         .top_0()
                         .bottom_0()
                         .w(px(1.))
-                        .bg(rgb(MUTED)),
+                        .bg(rgb(p.muted)),
                 )
                 .child(
                     tip.absolute()
                         .left(relative(x))
-                        .ml(px(if x > 0.62 { -220. } else { 8. }))
-                        .top(px(12.))
-                        .w(px(212.))
-                        .p_2()
+                        .ml(super::theme::spx(if x > 0.62 { -220. } else { 8. }))
+                        .top(super::theme::spx(12.))
+                        .w(super::theme::spx(212.))
+                        .p(super::theme::spx(8.))
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(EDGE))
-                        .bg(rgb(0xffffff))
+                        .border_color(rgb(p.edge_strong))
+                        .bg(rgb(p.menu_bg))
+                        .text_color(rgb(p.ink))
                         .shadow_md(),
                 );
         }
@@ -999,7 +1199,8 @@ impl Monitor {
             column()
                 .h_full()
                 .justify_between()
-                .text_size(px(10.))
+                .text_size(super::theme::fpx(10.))
+                .font_family(super::theme::mono_font())
                 .text_color(rgb(c))
                 .children((0..=4).map(move |i| {
                     let v = scale.max - (scale.max - scale.min) * i as f64 / 4.;
@@ -1009,44 +1210,55 @@ impl Monitor {
         let mut axes = horizontal()
             .flex_1()
             .min_h_0()
-            .gap_1()
+            .gap(super::theme::spx(4.))
             .child(
                 div()
-                    .w(px(66.))
+                    .w(super::theme::spx(66.))
                     .h_full()
                     .flex_shrink_0()
                     .text_right()
-                    .child(axis_labels(axis, unit, 0x777d8b)),
+                    .child(axis_labels(axis, unit, p.muted)),
             )
             .child(graph);
         if track.right.is_some() {
-            axes = axes.child(div().w(px(65.)).h_full().flex_shrink_0().child(axis_labels(
-                right_axis,
-                right_unit,
-                right_color,
-            )));
+            axes = axes.child(
+                div()
+                    .w(super::theme::spx(65.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .child(axis_labels(right_axis, right_unit, right_color)),
+            );
         }
         let ticks = horizontal()
             .justify_between()
-            .ml(px(70.))
-            .mr(px(if track.right.is_some() { 65. } else { 0. }))
-            .text_size(px(10.))
-            .text_color(rgb(MUTED))
+            .ml(super::theme::spx(70.))
+            .mr(super::theme::spx(if track.right.is_some() {
+                65.
+            } else {
+                0.
+            }))
+            .text_size(super::theme::fpx(10.))
+            .font_family(super::theme::mono_font())
+            .text_color(rgb(p.muted))
             .children(
                 (0..=4).map(|i| div().child(time_label(start + (end - start) * i / 4, false))),
             );
         column()
             .flex_1()
-            .min_h(px(110.))
-            .gap_1()
+            .min_h(super::theme::spx(110.))
+            .gap(super::theme::spx(4.))
             .child(head)
             .child(axes)
             .child(ticks)
     }
 
     fn history_summary(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = super::theme::palette();
         let latest = self.history_store.records.back();
-        let mut bar = horizontal().h(px(38.)).gap_2().flex_shrink_0();
+        let mut bar = horizontal()
+            .h(super::theme::row_height(38.))
+            .gap(super::theme::spx(8.))
+            .flex_shrink_0();
         for group in [
             Group::Cpu,
             Group::Memory,
@@ -1091,7 +1303,7 @@ impl Monitor {
             }
             bar = bar.child(
                 chip(text, active)
-                    .child(dot(group.color()))
+                    .child(dot(group_color(group, p)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.history_ui.process_mode = false;
                         this.history_ui.tracks[0].main = target.clone();
@@ -1140,6 +1352,7 @@ impl Monitor {
     }
 
     fn history_timeline(&self, start: u64, end: u64, cx: &mut Context<Self>) -> gpui::Div {
+        let p = super::theme::palette();
         let ui = &self.history_ui;
         let first = self
             .history_store
@@ -1162,7 +1375,7 @@ impl Monitor {
             .map(|r| (r.time, r.value(metric)))
             .collect();
         let axis = Axis::for_values(metric.unit(), data.iter().filter_map(|(_, v)| *v));
-        let color = metric.color();
+        let color = metric_color(metric, p);
         let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let move_bounds = bounds.clone();
         let down_bounds = bounds.clone();
@@ -1176,11 +1389,12 @@ impl Monitor {
             .id("history-timeline")
             .relative()
             .flex_1()
-            .h(px(30.))
+            .h(super::theme::spx(30.))
             .rounded_sm()
             .overflow_hidden()
             .border_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
+            .bg(rgb(p.input_bg))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1265,12 +1479,12 @@ impl Monitor {
                     .left(relative(x.clamp(0., 1.)))
                     .w(relative(w.clamp(0., 1. - x.clamp(0., 1.))))
                     .border_2()
-                    .border_color(rgb(BLUE))
+                    .border_color(rgb(p.blue))
                     .rounded_sm(),
             );
         horizontal()
-            .h(px(38.))
-            .gap_2()
+            .h(super::theme::row_height(38.))
+            .gap(super::theme::spx(8.))
             .flex_shrink_0()
             .child(
                 chip(format!("{} ⌄", ui.duration_label(ui.duration)), false).on_click(cx.listener(
@@ -1282,8 +1496,9 @@ impl Monitor {
             )
             .child(
                 div()
-                    .text_size(px(10.))
-                    .text_color(rgb(MUTED))
+                    .text_size(super::theme::fpx(10.))
+                    .font_family(super::theme::mono_font())
+                    .text_color(rgb(p.muted))
                     .child(time_label(start.max(first), true)),
             )
             .child(slider)
@@ -1521,16 +1736,25 @@ impl Monitor {
     }
 
     fn history_process_table(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let p = super::theme::palette();
         let ui = &self.history_ui;
         let mut header = horizontal()
-            .h(px(34.))
-            .gap_2()
+            .h(super::theme::row_height(34.))
+            .gap(super::theme::spx(8.))
             .flex_shrink_0()
-            .child(div().child(if let Some(time) = ui.pin {
-                time_label(time, true)
-            } else {
-                ui.ui("latest")
-            }));
+            .child(
+                div()
+                    .text_size(super::theme::fpx(13.))
+                    .text_color(rgb(p.ink))
+                    .when(ui.pin.is_some(), |d| {
+                        d.font_family(super::theme::mono_font())
+                    })
+                    .child(if let Some(time) = ui.pin {
+                        time_label(time, true)
+                    } else {
+                        ui.ui("latest")
+                    }),
+            );
         for (range, key) in [(false, "instant"), (true, "range")] {
             header = header.child(chip(ui.ui(key), ui.range == range).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -1557,15 +1781,20 @@ impl Monitor {
                     .relative()
                     .flex()
                     .items_center()
-                    .w(px(155.))
-                    .px_2()
-                    .py_1()
+                    .w(super::theme::spx(155.))
+                    .px(super::theme::spx(8.))
+                    .py(super::theme::spx(4.))
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if ui.process_search { BLUE } else { EDGE }))
-                    .bg(rgb(0xffffff))
+                    .border_color(rgb(if ui.process_search { p.blue } else { p.edge }))
+                    .bg(rgb(p.input_bg))
                     .cursor_text()
-                    .text_color(rgb(MUTED))
+                    .text_size(super::theme::fpx(12.5))
+                    .text_color(rgb(if ui.process_query.is_empty() {
+                        p.placeholder
+                    } else {
+                        p.ink
+                    }))
                     .child(
                         div()
                             .relative()
@@ -1618,13 +1847,13 @@ impl Monitor {
             .filter(|c| ui.columns.contains(c))
             .collect();
         let mut headings = horizontal()
-            .h(px(26.))
-            .px_2()
-            .text_size(px(11.))
-            .text_color(rgb(MUTED))
+            .h(super::theme::row_height(26.))
+            .px(super::theme::spx(8.))
+            .text_size(super::theme::fpx(11.))
+            .text_color(rgb(p.muted))
             .border_b_1()
-            .border_color(rgb(EDGE))
-            .child(div().flex_1().child(ui.ui("name")));
+            .border_color(rgb(p.edge))
+            .child(div().flex_1().min_w_0().child(ui.ui("name")));
         for &col in &columns {
             let text = format!(
                 "{}{}",
@@ -1638,7 +1867,8 @@ impl Monitor {
             headings = headings.child(
                 div()
                     .id(("history-sort", col as usize))
-                    .w(px(76.))
+                    .w(super::theme::spx(76.))
+                    .flex_shrink_0()
                     .cursor_pointer()
                     .child(text)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1674,44 +1904,98 @@ impl Monitor {
         });
         let selected = ui.process.as_ref().map(|(id, _)| *id);
         let trends = Arc::new(ui.trends.clone());
+        let live_badges: std::collections::HashMap<(u32, u64), crate::sample::ProcessBadges> = self
+            .sample
+            .rows
+            .iter()
+            .map(|r| ((r.pid, r.start), r.badges))
+            .collect();
+        let name_badges = self.app_settings.name_badges;
+        let badge_labels = Arc::new(BadgeLabels::from_l10n(&self.processes_l10n));
         let view = cx.entity().downgrade();
         let list = uniform_list("history-process-list", rows.len(), move |range, _, _| {
             range
                 .map(|i| {
-                    let p = &rows[i];
-                    let id = p.identity();
-                    let name = p.name.clone();
+                    let proc = &rows[i];
+                    let id = proc.identity();
+                    let name = proc.name.clone();
                     let name2 = name.clone();
                     let v = view.clone();
                     let v2 = view.clone();
-                    let mut row = horizontal()
-                        .id(("history-pid", p.pid as usize))
-                        .w_full()
-                        .h(px(28.))
-                        .px_2()
-                        .when(selected == Some(id), |d| d.bg(rgb(0xd9ecfc)))
-                        .when(selected != Some(id), |d| d.hover(|d| d.bg(rgb(0xe9eff2))))
-                        .cursor_pointer()
+                    let badges = resolve_process_badges(proc, &live_badges);
+                    let pills = process_badge_pills(badges, name_badges, &badge_labels, p);
+                    let mut name_cell = horizontal()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .gap(super::theme::spx(5.))
+                        .pr(super::theme::spx(8.))
                         .child(
                             div()
-                                .flex_1()
+                                .min_w_0()
                                 .truncate()
-                                .child(format!("{}  ·  {}", name, p.pid)),
+                                .text_color(rgb(p.ink))
+                                .child(name.to_string()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(rgb(p.muted))
+                                .text_size(super::theme::fpx(11.5))
+                                .font_family(super::theme::mono_font())
+                                .child(format!("·  {}", proc.pid)),
                         );
+                    for (badge_text, bg, fg) in pills {
+                        name_cell = name_cell.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(super::theme::spx(5.))
+                                .py(super::theme::spx(1.))
+                                .rounded(super::theme::spx(4.))
+                                .bg(rgb(bg))
+                                .text_color(rgb(fg))
+                                .text_size(super::theme::fpx(10.))
+                                .child(badge_text),
+                        );
+                    }
+                    let mut row = horizontal()
+                        .id(("history-pid", proc.pid as usize))
+                        .w_full()
+                        .h(super::theme::row_height(28.))
+                        .px(super::theme::spx(8.))
+                        .text_size(super::theme::fpx(12.5))
+                        .when(selected == Some(id), |d| d.bg(rgb(p.row_selected)))
+                        .when(selected != Some(id), |d| {
+                            d.hover(move |d| d.bg(rgb(p.row_hover)))
+                        })
+                        .cursor_pointer()
+                        .child(name_cell);
                     for &col in &columns {
                         let cell = if col == Column::Trend {
-                            div().w(px(66.)).h(px(19.)).child(history_chart::chart_line(
-                                trends.get(&id).cloned().unwrap_or_default(),
-                                COLORS[0],
-                                100.,
-                                false,
-                                false,
-                                true,
-                            ))
+                            div()
+                                .w(super::theme::spx(66.))
+                                .h(super::theme::spx(19.))
+                                .child(history_chart::chart_line(
+                                    trends.get(&id).cloned().unwrap_or_default(),
+                                    p.colors[0],
+                                    100.,
+                                    false,
+                                    false,
+                                    true,
+                                ))
                         } else {
-                            div().child(col.format(col.value(p)))
+                            div()
+                                .font_family(super::theme::mono_font())
+                                .text_color(rgb(p.ink))
+                                .child(col.format(col.value(proc)))
                         };
-                        row = row.child(div().w(px(76.)).text_size(px(11.)).child(cell));
+                        row = row.child(
+                            div()
+                                .w(super::theme::spx(76.))
+                                .flex_shrink_0()
+                                .text_size(super::theme::fpx(11.))
+                                .child(cell),
+                        );
                     }
                     row.on_mouse_down(MouseButton::Left, move |e: &gpui::MouseDownEvent, _, cx| {
                         let double = e.click_count >= 2;
@@ -1739,13 +2023,13 @@ impl Monitor {
         column()
             .id("history-process-panel")
             .flex_1()
-            .min_h(px(100.))
-            .p_2()
-            .gap_1()
+            .min_h(super::theme::spx(100.))
+            .p(super::theme::spx(8.))
+            .gap(super::theme::spx(4.))
             .rounded_lg()
             .border_1()
-            .border_color(rgb(EDGE))
-            .bg(rgba(0xffffffb8))
+            .border_color(rgb(p.edge))
+            .bg(rgba(p.card_subtle_rgba))
             .child(header)
             .child(headings)
             .child(list)
@@ -1780,6 +2064,7 @@ impl Monitor {
     }
 
     fn history_popup(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = super::theme::palette();
         let ui = &self.history_ui;
         let Some(menu) = ui.menu else {
             return div();
@@ -1789,16 +2074,20 @@ impl Monitor {
             .absolute()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(EDGE))
-            .bg(rgb(0xfafafb))
+            .border_color(rgb(p.edge_strong))
+            .bg(rgb(p.menu_bg))
+            .text_color(rgb(p.ink))
             .shadow_lg()
-            .p_2()
-            .gap_1()
+            .p(super::theme::spx(8.))
+            .gap(super::theme::spx(4.))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         match menu {
             Menu::Duration => {
-                popup = popup.left(px(12.)).bottom(px(32.)).w(px(150.));
+                popup = popup
+                    .left(super::theme::spx(12.))
+                    .bottom(super::theme::spx(32.))
+                    .w(super::theme::spx(150.));
                 for i in 0..DURATIONS.len() {
                     popup = popup.child(chip(ui.duration_label(i), ui.duration == i).on_click(
                         cx.listener(move |this, _, _, cx| {
@@ -1813,16 +2102,31 @@ impl Monitor {
                 }
             }
             Menu::Columns => {
-                popup = popup.right(px(8.)).bottom(px(24.)).w(px(170.));
-                popup = popup.child(div().text_color(rgb(MUTED)).child(ui.ui("columns")));
+                popup = popup
+                    .right(super::theme::spx(8.))
+                    .bottom(super::theme::spx(24.))
+                    .w(super::theme::spx(170.));
+                popup = popup.child(
+                    div()
+                        .px(super::theme::spx(6.))
+                        .py(super::theme::spx(2.))
+                        .text_size(super::theme::fpx(12.))
+                        .text_color(rgb(p.muted))
+                        .child(ui.ui("columns")),
+                );
                 for col in Column::ALL {
                     let checked = ui.columns.contains(&col);
                     popup = popup.child(
-                        div()
+                        horizontal()
                             .id(("history-column", col as usize))
-                            .p_1()
+                            .min_h(super::theme::row_height(28.))
+                            .px(super::theme::spx(6.))
+                            .py(super::theme::spx(4.))
+                            .rounded_sm()
+                            .text_size(super::theme::fpx(12.5))
+                            .text_color(rgb(p.ink))
                             .cursor_pointer()
-                            .hover(|d| d.bg(rgb(EDGE)))
+                            .hover(move |d| d.bg(rgb(p.menu_hover)))
                             .child(format!(
                                 "{}  {}",
                                 if checked { "✓" } else { "  " },
@@ -1841,11 +2145,16 @@ impl Monitor {
                     );
                 }
                 popup = popup.child(
-                    div()
+                    horizontal()
                         .id("history-default-columns")
-                        .p_1()
+                        .min_h(super::theme::row_height(28.))
+                        .px(super::theme::spx(6.))
+                        .py(super::theme::spx(4.))
+                        .rounded_sm()
+                        .text_size(super::theme::fpx(12.5))
                         .cursor_pointer()
-                        .text_color(rgb(BLUE))
+                        .text_color(rgb(p.blue))
+                        .hover(move |d| d.bg(rgb(p.menu_hover)))
                         .child(ui.ui("defaults"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.history_ui.columns = vec![
@@ -1862,7 +2171,10 @@ impl Monitor {
                 );
             }
             Menu::Main(_) | Menu::Right(_) | Menu::Add => {
-                popup = popup.left(px(8.)).top(px(42.)).w(px(470.));
+                popup = popup
+                    .left(super::theme::spx(8.))
+                    .top(super::theme::spx(42.))
+                    .w(super::theme::spx(470.));
                 if ui.process_mode {
                     for col in [
                         Column::Cpu,
@@ -1890,12 +2202,18 @@ impl Monitor {
                             .relative()
                             .flex()
                             .items_center()
-                            .px_2()
-                            .py_2()
+                            .px(super::theme::spx(8.))
+                            .py(super::theme::spx(8.))
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(BLUE))
-                            .bg(rgb(0xffffff))
+                            .border_color(rgb(p.blue))
+                            .bg(rgb(p.input_bg))
+                            .text_size(super::theme::fpx(12.5))
+                            .text_color(rgb(if ui.query.is_empty() {
+                                p.placeholder
+                            } else {
+                                p.ink
+                            }))
                             .cursor_text()
                             .child(
                                 div()
@@ -1950,7 +2268,10 @@ impl Monitor {
                     catalog.sort_by(|a, b| {
                         (a.group, &a.device, a.kind).cmp(&(b.group, &b.device, b.kind))
                     });
-                    let mut groups = column().w(px(108.)).flex_shrink_0().gap_1();
+                    let mut groups = column()
+                        .w(super::theme::spx(108.))
+                        .flex_shrink_0()
+                        .gap(super::theme::spx(4.));
                     for group in std::iter::once(None).chain(Group::ALL.into_iter().map(Some)) {
                         let count = catalog
                             .iter()
@@ -1961,11 +2282,14 @@ impl Monitor {
                         groups = groups.child(
                             div()
                                 .id(("history-group", group.map_or(0, |g| g as usize + 1)))
-                                .px_2()
-                                .py_1()
+                                .px(super::theme::spx(8.))
+                                .py(super::theme::spx(4.))
                                 .rounded_sm()
+                                .text_size(super::theme::fpx(12.))
+                                .text_color(rgb(if active { p.blue } else { p.ink }))
                                 .cursor_pointer()
-                                .when(active, |d| d.bg(rgb(0xe4ebf2)))
+                                .when(active, |d| d.bg(rgba(p.blue_soft_rgba)))
+                                .when(!active, |d| d.hover(move |d| d.bg(rgb(p.menu_hover))))
                                 .child(format!("{name}   {count}"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.history_ui.group = group;
@@ -1975,10 +2299,10 @@ impl Monitor {
                     }
                     let mut items = column()
                         .id("history-metrics")
-                        .h(px(310.))
+                        .h(super::theme::spx(310.))
                         .flex_1()
                         .overflow_y_scroll()
-                        .gap_1();
+                        .gap(super::theme::spx(4.));
                     let mut prev_device: Option<(Group, Arc<str>)> = None;
                     for (i, metric) in catalog
                         .into_iter()
@@ -1989,9 +2313,10 @@ impl Monitor {
                         if !metric.device.is_empty() && prev_device.as_ref() != Some(&device) {
                             items = items.child(
                                 div()
-                                    .px_2()
-                                    .pt_1()
-                                    .text_color(rgb(MUTED))
+                                    .px(super::theme::spx(8.))
+                                    .pt(super::theme::spx(4.))
+                                    .text_size(super::theme::fpx(11.))
+                                    .text_color(rgb(p.muted))
                                     .child(metric.device.to_string()),
                             );
                         }
@@ -2005,19 +2330,25 @@ impl Monitor {
                         items = items.child(
                             horizontal()
                                 .id(("history-metric", i))
-                                .gap_2()
-                                .px_2()
-                                .py_1()
+                                .min_h(super::theme::row_height(28.))
+                                .gap(super::theme::spx(8.))
+                                .px(super::theme::spx(8.))
+                                .py(super::theme::spx(4.))
                                 .rounded_sm()
+                                .text_size(super::theme::fpx(12.5))
+                                .text_color(rgb(p.ink))
                                 .cursor_pointer()
-                                .hover(|d| d.bg(rgb(EDGE)))
-                                .child(dot(metric.color()))
+                                .hover(move |d| d.bg(rgb(p.menu_hover)))
+                                .child(dot(metric_color(&metric, p)))
                                 .child(div().flex_1().child(ui.metric_label(&metric)))
-                                .when(chosen, |d| d.child("✓"))
+                                .when(chosen, |d| {
+                                    d.child(div().text_color(rgb(p.blue)).child("✓"))
+                                })
                                 .child(
                                     div()
                                         .id(("history-plus", i))
-                                        .px_2()
+                                        .px(super::theme::spx(8.))
+                                        .text_color(rgb(p.muted))
                                         .child("+")
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation()
@@ -2037,7 +2368,7 @@ impl Monitor {
                     popup = popup.child(
                         horizontal()
                             .items_start()
-                            .gap_2()
+                            .gap(super::theme::spx(8.))
                             .child(groups)
                             .child(items),
                     );
@@ -2059,6 +2390,7 @@ impl Monitor {
     }
 
     pub(super) fn history_page(&mut self, cx: &mut Context<Self>, _width: f32) -> gpui::Div {
+        let p = super::theme::palette();
         let latest = self
             .history_store
             .records
@@ -2071,13 +2403,13 @@ impl Monitor {
             .overflow_y_scroll()
             .flex_1()
             .flex_grow(self.history_ui.split_share)
-            .min_h(px(150.))
-            .gap_2()
-            .p_2()
+            .min_h(super::theme::spx(150.))
+            .gap(super::theme::spx(8.))
+            .p(super::theme::spx(8.))
             .rounded_lg()
             .border_1()
-            .border_color(rgb(EDGE))
-            .bg(rgba(0xffffffb8));
+            .border_color(rgb(p.edge))
+            .bg(rgba(p.card_subtle_rgba));
         let count = if self.history_ui.process_mode {
             1
         } else {
@@ -2088,22 +2420,23 @@ impl Monitor {
         }
         tracks = tracks.child(self.history_timeline(start, end, cx));
         let split_bounds = self.history_ui.split_bounds.clone();
+        let splitter_h = f32::from(super::theme::spx(14.));
         let splitter = horizontal()
             .id("history-splitter")
             .group("history-splitter")
-            .h(px(14.))
+            .h(super::theme::spx(14.))
             .flex_shrink_0()
             .justify_center()
             .cursor_row_resize()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     if event.click_count >= 2 {
                         this.history_ui.split_share = 0.62;
                         this.history_ui.split_drag = None;
                     } else {
                         let height = f32::from(this.history_ui.split_bounds.get().size.height);
-                        let usable = (height - 14.).max(1.);
+                        let usable = (height - splitter_h).max(1.);
                         this.history_ui.split_drag =
                             Some((event.position.y, this.history_ui.split_share, usable));
                         this.history_ui.hover = None;
@@ -2113,11 +2446,11 @@ impl Monitor {
             )
             .child(
                 div()
-                    .w(px(40.))
-                    .h(px(4.))
+                    .w(super::theme::spx(40.))
+                    .h(super::theme::spx(4.))
                     .rounded_full()
-                    .bg(rgb(0xd4d7e0))
-                    .group_hover("history-splitter", |d| d.bg(rgb(0x9ba7ba))),
+                    .bg(rgb(p.edge_strong))
+                    .group_hover("history-splitter", move |d| d.bg(rgb(p.edge_hover))),
             );
         let panes = column()
             .relative()
@@ -2141,13 +2474,13 @@ impl Monitor {
             .relative()
             .flex_1()
             .min_h_0()
-            .gap_2()
+            .gap(super::theme::spx(8.))
             .child(self.history_summary(cx))
             .child(panes)
             .child(
                 div()
-                    .text_size(px(10.))
-                    .text_color(rgb(MUTED))
+                    .text_size(super::theme::fpx(10.))
+                    .text_color(rgb(p.muted))
                     .child(format!(
                         "{}  {}",
                         self.history_ui.ui("recording"),
@@ -2368,5 +2701,168 @@ mod tests {
             Some(60 * h::SECOND)
         ));
         assert!(!prefer_memory_candidate(80 * h::SECOND, None, None));
+    }
+
+    #[test]
+    fn history_ui_loads_and_reloads_locale_from_i18n() {
+        let mut ui = HistoryUi::default();
+        assert_eq!(
+            ui.l10n,
+            crate::i18n::cloned(crate::i18n::LocaleFile::History)
+        );
+
+        ui.l10n = serde_json::Value::Null;
+        ui.reload_locale();
+        assert_eq!(
+            ui.l10n,
+            crate::i18n::cloned(crate::i18n::LocaleFile::History)
+        );
+    }
+
+    #[test]
+    fn resolve_process_badges_prefers_recorded_and_falls_back_to_live() {
+        use crate::sample::ProcessBadges;
+        use std::collections::HashMap;
+
+        let mut live = HashMap::new();
+        live.insert(
+            (42, 7),
+            ProcessBadges::from_bits(ProcessBadges::ELEVATED | ProcessBadges::SERVICE),
+        );
+
+        let recorded = Process {
+            pid: 42,
+            start: 7,
+            name: Arc::from("sshd"),
+            cpu: None,
+            gpu: None,
+            rss: None,
+            io: [None; 3],
+            threads: None,
+            handles: None,
+            badges: ProcessBadges::FLATPAK,
+        };
+        assert_eq!(
+            resolve_process_badges(&recorded, &live),
+            ProcessBadges::from_bits(ProcessBadges::FLATPAK)
+        );
+
+        let fallback = Process {
+            badges: 0,
+            ..recorded.clone()
+        };
+        assert_eq!(
+            resolve_process_badges(&fallback, &live),
+            ProcessBadges::from_bits(ProcessBadges::ELEVATED | ProcessBadges::SERVICE)
+        );
+
+        let missing = Process {
+            pid: 99,
+            start: 1,
+            badges: 0,
+            ..recorded
+        };
+        assert_eq!(
+            resolve_process_badges(&missing, &live),
+            ProcessBadges::default()
+        );
+    }
+
+    #[test]
+    fn process_badge_pills_respect_settings_precedence_and_palette() {
+        use crate::sample::ProcessBadges;
+        use crate::settings::NameBadgesSettings;
+
+        let processes_l10n = crate::i18n::value_for(
+            crate::i18n::ResolvedLanguage::En,
+            crate::i18n::LocaleFile::Processes,
+        );
+        let labels = BadgeLabels::from_l10n(processes_l10n);
+        let palette = super::super::theme::Palette::dark();
+
+        let all_bits = ProcessBadges::from_bits(
+            ProcessBadges::ELEVATED
+                | ProcessBadges::SUSPENDED
+                | ProcessBadges::ZOMBIE
+                | ProcessBadges::FLATPAK
+                | ProcessBadges::SNAP
+                | ProcessBadges::CONTAINER
+                | ProcessBadges::WINE
+                | ProcessBadges::SERVICE
+                | ProcessBadges::KERNEL,
+        );
+
+        // Zombie takes precedence over suspended, flatpak over other sandboxes, kernel over service.
+        let pills = process_badge_pills(all_bits, NameBadgesSettings::default(), &labels, palette);
+        assert_eq!(
+            pills,
+            vec![
+                (
+                    labels.root.clone(),
+                    palette.badge_root_bg,
+                    palette.badge_root_fg
+                ),
+                (
+                    labels.zombie.clone(),
+                    palette.badge_warn_bg,
+                    palette.badge_warn_fg
+                ),
+                (
+                    labels.flatpak.clone(),
+                    palette.badge_info_bg,
+                    palette.badge_info_fg
+                ),
+                (
+                    labels.kernel.clone(),
+                    palette.badge_neutral_bg,
+                    palette.badge_neutral_fg
+                ),
+            ]
+        );
+
+        // Sandbox fallback order: snap -> container -> wine, suspended when not zombie, service when not kernel.
+        let secondary = ProcessBadges::from_bits(
+            ProcessBadges::SUSPENDED | ProcessBadges::CONTAINER | ProcessBadges::SERVICE,
+        );
+        let pills = process_badge_pills(
+            secondary,
+            NameBadgesSettings {
+                elevated: false,
+                suspended: true,
+                sandbox: true,
+                service: true,
+            },
+            &labels,
+            palette,
+        );
+        assert_eq!(
+            pills,
+            vec![
+                (
+                    labels.suspended.clone(),
+                    palette.badge_warn_bg,
+                    palette.badge_warn_fg
+                ),
+                (
+                    labels.container.clone(),
+                    palette.badge_info_bg,
+                    palette.badge_info_fg
+                ),
+                (
+                    labels.service.clone(),
+                    palette.badge_neutral_bg,
+                    palette.badge_neutral_fg
+                ),
+            ]
+        );
+
+        // Disabled toggles suppress all pills.
+        let none = NameBadgesSettings {
+            elevated: false,
+            suspended: false,
+            sandbox: false,
+            service: false,
+        };
+        assert!(process_badge_pills(all_bits, none, &labels, palette).is_empty());
     }
 }

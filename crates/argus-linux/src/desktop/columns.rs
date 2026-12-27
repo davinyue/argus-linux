@@ -26,9 +26,6 @@ const THUMB_RIGHT_INSET: f32 = 2.;
 const THUMB_WIDTH_IDLE: f32 = 4.;
 const THUMB_WIDTH_ACTIVE: f32 = 6.;
 const MIN_THUMB_HEIGHT: f32 = 30.;
-const THUMB_COLOR_IDLE: u32 = 0x41454c55;
-const THUMB_COLOR_HOVER: u32 = 0x41454c96;
-const THUMB_COLOR_DRAG: u32 = 0x41454cc4;
 
 #[derive(Default)]
 struct BarState {
@@ -202,6 +199,7 @@ impl gpui::Element for InteractiveScrollbar {
             return;
         };
 
+        let p = super::theme::palette();
         let (hovered, dragging) = {
             let bar = state.borrow();
             (bar.hovered, bar.grab.is_some())
@@ -212,11 +210,11 @@ impl gpui::Element for InteractiveScrollbar {
             THUMB_WIDTH_IDLE
         };
         let color = if dragging {
-            THUMB_COLOR_DRAG
+            (p.scrollbar_hover << 8) | 0xff
         } else if hovered {
-            THUMB_COLOR_HOVER
+            (p.scrollbar_hover << 8) | 0xe6
         } else {
-            THUMB_COLOR_IDLE
+            (p.scrollbar << 8) | 0xcc
         };
         let thumb_rect = gpui::Bounds::new(
             gpui::point(
@@ -365,24 +363,38 @@ pub(super) fn scroll_indicator_with_id(
     }
 }
 
+fn column_scale() -> f32 {
+    super::theme::ui_scale() * super::theme::font_ratio().max(1.0)
+}
+
+fn scaled_width(i: usize, scale: f32) -> f32 {
+    WIDTH[i] * scale
+}
+
 pub(super) fn visible(space: f32) -> Vec<usize> {
-    if space < 640. {
-        return if space >= 540. {
+    visible_for_scale(space, column_scale())
+}
+
+fn visible_for_scale(space: f32, scale: f32) -> Vec<usize> {
+    let scale = scale.max(0.5);
+    if space < 640. * scale {
+        return if space >= 540. * scale {
             vec![0, 1, 3, 4, 8]
-        } else if space >= 420. {
+        } else if space >= 420. * scale {
             vec![0, 1, 3, 8]
-        } else if space >= 340. {
+        } else if space >= 340. * scale {
             vec![0, 3, 8]
         } else {
             vec![0, 1, 3]
         };
     }
-    let mut left = space - 136.;
+    let mut left = space - (scaled_width(1, scale) + scaled_width(3, scale));
     let mut show = [false; 11];
     for i in [4, 8, 2, 5, 6, 7, 10, 9] {
-        if left - WIDTH[i] >= 360. {
+        let w = scaled_width(i, scale);
+        if left - w >= 360. * scale {
             show[i] = true;
-            left -= WIDTH[i];
+            left -= w;
         }
     }
     ORDER
@@ -392,13 +404,13 @@ pub(super) fn visible(space: f32) -> Vec<usize> {
 }
 
 pub(super) fn cell(i: usize) -> gpui::Div {
+    let width = scaled_width(i, column_scale());
     div()
-        .px(px(5.))
-        .when(i == 0, |d| {
-            d.flex_1().max_w(px(WIDTH[0])).min_w_0().truncate()
-        })
+        .px(super::theme::spx(5.))
+        .overflow_hidden()
+        .when(i == 0, |d| d.flex_1().max_w(px(width)).min_w_0().truncate())
         .when(i != 0, |d| {
-            d.w(px(WIDTH[i]))
+            d.w(px(width))
                 .flex_shrink_0()
                 .text_right()
                 .whitespace_nowrap()
@@ -426,6 +438,7 @@ fn speed(value: Option<f64>) -> String {
     }
 }
 pub(super) fn reading(r: &Row, i: usize) -> gpui::Div {
+    let p = super::theme::palette();
     let text = match i {
         1 => r.pid.to_string(),
         2 => r.threads.map_or_else(|| "—".into(), count),
@@ -459,12 +472,12 @@ pub(super) fn reading(r: &Row, i: usize) -> gpui::Div {
         _ => 0.,
     };
     cell(i)
-        .line_height(px(28.))
-        .text_size(px(12.))
-        .when(muted, |d| d.text_color(rgb(0x8d93a7)))
+        .line_height(super::theme::row_height(28.))
+        .text_size(super::theme::fpx(12.))
+        .text_color(rgb(if muted { p.subtle } else { p.ink }))
         .when(!muted && fraction > 0., |d| {
             d.bg(gpui::rgba(
-                0xe9ae3400 | (fraction.sqrt().min(1.) * 56.) as u32,
+                (p.amber << 8) | (fraction.sqrt().min(1.) * 56.) as u32,
             ))
         })
         .child(text)
@@ -476,6 +489,7 @@ impl Monitor {
         total: usize,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let p = super::theme::palette();
         let s = &self.sample;
         let totals = [
             label(&self.config["group"]["count"]).replace("{count}", &count(total as u64)),
@@ -498,12 +512,15 @@ impl Monitor {
                 .reduce(|a, b| a + b)
                 .map_or_else(|| "—".into(), count),
         ];
+        let head_h = px(f32::from(super::theme::row_height(28.))
+            + f32::from(super::theme::fpx(20.))
+            + 5. * super::theme::ui_scale());
         horizontal()
-            .h(px(53.))
+            .h(head_h)
             .flex_shrink_0()
-            .px(px(6.))
+            .px(super::theme::spx(6.))
             .border_b_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .children(ids.iter().map(|&i| {
                 let active = self.sort == i;
                 let title = if i == 10 {
@@ -515,11 +532,11 @@ impl Monitor {
                     .id(("sort", i))
                     .flex()
                     .flex_col()
-                    .text_color(rgb(MUTED))
-                    .text_size(px(12.))
+                    .text_color(rgb(p.muted))
+                    .text_size(super::theme::fpx(12.))
                     .when(i != 9, |d| {
                         d.cursor_pointer()
-                            .hover(|d| d.bg(rgb(0xebf1f6)))
+                            .hover(move |d| d.bg(rgb(p.row_hover)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.descending = if this.sort == i {
                                     !this.descending
@@ -534,14 +551,17 @@ impl Monitor {
                     })
                     .child(
                         div()
-                            .h(px(20.))
-                            .text_size(px(14.))
-                            .text_color(rgb(INK))
+                            .h(super::theme::fpx(20.))
+                            .text_size(super::theme::fpx(14.))
+                            .text_color(rgb(p.ink))
                             .child(totals[i].clone()),
                     )
                     .child(
                         div()
-                            .when(active, |d| d.text_color(rgb(INK)))
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .when(active, |d| d.text_color(rgb(p.ink)))
                             .child(if active {
                                 format!(
                                     "{} {}",
@@ -567,14 +587,35 @@ mod tests {
     use super::*;
     #[test]
     fn widths_and_order() {
-        assert_eq!(visible(2160.), ORDER);
-        assert_eq!(visible(612.), [0, 1, 3, 4, 8]);
+        assert_eq!(visible_for_scale(2160., 1.0), ORDER);
+        assert_eq!(visible_for_scale(612., 1.0), [0, 1, 3, 4, 8]);
         for width in [500., 620., 760., 920., 1110., 1350.] {
-            let ids = visible(width);
-            let used: f32 = ids.iter().skip(1).map(|&i| WIDTH[i]).sum();
+            let ids = visible_for_scale(width, 1.0);
+            let used: f32 = ids.iter().skip(1).map(|&i| scaled_width(i, 1.0)).sum();
             assert!(width - used >= if width < 640. { 250. } else { 300. });
         }
         assert_eq!(count(176316), "176,316");
+    }
+
+    #[test]
+    fn scaled_widths_and_order_at_150_pct() {
+        let scale = 1.5;
+        assert_eq!(visible_for_scale(2160. * scale, scale), ORDER);
+        assert_eq!(visible_for_scale(612. * scale, scale), [0, 1, 3, 4, 8]);
+        // A 612px space at 150% scale keeps fewer numeric columns so the name column never collapses.
+        assert_eq!(visible_for_scale(612., scale), [0, 3, 8]);
+        for width in [500., 620., 760., 920., 1110., 1350., 1600.] {
+            let ids = visible_for_scale(width, scale);
+            let used: f32 = ids.iter().skip(1).map(|&i| scaled_width(i, scale)).sum();
+            assert!(
+                width - used
+                    >= if width < 640. * scale {
+                        250.
+                    } else {
+                        300. * scale
+                    }
+            );
+        }
     }
 
     #[test]

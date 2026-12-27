@@ -1,0 +1,7 @@
+{
+  "tray": {
+    "show": "Argus を表示",
+    "quit": "終了",
+    "tooltip": "CPU {cpu}%  メモリ {memory}%"
+  }
+}

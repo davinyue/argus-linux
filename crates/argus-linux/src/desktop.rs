@@ -4,9 +4,10 @@ use crate::{
         CloseConnectionError, ConnectionCollector, ConnectionItem, ConnectionSnapshot,
         EndProcessError, EndProcessTarget,
     },
+    i18n::LocaleFile,
     icons,
-    process_view::View,
-    sample::{Row, Sample},
+    process_view::{GroupedEntry, View},
+    sample::{ProcessBadges, Row, Sample},
     services::{
         ActionError, ServiceAction, ServiceCollector, ServiceKey, ServiceScope, ServiceSnapshot,
         StartType, StartTypeChoice,
@@ -14,10 +15,10 @@ use crate::{
     startup::{StartupCollector, StartupItem, StartupSnapshot},
 };
 use gpui::{
-    App, Application, Bounds, Context, Entity, FocusHandle, Image, ImageFormat, KeyDownEvent,
-    QuitMode, ScrollStrategy, Size, UniformListScrollHandle, Window, WindowBounds,
-    WindowDecorations, WindowHandle, WindowOptions, div, img, prelude::*, px, rgb, size,
-    uniform_list,
+    App, Application, Bounds, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Image,
+    ImageFormat, KeyDownEvent, MouseButton, Pixels, Point, QuitMode, ScrollStrategy, Size,
+    UniformListScrollHandle, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
+    div, img, prelude::*, px, rgb, size, uniform_list,
 };
 use std::{
     cell::RefCell,
@@ -137,6 +138,10 @@ struct Monitor {
     tray: crate::tray::TrayHandle,
     app_settings: crate::settings::AppSettings,
     settings_ui: settings_page::SettingsUi,
+    nav_expanded: bool,
+    window_dark: bool,
+    leak_tracker: crate::leak::LeakTracker,
+    process_context_menu: Option<ProcessContextMenu>,
     component_settings: crate::components::Settings,
     components_ui: components_page::ComponentsUi,
     pub(super) threshold_tracker: crate::thresholds::ThresholdTracker,
@@ -163,52 +168,73 @@ struct Monitor {
     window_size: Size<gpui::Pixels>,
 }
 
-const DELETE_ACCESS_DENIED_TMPL: &str =
-    "没有权限删除服务 {name}。请通过系统授权或以管理员身份运行 Argus。";
-
-fn startup_toggle_error_message(name: &str, err: &ActionError) -> String {
+fn startup_toggle_error_message(
+    name: &str,
+    err: &ActionError,
+    startup_l10n: &serde_json::Value,
+    common_l10n: &serde_json::Value,
+) -> String {
     match err {
-        ActionError::AccessDenied(_) => format!(
-            "没有权限更改启动项 {name}。修改系统级计划任务或系统配置需要通过系统授权或以管理员身份运行 Argus。"
-        ),
-        ActionError::AuthCancelled => format!("已取消对启动项 {name} 的权限授权。"),
-        ActionError::NotFound => format!("找不到启动项 {name}。"),
+        ActionError::AccessDenied(_) => {
+            label(&startup_l10n["error"]["toggleAccessDenied"]).replace("{name}", name)
+        }
+        ActionError::AuthCancelled => {
+            label(&startup_l10n["error"]["toggleAuthCancelled"]).replace("{name}", name)
+        }
+        ActionError::NotFound => {
+            label(&startup_l10n["error"]["toggleNotFound"]).replace("{name}", name)
+        }
         ActionError::InvalidUnit => {
-            format!("启动项 {name} 的目标路径或单元名称无效，已拒绝更改。")
+            label(&startup_l10n["error"]["toggleInvalid"]).replace("{name}", name)
         }
         ActionError::Failed(detail) => {
+            let fallback = label(&common_l10n["errors"]["actionFailed"]);
             let reason = if detail.is_empty() {
-                "操作失败"
+                fallback.as_str()
             } else {
                 detail.as_str()
             };
-            format!("无法更改启动项 {name}：{reason}")
+            label(&startup_l10n["error"]["toggleFailed"])
+                .replace("{name}", name)
+                .replace("{reason}", reason)
         }
     }
 }
 
-fn startup_delete_error_message(item: &StartupItem, err: &ActionError) -> String {
+fn startup_delete_error_message(
+    item: &StartupItem,
+    err: &ActionError,
+    startup_l10n: &serde_json::Value,
+    common_l10n: &serde_json::Value,
+) -> String {
     let name = &item.name;
     match err {
         ActionError::AccessDenied(detail) => {
             if !item.deletable || detail == "该启动项仅支持禁用" {
-                format!("不能删除启动项 {name}，此项仅可禁用。")
+                label(&startup_l10n["error"]["deleteDisableOnly"]).replace("{name}", name)
             } else {
-                format!("没有权限删除启动项 {name}。请通过系统授权或以管理员身份运行 Argus。")
+                label(&startup_l10n["error"]["deleteAccessDenied"]).replace("{name}", name)
             }
         }
-        ActionError::AuthCancelled => format!("已取消删除启动项 {name} 的权限授权。"),
-        ActionError::NotFound => format!("找不到启动项 {name}。"),
+        ActionError::AuthCancelled => {
+            label(&startup_l10n["error"]["deleteAuthCancelled"]).replace("{name}", name)
+        }
+        ActionError::NotFound => {
+            label(&startup_l10n["error"]["deleteNotFound"]).replace("{name}", name)
+        }
         ActionError::InvalidUnit => {
-            format!("启动项 {name} 不在允许的安全目录内或单元名称无效，已拒绝删除。")
+            label(&startup_l10n["error"]["deleteInvalid"]).replace("{name}", name)
         }
         ActionError::Failed(detail) => {
+            let fallback = label(&common_l10n["errors"]["actionFailed"]);
             let reason = if detail.is_empty() {
-                "操作失败"
+                fallback.as_str()
             } else {
                 detail.as_str()
             };
-            format!("无法删除启动项 {name}：{reason}")
+            label(&startup_l10n["error"]["deleteFailed"])
+                .replace("{name}", name)
+                .replace("{reason}", reason)
         }
     }
 }
@@ -261,11 +287,22 @@ impl Monitor {
         })
         .detach();
     }
-    fn new(tray: crate::tray::TrayHandle, cx: &mut Context<Self>) -> Self {
-        let shell: serde_json::Value =
-            serde_json::from_str(include_str!("../../../locales/zh-CN/shell.json")).unwrap();
-        let common: serde_json::Value =
-            serde_json::from_str(include_str!("../../../locales/zh-CN/common.json")).unwrap();
+    fn new(
+        tray: crate::tray::TrayHandle,
+        app_settings: crate::settings::AppSettings,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        tray.refresh_locale();
+        theme::sync(
+            app_settings.theme == crate::settings::ThemeMode::Dark,
+            app_settings.ui_scale,
+            app_settings.font_size,
+            app_settings.ui_font.as_deref(),
+            app_settings.mono_font.as_deref(),
+        );
+        crate::settings::sync_kernel_sensors_enabled(app_settings.kernel_sensors_enabled);
+        let shell = crate::i18n::cloned(LocaleFile::Shell);
+        let common = crate::i18n::cloned(LocaleFile::Common);
         let sample = Arc::new(Sample::default());
         let mut previous = sample.clone();
         cx.spawn(async move |view, cx| {
@@ -332,6 +369,19 @@ impl Monitor {
                             return false;
                         }
                         this.sample = previous.clone();
+                        let leak_rows: Vec<crate::leak::LeakRow> = this
+                            .sample
+                            .rows
+                            .iter()
+                            .map(|r| crate::leak::LeakRow {
+                                pid: r.pid,
+                                start: r.start,
+                                parent: r.parent,
+                                fds: r.fds,
+                                is_zombie: r.state == 'Z',
+                            })
+                            .collect();
+                        this.leak_tracker.update(&leak_rows);
                         this.history_store.record(record);
                         let s = this.sample.clone();
                         let mem_pct = (s.capacity > 0)
@@ -431,21 +481,16 @@ impl Monitor {
             }
         })
         .detach();
-        let processes_l10n: serde_json::Value =
-            serde_json::from_str(include_str!("../../../locales/zh-CN/processes.json")).unwrap();
-        let services_l10n: Arc<serde_json::Value> = Arc::new(
-            serde_json::from_str(include_str!("../../../locales/zh-CN/services.json")).unwrap(),
-        );
-        let startup_l10n: Arc<serde_json::Value> = Arc::new(
-            serde_json::from_str(include_str!("../../../locales/zh-CN/startup.json")).unwrap(),
-        );
-        let connections_l10n: Arc<serde_json::Value> = Arc::new(
-            serde_json::from_str(include_str!("../../../locales/zh-CN/connections.json")).unwrap(),
-        );
-        let actions_l10n: serde_json::Value =
-            serde_json::from_str(include_str!("../../../locales/zh-CN/actions.json")).unwrap();
+        let processes_l10n = crate::i18n::cloned(LocaleFile::Processes);
+        let services_l10n = Arc::new(crate::i18n::cloned(LocaleFile::Services));
+        let startup_l10n = Arc::new(crate::i18n::cloned(LocaleFile::Startup));
+        let connections_l10n = Arc::new(crate::i18n::cloned(LocaleFile::Connections));
+        let actions_l10n = crate::i18n::cloned(LocaleFile::Actions);
         let empty = label(&processes_l10n["noMatch"]);
         let columns = processes_l10n["column"].clone();
+        let perf = crate::i18n::cloned(LocaleFile::Performance);
+        let config = crate::i18n::cloned(LocaleFile::Details);
+        let parent = label(&config["parent"]);
         let service_collector = Arc::new(Mutex::new(ServiceCollector::new()));
         let svc_collector = service_collector.clone();
         cx.spawn(async move |view, cx| {
@@ -633,8 +678,6 @@ impl Monitor {
         })
         .detach();
         let connections_ui = connections_page::ConnectionsUi::new();
-        let app_settings = crate::settings::AppSettings::load();
-        crate::settings::sync_kernel_sensors_enabled(app_settings.kernel_sensors_enabled);
         if app_settings.kernel_sensors_enabled {
             cx.spawn(async move |view, cx| {
                 let rapl_setup = cx
@@ -713,8 +756,7 @@ impl Monitor {
             gpu_details: false,
             gpu_ui: Default::default(),
             interval: 1,
-            config: serde_json::from_str(include_str!("../../../locales/zh-CN/details.json"))
-                .unwrap(),
+            config,
             columns,
             services_l10n,
             startup_l10n,
@@ -738,18 +780,15 @@ impl Monitor {
             )),
             shell,
             common,
-            perf: serde_json::from_str(include_str!("../../../locales/zh-CN/performance.json"))
-                .unwrap(),
-            parent: serde_json::from_str::<serde_json::Value>(include_str!(
-                "../../../locales/zh-CN/details.json"
-            ))
-            .unwrap()["parent"]
-                .as_str()
-                .unwrap()
-                .to_owned(),
+            perf,
+            parent,
             tray,
             app_settings,
             settings_ui: settings_page::SettingsUi::new(),
+            nav_expanded: false,
+            window_dark: false,
+            leak_tracker: crate::leak::LeakTracker::default(),
+            process_context_menu: None,
             component_settings: crate::components::Settings::load(),
             components_ui: Default::default(),
             threshold_tracker: Default::default(),
@@ -824,15 +863,39 @@ impl Monitor {
     }
 
     pub(super) fn order_held(&self) -> bool {
-        self.held || self.scrollbar_held.get()
+        (self.app_settings.pause_sort_on_hover && self.held) || self.scrollbar_held.get()
+    }
+
+    pub(super) fn reload_locale(&mut self, cx: &mut Context<Self>) {
+        self.shell = crate::i18n::cloned(LocaleFile::Shell);
+        self.common = crate::i18n::cloned(LocaleFile::Common);
+        self.perf = crate::i18n::cloned(LocaleFile::Performance);
+        self.config = crate::i18n::cloned(LocaleFile::Details);
+        self.processes_l10n = crate::i18n::cloned(LocaleFile::Processes);
+        self.columns = self.processes_l10n["column"].clone();
+        self.services_l10n = Arc::new(crate::i18n::cloned(LocaleFile::Services));
+        self.startup_l10n = Arc::new(crate::i18n::cloned(LocaleFile::Startup));
+        self.connections_l10n = Arc::new(crate::i18n::cloned(LocaleFile::Connections));
+        self.actions_l10n = crate::i18n::cloned(LocaleFile::Actions);
+        self.empty = label(&self.processes_l10n["noMatch"]);
+        self.parent = label(&self.config["parent"]);
+        self.history_ui.reload_locale();
+        self.tray.refresh_locale();
+        self.update_overlay(cx);
+        self.update_taskbar(cx);
+        cx.notify();
     }
 
     fn on_window_hidden(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Settings {
+            self.commit_settings_number_input(cx);
+        }
         self.window_open = false;
         self.blur_search();
         self.held = false;
         self.scrollbar_held.set(false);
         self.menu = false;
+        self.process_context_menu = None;
         self.cpu_ui.menu = None;
         self.gpu_ui.clear_transient();
         self.services_ui.clear_transient();
@@ -881,13 +944,18 @@ mod settings_page;
 mod startup_page;
 mod surface;
 mod text_input;
-const COLORS: [u32; 5] = [0x008ec6, 0x7251ff, 0xd58100, 0x0ba651, 0xe82f72];
-const MUTED: u32 = 0x5c6178;
-const PANEL: u32 = 0xf7fafc;
-const EDGE: u32 = 0xe2e5eb;
-const INK: u32 = 0x20212d;
-const BLUE: u32 = 0x006ac7;
+mod theme;
 const SEARCH_CARET_BLINK: Duration = Duration::from_millis(530);
+
+#[derive(Clone, Debug)]
+pub(super) struct ProcessContextMenu {
+    pub pid: u32,
+    pub start: u64,
+    pub name: String,
+    pub uid: u32,
+    pub group_targets: Vec<EndProcessTarget>,
+    pub position: Point<Pixels>,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct SearchCaret {
@@ -957,7 +1025,7 @@ fn column() -> gpui::Div {
     div().flex().flex_col()
 }
 fn label(v: &serde_json::Value) -> String {
-    v.as_str().unwrap().to_owned()
+    v.as_str().unwrap_or("—").to_owned()
 }
 mod columns;
 use columns::cell;
@@ -988,8 +1056,161 @@ fn order(rows: &[Row], sort: usize, descending: bool) -> Vec<usize> {
     indices
 }
 
+fn process_pill(text: String, bg: u32, fg: u32, border: Option<u32>) -> gpui::Div {
+    let mut pill = div()
+        .flex_shrink_0()
+        .rounded_full()
+        .px(theme::spx(5.))
+        .py(px(1.))
+        .bg(rgb(bg))
+        .text_size(theme::fpx(10.5))
+        .line_height(theme::fpx(13.))
+        .text_color(rgb(fg))
+        .child(text);
+    if let Some(edge) = border {
+        pill = pill.border_1().border_color(rgb(edge));
+    }
+    pill
+}
+
+fn leak_pill(
+    id: (&'static str, usize),
+    label_text: String,
+    tip_text: String,
+    p: theme::Palette,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .rounded_full()
+        .px(theme::spx(5.))
+        .py(px(1.))
+        .border_1()
+        .border_color(rgb(p.amber_edge))
+        .bg(rgb(p.badge_warn_bg))
+        .text_size(theme::fpx(10.5))
+        .line_height(theme::fpx(13.))
+        .text_color(rgb(p.badge_warn_fg))
+        .tooltip(move |_, cx| {
+            cx.new(|_| services_page::ServiceTip(tip_text.clone()))
+                .into()
+        })
+        .child(label_text)
+}
+
+fn process_user_display(row: &Row) -> String {
+    if row.user.is_empty() {
+        row.uid.map_or_else(|| "unknown".into(), |u| u.to_string())
+    } else {
+        row.user.clone()
+    }
+}
+
+fn row_matches_process_query(row: &Row, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty()
+        || row.name.to_lowercase().contains(&query)
+        || row.executable.to_lowercase().contains(&query)
+        || row.service.to_lowercase().contains(&query)
+        || row.pid.to_string().contains(&query)
+}
+
+fn has_hidden_system_process_match(
+    rows: &[Row],
+    hide_system: bool,
+    hide_rules: &crate::settings::ProcessHideRules,
+    query: &str,
+) -> bool {
+    hide_system
+        && rows.iter().any(|r| {
+            hide_rules.should_hide(&r.name, &r.executable, r.is_system)
+                && row_matches_process_query(r, query)
+        })
+}
+
+fn filter_process_indices(
+    view: &View,
+    rows: &[Row],
+    hide_rules: &crate::settings::ProcessHideRules,
+    mut sorted: Vec<usize>,
+) -> Vec<usize> {
+    let key = |i: usize| (rows[i].pid, rows[i].start);
+    sorted.sort_by_key(|&i| !view.favorites.contains(&key(i)));
+    if view.hide_idle && view.query.is_empty() {
+        sorted.retain(|&i| rows[i].rss_kib.is_some());
+    }
+    if view.hide_system {
+        sorted.retain(|&i| {
+            let r = &rows[i];
+            !hide_rules.should_hide(&r.name, &r.executable, r.is_system)
+        });
+    }
+    sorted
+}
+
+fn resolve_selected_visible_process_target(
+    selected_id: (u32, u64),
+    view: &View,
+    rows: &[Row],
+    hide_rules: &crate::settings::ProcessHideRules,
+    sorted: Vec<usize>,
+    group_by_user: bool,
+) -> Option<(String, EndProcessTarget)> {
+    let sorted = filter_process_indices(view, rows, hide_rules, sorted);
+    let entries = view.entries_grouped(rows, sorted, group_by_user);
+    entries.into_iter().find_map(|e| match e {
+        GroupedEntry::Process(entry) => {
+            let r = &rows[entry.index];
+            ((r.pid, r.start) == selected_id).then(|| {
+                (
+                    r.name.clone(),
+                    EndProcessTarget {
+                        pid: r.pid,
+                        start_time: r.start,
+                        name: r.name.clone(),
+                        uid: r.uid.unwrap_or(u32::MAX),
+                    },
+                )
+            })
+        }
+        GroupedEntry::UserHeader { .. } => None,
+    })
+}
+
 impl Monitor {
+    fn group_by_user_active(&self) -> bool {
+        match self.app_settings.group_by_user {
+            crate::settings::GroupByUserMode::Always => true,
+            crate::settings::GroupByUserMode::Never => false,
+            crate::settings::GroupByUserMode::Auto => self.sample.logged_in_users > 1,
+        }
+    }
+
+    fn selected_visible_process_target(&self) -> Option<(String, EndProcessTarget)> {
+        let selected_id = self.selected?;
+        let rows = &self.sample.rows;
+        let mut sorted = order(rows, self.sort, self.descending);
+        if self.order_held() && !self.positions.is_empty() {
+            sorted.sort_by_key(|&i| {
+                self.positions
+                    .get(&(rows[i].pid, rows[i].start))
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        resolve_selected_visible_process_target(
+            selected_id,
+            &self.view,
+            rows,
+            &self.app_settings.hide_rules,
+            sorted,
+            self.group_by_user_active(),
+        )
+    }
+
     fn table(&mut self, cx: &mut Context<Self>, wide: bool, width: f32) -> gpui::Div {
+        let p = theme::palette();
+        let scale = theme::ui_scale();
         let s = self.sample.clone();
         let mut sorted = order(&s.rows, self.sort, self.descending);
         let key = |i: usize| (s.rows[i].pid, s.rows[i].start);
@@ -1002,92 +1223,179 @@ impl Monitor {
                 .map(|(pos, &i)| (key(i), pos))
                 .collect();
         }
-        sorted.sort_by_key(|&i| !self.view.favorites.contains(&key(i)));
-        if self.view.hide_idle && self.view.query.is_empty() {
-            sorted.retain(|&i| s.rows[i].rss_kib.is_some());
-        }
+        let sorted =
+            filter_process_indices(&self.view, &s.rows, &self.app_settings.hide_rules, sorted);
         let total = sorted.len();
-        let indices = self.view.entries(&s.rows, sorted);
-        let chosen = indices
-            .iter()
-            .map(|e| &s.rows[e.index])
-            .find(|r| Some((r.pid, r.start)) == self.selected);
+        let group_by_user = self.group_by_user_active();
+        let mut group_targets_by_name: std::collections::HashMap<
+            (String, String),
+            Vec<EndProcessTarget>,
+        > = std::collections::HashMap::new();
+        if self.view.apps && self.view.query.trim().is_empty() {
+            for &i in &sorted {
+                let r = &s.rows[i];
+                let user_key = if group_by_user {
+                    process_user_display(r)
+                } else {
+                    String::new()
+                };
+                group_targets_by_name
+                    .entry((user_key, r.name.clone()))
+                    .or_default()
+                    .push(EndProcessTarget {
+                        pid: r.pid,
+                        start_time: r.start,
+                        name: r.name.clone(),
+                        uid: r.uid.unwrap_or(u32::MAX),
+                    });
+            }
+        }
+        let entries = self.view.entries_grouped(&s.rows, sorted, group_by_user);
+        let chosen = entries.iter().find_map(|e| match e {
+            GroupedEntry::Process(entry) => {
+                let r = &s.rows[entry.index];
+                (Some((r.pid, r.start)) == self.selected).then_some(r)
+            }
+            GroupedEntry::UserHeader { .. } => None,
+        });
         let selected = chosen.map(|r| (r.pid, r.start));
+        let visible_process_count = if self.view.query.trim().is_empty() {
+            total
+        } else {
+            entries
+                .iter()
+                .filter(|e| matches!(e, GroupedEntry::Process(_)))
+                .count()
+        };
         let threads = label(&self.shell["status"]["threads"]);
         let mem = label(&self.common["resource"]["memory"]);
-        let ids = columns::visible(width - 42. - if wide { 346. } else { 0. });
-        let head = self.headings(
-            &ids,
-            if self.view.query.trim().is_empty() {
-                total
-            } else {
-                indices.len()
-            },
-            cx,
-        );
+        let panel_w = 346. * scale;
+        let ids = columns::visible(width - 42. * scale - if wide { panel_w } else { 0. });
+        let head = self.headings(&ids, visible_process_count, cx);
         let mut content = horizontal()
             .flex_1()
             .min_h_0()
             .border_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .rounded_lg()
             .overflow_hidden()
-            .bg(gpui::rgba(0xffffffa8));
+            .bg(gpui::rgba(p.card_subtle_rgba));
         let mut detail = column()
             .id("details")
             .overflow_y_scroll()
-            .w(px(346.))
+            .w(px(panel_w))
             .flex_shrink_0()
             .border_l_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .h_full()
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
             .rounded_lg()
             .p_4()
             .gap_3();
         if let Some(r) = chosen {
+            let busy = self.connections_ui.busy;
+            let target_name = r.name.clone();
+            let target = EndProcessTarget {
+                pid: r.pid,
+                start_time: r.start,
+                name: r.name.clone(),
+                uid: r.uid.unwrap_or(u32::MAX),
+            };
             detail = detail
-                .child(div().text_lg().truncate().child(r.name.clone()))
                 .child(
                     div()
-                        .text_color(rgb(MUTED))
-                        .child(format!("PID  {}", r.pid)),
-                );
+                        .text_size(theme::fpx(17.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .text_color(rgb(p.ink))
+                        .child(r.name.clone()),
+                )
+                .child(
+                    horizontal()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_color(rgb(p.muted))
+                                .child(format!("PID  {}", r.pid)),
+                        )
+                        .child(
+                            horizontal()
+                                .id("detail-end-process")
+                                .justify_center()
+                                .gap(theme::spx(5.))
+                                .px(theme::spx(10.))
+                                .py(theme::spx(4.))
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(p.red_edge))
+                                .bg(rgb(p.red_bg))
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(if busy { p.disabled } else { p.red }))
+                                .child(surface::glyph_colored(
+                                    "end_circle",
+                                    13. * scale,
+                                    if busy { p.disabled } else { p.red },
+                                ))
+                                .child(label(&self.common["endProcess"]))
+                                .when(!busy, |d| {
+                                    d.cursor_pointer().hover(|h| h.opacity(0.88)).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.request_end_process(
+                                                target_name.clone(),
+                                                vec![target.clone()],
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                }),
+                        ),
+                )
+                .when(!r.executable.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(theme::fpx(11.5))
+                            .text_color(rgb(p.muted))
+                            .font_family(theme::mono_font())
+                            .truncate()
+                            .child(r.executable.clone()),
+                    )
+                });
             for (key, value, color) in [
-                ("CPU".to_string(), percent(r.cpu), COLORS[0]),
-                (mem, memory(r), COLORS[1]),
-                ("GPU".to_string(), percent(r.gpu), COLORS[4]),
-                (threads, number(r.threads), INK),
-                (self.parent.clone(), number(r.parent), INK),
+                ("CPU".to_string(), percent(r.cpu), p.colors[0]),
+                (mem, memory(r), p.colors[1]),
+                ("GPU".to_string(), percent(r.gpu), p.colors[4]),
+                (threads, number(r.threads), p.ink),
+                (self.parent.clone(), number(r.parent), p.ink),
             ] {
                 detail = detail.child(
                     horizontal()
                         .justify_between()
                         .border_t_1()
-                        .border_color(rgb(EDGE))
+                        .border_color(rgb(p.edge))
                         .pt_3()
-                        .child(div().text_color(rgb(MUTED)).child(key))
+                        .child(div().text_color(rgb(p.muted)).child(key))
                         .child(div().text_color(rgb(color)).child(value)),
                 );
-                if color == COLORS[0] || color == COLORS[1] {
-                    let index = usize::from(color == COLORS[1]);
+                if color == p.colors[0] || color == p.colors[1] {
+                    let index = usize::from(color == p.colors[1]);
                     let samples: Vec<_> = self.trace.iter().map(|v| v[index]).collect();
                     let limit = samples.iter().flatten().copied().fold(1., f64::max) * 1.1;
                     detail = detail.child(
                         div()
-                            .h(px(72.))
+                            .h(theme::spx(72.))
                             .flex_shrink_0()
                             .child(chart(samples, color, limit, true)),
                     );
                 }
             }
-            if let Some(p) = s.rows.iter().find(|p| Some(p.pid as u64) == r.parent) {
+            if let Some(parent_row) = s.rows.iter().find(|row| Some(row.pid as u64) == r.parent) {
                 detail = detail.child(
                     div()
                         .text_right()
                         .truncate()
-                        .text_color(rgb(MUTED))
-                        .child(p.name.clone()),
+                        .text_color(rgb(p.muted))
+                        .child(parent_row.name.clone()),
                 );
             }
         }
@@ -1095,18 +1403,63 @@ impl Monitor {
             detail = self.overview(cx);
         }
 
-        if indices.is_empty() {
+        if entries.is_empty() {
+            let empty_body = if has_hidden_system_process_match(
+                &s.rows,
+                self.view.hide_system,
+                &self.app_settings.hide_rules,
+                &self.view.query,
+            ) {
+                column()
+                    .p_4()
+                    .gap_3()
+                    .items_start()
+                    .child(
+                        div()
+                            .text_color(rgb(p.muted))
+                            .child(label(&self.processes_l10n["visibility"]["empty"])),
+                    )
+                    .child(
+                        div()
+                            .id("clear-process-visibility")
+                            .cursor_pointer()
+                            .px_3()
+                            .py(theme::spx(5.))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(p.edge_strong))
+                            .bg(gpui::rgba(p.button_bg_rgba))
+                            .hover(move |h| h.bg(rgb(p.button_hover)))
+                            .text_size(theme::fpx(12.))
+                            .text_color(rgb(p.blue))
+                            .child(label(&self.processes_l10n["visibility"]["clear"]))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.view.hide_system = false;
+                                this.view.hide_idle = false;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .p_4()
+                    .truncate()
+                    .text_color(rgb(p.muted))
+                    .child(self.empty.replace("{query}", &self.view.query))
+                    .into_any_element()
+            };
             return content
                 .child(
-                    column().flex_1().min_w_0().h_full().child(head).child(
-                        div()
-                            .p_4()
-                            .truncate()
-                            .child(self.empty.replace("{query}", &self.view.query)),
-                    ),
+                    column()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(head)
+                        .child(empty_body),
                 )
                 .when(wide, |d| d.child(detail));
         }
+
         let view = cx.entity().downgrade();
         let apps = self.view.apps;
         let expanded = self.view.expanded.clone();
@@ -1115,147 +1468,442 @@ impl Monitor {
         let icons = self.icons.clone();
         let icon_cache = self.icon_cache.clone();
         let logo = self.logo.clone();
-        let list = uniform_list("processes", indices.len(), move |range, _, _| {
+        let user_group_tmpl = label(&self.processes_l10n["userGroup"]);
+        let leak_enabled = self.app_settings.resource_leak_alert;
+        let leak_fd_label = label(&self.processes_l10n["leak"]["fd"]);
+        let leak_fd_tip = label(&self.processes_l10n["leak"]["fdTip"]);
+        let leak_child_label = label(&self.processes_l10n["leak"]["children"]);
+        let leak_child_tip = label(&self.processes_l10n["leak"]["childrenTip"]);
+        let badges_cfg = self.app_settings.name_badges;
+        let badge_root = label(&self.processes_l10n["badges"]["root"]);
+        let badge_suspended = label(&self.processes_l10n["badges"]["suspended"]);
+        let badge_zombie = label(&self.processes_l10n["badges"]["zombie"]);
+        let badge_flatpak = label(&self.processes_l10n["badges"]["flatpak"]);
+        let badge_snap = label(&self.processes_l10n["badges"]["snap"]);
+        let badge_container = label(&self.processes_l10n["badges"]["container"]);
+        let badge_wine = label(&self.processes_l10n["badges"]["wine"]);
+        let badge_service = label(&self.processes_l10n["badges"]["service"]);
+        let badge_kernel = label(&self.processes_l10n["badges"]["kernel"]);
+        let leak_alerts: std::collections::HashMap<(u32, u64), crate::leak::LeakAlert> =
+            if leak_enabled {
+                entries
+                    .iter()
+                    .filter_map(|e| match e {
+                        GroupedEntry::Process(entry) => {
+                            let r = &s.rows[entry.index];
+                            let id = (r.pid, r.start);
+                            self.leak_tracker.alert(id).map(|alert| (id, alert))
+                        }
+                        GroupedEntry::UserHeader { .. } => None,
+                    })
+                    .collect()
+            } else {
+                Default::default()
+            };
+        let ids_tail: Vec<usize> = ids.iter().skip(1).copied().collect();
+
+        let list = uniform_list("processes", entries.len(), move |range, _, _| {
             range
-                .map(|i| {
-                    let entry = &indices[i];
-                    let r = &s.rows[entry.index];
-                    let toggle = view.clone();
-                    let icon = if r.pid == std::process::id() {
-                        Some(img(logo.clone()))
-                    } else {
-                        icons
-                            .get(&r.name.to_lowercase())
-                            .map(|path| img(path.clone()).image_cache(&icon_cache))
-                    };
-                    let branch = entry.branch;
-                    let name = r.name.clone();
-                    let folded = if apps {
-                        !expanded.contains(&name)
-                    } else {
-                        collapsed.contains(&(r.pid, r.start))
-                    };
-                    let id = (r.pid, r.start);
-                    let view = view.clone();
-                    horizontal()
-                        .id(("pid", r.pid as usize))
-                        .h(px(30.))
-                        .w_full()
-                        .px(px(6.))
-                        .when(selected == Some(id), |d| d.bg(rgb(0xd9ecfc)))
-                        .when(selected != Some(id), |d| d.hover(|d| d.bg(rgb(0xe9eff2))))
-                        .cursor_pointer()
-                        .child(
-                            cell(0)
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .when(tree, |d| {
-                                    d.pl(px(entry.depth.min(10) as f32 * 15.)).child(
+                .map(|i| match &entries[i] {
+                    GroupedEntry::UserHeader {
+                        user,
+                        count,
+                        cpu,
+                        rss_kib,
+                        collapsed,
+                    } => {
+                        let toggle = view.clone();
+                        let user_name = user.clone();
+                        let label_text = user_group_tmpl
+                            .replace("{user}", user)
+                            .replace("{count}", &count.to_string());
+                        let cpu_val = *cpu;
+                        let rss_val = *rss_kib;
+                        let is_collapsed = *collapsed;
+                        horizontal()
+                            .id(("user-hdr", i))
+                            .h(theme::row_height(30.))
+                            .w_full()
+                            .px(theme::spx(6.))
+                            .bg(rgb(p.table_header_bg))
+                            .border_b_1()
+                            .border_color(rgb(p.edge))
+                            .hover(move |d| d.bg(rgb(p.row_hover)))
+                            .cursor_pointer()
+                            .child(
+                                cell(0)
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(surface::glyph_colored(
+                                        if is_collapsed {
+                                            "chevron_right"
+                                        } else {
+                                            "chevron_down"
+                                        },
+                                        13. * scale,
+                                        p.muted,
+                                    ))
+                                    .child(surface::glyph_colored("users", 14. * scale, p.muted))
+                                    .child(
                                         div()
-                                            .w(px(15.))
-                                            .flex_shrink_0()
-                                            .text_center()
-                                            .when(branch, |d| {
-                                                d.text_color(rgb(MUTED)).child(if folded {
-                                                    "›"
-                                                } else {
-                                                    "⌄"
-                                                })
-                                            })
-                                            .id(("branch", r.pid as usize))
-                                            .on_click(move |_, _, cx| {
-                                                if !branch {
-                                                    return;
-                                                }
-                                                cx.stop_propagation();
-                                                let _ = toggle.update(cx, |this, cx| {
-                                                    if apps {
-                                                        if !this.view.expanded.insert(name.clone())
-                                                        {
-                                                            this.view.expanded.remove(&name);
-                                                        }
-                                                    } else if !this.view.collapsed.insert(id) {
-                                                        this.view.collapsed.remove(&id);
-                                                    }
-                                                    cx.notify();
-                                                });
-                                            }),
-                                    )
-                                })
-                                .when(icon.is_none(), |d| {
-                                    d.child(
-                                        horizontal()
-                                            .justify_center()
-                                            .size(px(16.))
-                                            .flex_shrink_0()
-                                            .rounded_md()
-                                            .bg(rgb(0xe4ecf5))
-                                            .text_xs()
-                                            .text_color(rgb(COLORS[r.name.len() % 4]))
-                                            .child(
-                                                r.name
-                                                    .chars()
-                                                    .next()
-                                                    .unwrap_or('?')
-                                                    .to_uppercase()
-                                                    .to_string(),
-                                            ),
-                                    )
-                                })
-                                .when_some(icon, |d, image| {
-                                    d.child(image.size(px(16.)).flex_shrink_0())
-                                })
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .max_w(gpui::relative(0.6))
-                                        .truncate()
-                                        .child(r.name.clone()),
-                                )
-                                .when(apps && branch, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .rounded_full()
-                                            .px(px(6.))
-                                            .bg(rgb(0xeaf0f5))
-                                            .text_size(px(11.))
-                                            .child(entry.members.to_string()),
-                                    )
-                                })
-                                .child(
-                                    div().truncate().text_color(rgb(0x8c93a8)).child(
-                                        r.executable
-                                            .rsplit('/')
-                                            .next()
-                                            .filter(|n| !n.is_empty() && *n != r.name)
-                                            .unwrap_or_else(|| {
-                                                if r.service.starts_with("user@")
-                                                    || r.service.len() > 50
-                                                {
-                                                    ""
-                                                } else {
-                                                    &r.service
-                                                }
-                                            })
-                                            .to_owned(),
+                                            .truncate()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(p.ink))
+                                            .child(label_text),
                                     ),
-                                ),
-                        )
-                        .children(ids.iter().skip(1).map(|&i| columns::reading(r, i)))
-                        .on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.blur_search();
-                                this.trace.clear();
-                                this.selected = if this.selected == Some(id) {
-                                    None
-                                } else {
-                                    Some(id)
+                            )
+                            .children(ids_tail.iter().map(|&col_id| {
+                                let text = match col_id {
+                                    3 => {
+                                        if cpu_val == 0.0 {
+                                            "0%".into()
+                                        } else {
+                                            format!("{cpu_val:.1}%")
+                                        }
+                                    }
+                                    4 => format!("{:.1} MB", rss_val as f64 * 0.001024),
+                                    _ => String::new(),
                                 };
-                                cx.notify();
-                            });
-                        })
+                                cell(col_id)
+                                    .line_height(theme::fpx(20.))
+                                    .text_size(theme::fpx(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child(text)
+                            }))
+                            .on_click(move |_, _, cx| {
+                                let _ = toggle.update(cx, |this, cx| {
+                                    if !this.view.collapsed_users.insert(user_name.clone()) {
+                                        this.view.collapsed_users.remove(&user_name);
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .into_any_element()
+                    }
+                    GroupedEntry::Process(entry) => {
+                        let r = &s.rows[entry.index];
+                        let toggle = view.clone();
+                        let icon = if r.pid == std::process::id() {
+                            Some(img(logo.clone()))
+                        } else {
+                            icons
+                                .get(&r.name.to_lowercase())
+                                .map(|path| img(path.clone()).image_cache(&icon_cache))
+                        };
+                        let branch = entry.branch;
+                        let name = r.name.clone();
+                        let folded = if apps {
+                            !expanded.contains(&name)
+                        } else {
+                            collapsed.contains(&(r.pid, r.start))
+                        };
+                        let id = (r.pid, r.start);
+                        let row_view = view.clone();
+                        let ctx_view = view.clone();
+                        let row_uid = r.uid.unwrap_or(u32::MAX);
+                        let row_name = r.name.clone();
+                        let group_targets = if apps && branch {
+                            let user_key = if group_by_user {
+                                process_user_display(r)
+                            } else {
+                                String::new()
+                            };
+                            group_targets_by_name
+                                .get(&(user_key, r.name.clone()))
+                                .cloned()
+                                .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        let alert = leak_alerts.get(&id).copied();
+
+                        let mut badge_pills: Vec<gpui::AnyElement> = Vec::new();
+                        if badges_cfg.elevated && r.badges.has(ProcessBadges::ELEVATED) {
+                            badge_pills.push(
+                                process_pill(
+                                    badge_root.clone(),
+                                    p.badge_root_bg,
+                                    p.badge_root_fg,
+                                    None,
+                                )
+                                .into_any_element(),
+                            );
+                        }
+                        if badges_cfg.suspended {
+                            if r.badges.has(ProcessBadges::ZOMBIE) {
+                                badge_pills.push(
+                                    process_pill(
+                                        badge_zombie.clone(),
+                                        p.badge_warn_bg,
+                                        p.badge_warn_fg,
+                                        None,
+                                    )
+                                    .into_any_element(),
+                                );
+                            }
+                            if r.badges.has(ProcessBadges::SUSPENDED) {
+                                badge_pills.push(
+                                    process_pill(
+                                        badge_suspended.clone(),
+                                        p.badge_warn_bg,
+                                        p.badge_warn_fg,
+                                        None,
+                                    )
+                                    .into_any_element(),
+                                );
+                            }
+                        }
+                        if badges_cfg.sandbox {
+                            if r.badges.has(ProcessBadges::FLATPAK) {
+                                badge_pills.push(
+                                    process_pill(
+                                        badge_flatpak.clone(),
+                                        p.badge_info_bg,
+                                        p.badge_info_fg,
+                                        None,
+                                    )
+                                    .into_any_element(),
+                                );
+                            }
+                            if r.badges.has(ProcessBadges::SNAP) {
+                                badge_pills.push(
+                                    process_pill(
+                                        badge_snap.clone(),
+                                        p.badge_info_bg,
+                                        p.badge_info_fg,
+                                        None,
+                                    )
+                                    .into_any_element(),
+                                );
+                            }
+                            if r.badges.has(ProcessBadges::CONTAINER) {
+                                badge_pills.push(
+                                    process_pill(
+                                        badge_container.clone(),
+                                        p.badge_info_bg,
+                                        p.badge_info_fg,
+                                        None,
+                                    )
+                                    .into_any_element(),
+                                );
+                            }
+                            if r.badges.has(ProcessBadges::WINE) {
+                                badge_pills.push(
+                                    process_pill(
+                                        badge_wine.clone(),
+                                        p.badge_info_bg,
+                                        p.badge_info_fg,
+                                        None,
+                                    )
+                                    .into_any_element(),
+                                );
+                            }
+                        }
+                        if badges_cfg.service {
+                            if r.badges.has(ProcessBadges::SERVICE) {
+                                badge_pills.push(
+                                    process_pill(
+                                        badge_service.clone(),
+                                        p.badge_neutral_bg,
+                                        p.badge_neutral_fg,
+                                        None,
+                                    )
+                                    .into_any_element(),
+                                );
+                            }
+                            if r.badges.has(ProcessBadges::KERNEL) {
+                                badge_pills.push(
+                                    process_pill(
+                                        badge_kernel.clone(),
+                                        p.badge_neutral_bg,
+                                        p.badge_neutral_fg,
+                                        None,
+                                    )
+                                    .into_any_element(),
+                                );
+                            }
+                        }
+                        if let Some(alert) = alert {
+                            if let Some((current, delta)) = alert.fd_leak {
+                                let tip = leak_fd_tip
+                                    .replace("{current}", &current.to_string())
+                                    .replace("{delta}", &delta.to_string());
+                                badge_pills.push(
+                                    leak_pill(
+                                        ("leak-fd", r.pid as usize),
+                                        leak_fd_label.clone(),
+                                        tip,
+                                        p,
+                                    )
+                                    .into_any_element(),
+                                );
+                            }
+                            if let Some((children, zombies)) = alert.child_leak {
+                                let tip = leak_child_tip
+                                    .replace("{children}", &children.to_string())
+                                    .replace("{zombies}", &zombies.to_string());
+                                badge_pills.push(
+                                    leak_pill(
+                                        ("leak-child", r.pid as usize),
+                                        leak_child_label.clone(),
+                                        tip,
+                                        p,
+                                    )
+                                    .into_any_element(),
+                                );
+                            }
+                        }
+
+                        horizontal()
+                            .id(("pid", r.pid as usize))
+                            .h(theme::row_height(30.))
+                            .w_full()
+                            .px(theme::spx(6.))
+                            .when(selected == Some(id), |d| d.bg(rgb(p.row_selected)))
+                            .when(selected != Some(id), |d| {
+                                d.hover(move |d| d.bg(rgb(p.row_hover)))
+                            })
+                            .cursor_pointer()
+                            .child(
+                                cell(0)
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(group_by_user, |d| d.pl(theme::spx(12.)))
+                                    .when(tree, |d| {
+                                        d.pl(theme::spx(entry.depth.min(10) as f32 * 15.)).child(
+                                            div()
+                                                .w(theme::spx(15.))
+                                                .flex_shrink_0()
+                                                .text_center()
+                                                .when(branch, |d| {
+                                                    d.text_color(rgb(p.muted)).child(if folded {
+                                                        "›"
+                                                    } else {
+                                                        "⌄"
+                                                    })
+                                                })
+                                                .id(("branch", r.pid as usize))
+                                                .on_click(move |_, _, cx| {
+                                                    if !branch {
+                                                        return;
+                                                    }
+                                                    cx.stop_propagation();
+                                                    let _ = toggle.update(cx, |this, cx| {
+                                                        if apps {
+                                                            if !this
+                                                                .view
+                                                                .expanded
+                                                                .insert(name.clone())
+                                                            {
+                                                                this.view.expanded.remove(&name);
+                                                            }
+                                                        } else if !this.view.collapsed.insert(id) {
+                                                            this.view.collapsed.remove(&id);
+                                                        }
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                    })
+                                    .when(icon.is_none(), |d| {
+                                        d.child(
+                                            horizontal()
+                                                .justify_center()
+                                                .size(theme::spx(16.))
+                                                .flex_shrink_0()
+                                                .rounded_md()
+                                                .bg(rgb(p.surface_muted))
+                                                .text_size(theme::fpx(11.))
+                                                .text_color(rgb(p.colors[r.name.len() % 4]))
+                                                .child(
+                                                    r.name
+                                                        .chars()
+                                                        .next()
+                                                        .unwrap_or('?')
+                                                        .to_uppercase()
+                                                        .to_string(),
+                                                ),
+                                        )
+                                    })
+                                    .when_some(icon, |d, image| {
+                                        d.child(image.size(theme::spx(16.)).flex_shrink_0())
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .max_w(gpui::relative(0.6))
+                                            .truncate()
+                                            .child(r.name.clone()),
+                                    )
+                                    .when(apps && branch, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .rounded_full()
+                                                .px(theme::spx(6.))
+                                                .bg(rgb(p.surface_pill))
+                                                .text_size(theme::fpx(11.))
+                                                .text_color(rgb(p.ink))
+                                                .child(entry.members.to_string()),
+                                        )
+                                    })
+                                    .children(badge_pills)
+                                    .child(
+                                        div().truncate().text_color(rgb(p.subtle)).child(
+                                            r.executable
+                                                .rsplit('/')
+                                                .next()
+                                                .filter(|n| !n.is_empty() && *n != r.name)
+                                                .unwrap_or_else(|| {
+                                                    if r.service.starts_with("user@")
+                                                        || r.service.len() > 50
+                                                    {
+                                                        ""
+                                                    } else {
+                                                        &r.service
+                                                    }
+                                                })
+                                                .to_owned(),
+                                        ),
+                                    ),
+                            )
+                            .children(ids_tail.iter().map(|&col_id| columns::reading(r, col_id)))
+                            .on_click(move |_, _, cx| {
+                                let _ = row_view.update(cx, |this, cx| {
+                                    this.blur_search();
+                                    this.process_context_menu = None;
+                                    this.trace.clear();
+                                    this.selected = if this.selected == Some(id) {
+                                        None
+                                    } else {
+                                        Some(id)
+                                    };
+                                    cx.notify();
+                                });
+                            })
+                            .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                                cx.stop_propagation();
+                                let _ = ctx_view.update(cx, |this, cx| {
+                                    this.blur_search();
+                                    if this.selected != Some(id) {
+                                        this.trace.clear();
+                                        this.selected = Some(id);
+                                    }
+                                    this.process_context_menu = Some(ProcessContextMenu {
+                                        pid: id.0,
+                                        start: id.1,
+                                        name: row_name.clone(),
+                                        uid: row_uid,
+                                        group_targets: group_targets.clone(),
+                                        position: event.position,
+                                    });
+                                    cx.notify();
+                                });
+                            })
+                            .into_any_element()
+                    }
                 })
                 .collect()
         })
@@ -1288,6 +1936,161 @@ impl Monitor {
                 ),
         );
         content.when(wide, |d| d.child(detail))
+    }
+
+    fn process_context_menu_view(
+        &self,
+        menu: ProcessContextMenu,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = theme::palette();
+        let scale = theme::ui_scale();
+        let viewport = window.viewport_size();
+        let vw = f32::from(viewport.width);
+        let vh = f32::from(viewport.height);
+        let menu_w = services_page::MENU_WIDTH * scale;
+        let has_group = menu.group_targets.len() > 1;
+        let row_count = if has_group { 3 } else { 2 };
+        let est_h = row_count as f32 * (30. * scale) + 18. * scale;
+        let left = f32::from(menu.position.x)
+            .min(vw - menu_w - 14. * scale)
+            .max(14. * scale);
+        let top = f32::from(menu.position.y)
+            .min(vh - est_h - 14. * scale)
+            .max(14. * scale);
+        let busy = self.connections_ui.busy;
+
+        let single_target = EndProcessTarget {
+            pid: menu.pid,
+            start_time: menu.start,
+            name: menu.name.clone(),
+            uid: menu.uid,
+        };
+        let end_name = menu.name.clone();
+        let end_all_name = menu.name.clone();
+        let group_targets = menu.group_targets.clone();
+        let copy_name = menu.name.clone();
+        let copy_label = label(&self.processes_l10n["menu"]["copyColumn"])
+            .replace("{column}", &label(&self.columns["name"]["label"]));
+
+        let mut panel = column()
+            .id("proc-context-menu")
+            .absolute()
+            .top(px(top))
+            .left(px(left))
+            .w(px(menu_w))
+            .p_1()
+            .occlude()
+            .bg(rgb(p.menu_bg))
+            .border_1()
+            .border_color(rgb(p.edge_strong))
+            .rounded_lg()
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.process_context_menu = None;
+                cx.notify();
+            }));
+
+        panel = panel.child({
+            let mut row = horizontal()
+                .id(("proc-ctx", 0usize))
+                .h(theme::row_height(30.))
+                .px_2()
+                .gap_2()
+                .rounded_md()
+                .text_size(theme::fpx(12.5))
+                .text_color(rgb(if busy { p.disabled } else { p.red }))
+                .child(surface::glyph_colored(
+                    "end_circle",
+                    14. * scale,
+                    if busy { p.disabled } else { p.red },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .child(label(&self.common["endProcess"])),
+                );
+            if !busy {
+                row = row
+                    .cursor_pointer()
+                    .hover(move |h| h.bg(rgb(p.menu_hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.request_end_process(end_name.clone(), vec![single_target.clone()], cx);
+                    }));
+            }
+            row
+        });
+
+        if has_group {
+            panel = panel.child({
+                let mut row = horizontal()
+                    .id(("proc-ctx", 1usize))
+                    .h(theme::row_height(30.))
+                    .px_2()
+                    .gap_2()
+                    .rounded_md()
+                    .text_size(theme::fpx(12.5))
+                    .text_color(rgb(if busy { p.disabled } else { p.red }))
+                    .child(surface::glyph_colored(
+                        "end_circle",
+                        14. * scale,
+                        if busy { p.disabled } else { p.red },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .child(label(&self.actions_l10n["endAll"])),
+                    );
+                if !busy {
+                    row = row
+                        .cursor_pointer()
+                        .hover(move |h| h.bg(rgb(p.menu_hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.request_end_process(
+                                end_all_name.clone(),
+                                group_targets.clone(),
+                                cx,
+                            );
+                        }));
+                }
+                row
+            });
+        }
+
+        panel = panel
+            .child(
+                div()
+                    .h(px(1.))
+                    .my(theme::spx(4.))
+                    .mx(theme::spx(6.))
+                    .bg(rgb(p.edge)),
+            )
+            .child(
+                horizontal()
+                    .id(("proc-ctx", 2usize))
+                    .h(theme::row_height(30.))
+                    .px_2()
+                    .gap_2()
+                    .rounded_md()
+                    .text_size(theme::fpx(12.5))
+                    .text_color(rgb(p.ink))
+                    .cursor_pointer()
+                    .hover(move |h| h.bg(rgb(p.menu_hover)))
+                    .child(surface::glyph_colored("copy", 14. * scale, p.ink))
+                    .child(div().flex_1().truncate().child(copy_label))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.process_context_menu = None;
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_name.clone()));
+                        let what = label(&this.actions_l10n["copyWhat"]["name"]);
+                        let msg = label(&this.actions_l10n["copied"]).replace("{what}", &what);
+                        this.show_toast(msg, false, cx);
+                    })),
+            );
+
+        panel
     }
 }
 
@@ -1335,6 +2138,9 @@ impl Monitor {
     }
 
     fn switch_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page == Page::Settings && page != Page::Settings {
+            self.commit_settings_number_input(cx);
+        }
         if self.page == Page::History && page != Page::History {
             self.history_ui.release_caches();
             crate::memory_tuning::trim_throttled(Duration::from_secs(5));
@@ -1348,6 +2154,7 @@ impl Monitor {
                 .update(cx, |cache, cx| cache.trim_to(32, cx));
         }
         self.page = page;
+        self.process_context_menu = None;
         self.components_ui.clear_transient();
         self.settings_ui.clear_transient();
         self.history_ui.close_menu();
@@ -1494,7 +2301,10 @@ impl Monitor {
                     };
                     let msg = label(&this.services_l10n["failed"][key])
                         .replace("{name}", &display_name)
-                        .replace("{error}", &err.message());
+                        .replace(
+                            "{error}",
+                            &err.localized_message(&this.common, &this.services_l10n),
+                        );
                     this.show_toast(msg, true, cx);
                 }
                 this.refresh_services(true, cx);
@@ -1531,7 +2341,10 @@ impl Monitor {
                 if let Err(err) = res {
                     let msg = label(&this.services_l10n["failed"]["startType"])
                         .replace("{name}", &display_name)
-                        .replace("{error}", &err.message());
+                        .replace(
+                            "{error}",
+                            &err.localized_message(&this.common, &this.services_l10n),
+                        );
                     this.show_toast(msg, true, cx);
                 }
                 this.refresh_services(true, cx);
@@ -1576,7 +2389,8 @@ impl Monitor {
                     Err(err) => {
                         let msg = match err {
                             ActionError::AccessDenied(_) => {
-                                DELETE_ACCESS_DENIED_TMPL.replace("{name}", &display_name)
+                                label(&this.services_l10n["delete"]["error"]["accessDenied"])
+                                    .replace("{name}", &display_name)
                             }
                             ActionError::NotFound => {
                                 label(&this.services_l10n["delete"]["error"]["notFound"])
@@ -1584,7 +2398,10 @@ impl Monitor {
                             }
                             _ => label(&this.services_l10n["delete"]["error"]["generic"])
                                 .replace("{name}", &display_name)
-                                .replace("{error}", &err.message()),
+                                .replace(
+                                    "{error}",
+                                    &err.localized_message(&this.common, &this.services_l10n),
+                                ),
                         };
                         this.show_toast(msg, true, cx);
                     }
@@ -1675,7 +2492,12 @@ impl Monitor {
                 this.startup_ui.busy = false;
                 if let Err(err) = res {
                     let is_error = !matches!(err, ActionError::AuthCancelled);
-                    let msg = startup_toggle_error_message(&item.name, &err);
+                    let msg = startup_toggle_error_message(
+                        &item.name,
+                        &err,
+                        &this.startup_l10n,
+                        &this.common,
+                    );
                     this.show_toast(msg, is_error, cx);
                 }
                 this.refresh_startup(true, cx);
@@ -1711,7 +2533,12 @@ impl Monitor {
                     }
                     Err(err) => {
                         let is_error = !matches!(err, ActionError::AuthCancelled);
-                        let msg = startup_delete_error_message(&item, &err);
+                        let msg = startup_delete_error_message(
+                            &item,
+                            &err,
+                            &this.startup_l10n,
+                            &this.common,
+                        );
                         this.show_toast(msg, is_error, cx);
                     }
                 }
@@ -1730,8 +2557,10 @@ impl Monitor {
                 .await;
             if let Err(err) = res {
                 let _ = view.update(cx, |this, cx| {
-                    let msg = label(&this.common["openFileLocationFailed"])
-                        .replace("{error}", &err.message());
+                    let msg = label(&this.common["openFileLocationFailed"]).replace(
+                        "{error}",
+                        &err.localized_message(&this.common, &this.services_l10n),
+                    );
                     this.show_toast(msg, true, cx);
                 });
             }
@@ -1762,11 +2591,12 @@ impl Monitor {
                     .iter()
                     .any(|it| it.row_key == *row_key),
                 connections_page::ConnectionMenuTarget::Group { app_key } => {
-                    !connections_page::group_members_for_menu(
+                    !connections_page::group_members_for_menu_with_rules(
                         &self.connections_ui.snapshot.items,
                         app_key,
                         &self.connections_ui.marks,
                         self.connections_ui.hide_system,
+                        &self.app_settings.hide_rules,
                         self.connections_ui.protocol_filter,
                         self.connections_ui.state_filter,
                         &self.connections_ui.query,
@@ -1837,14 +2667,17 @@ impl Monitor {
                 if let Err(err) = res {
                     let is_error = !matches!(err, CloseConnectionError::AuthCancelled);
                     let msg = if matches!(err, CloseConnectionError::AuthCancelled) {
-                        err.message()
+                        err.localized_message(&this.common, &this.connections_l10n)
                     } else {
                         let local = item.format_local_endpoint();
                         let remote = item.format_remote_endpoint().unwrap_or_default();
                         label(&this.connections_l10n["close"]["failed"])
                             .replace("{local}", &local)
                             .replace("{remote}", &remote)
-                            .replace("{error}", &err.message())
+                            .replace(
+                                "{error}",
+                                &err.localized_message(&this.common, &this.connections_l10n),
+                            )
                     };
                     this.show_toast(msg, is_error, cx);
                 }
@@ -1852,6 +2685,25 @@ impl Monitor {
             });
         })
         .detach();
+    }
+
+    fn request_end_process(
+        &mut self,
+        name: String,
+        targets: Vec<EndProcessTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connections_ui.busy || targets.is_empty() {
+            return;
+        }
+        self.process_context_menu = None;
+        if self.app_settings.confirm_end_process {
+            self.connections_ui.end_modal =
+                Some(connections_page::EndProcessModal { name, targets });
+            cx.notify();
+        } else {
+            self.run_end_processes(name, targets, cx);
+        }
     }
 
     fn run_end_processes(
@@ -1870,6 +2722,7 @@ impl Monitor {
             let single = targets.len() == 1;
             if single {
                 let target = targets[0].clone();
+                let target_id = (target.pid, target.start_time);
                 let res = cx
                     .background_executor()
                     .spawn(async move { crate::connections::end_process(&target) })
@@ -1879,23 +2732,41 @@ impl Monitor {
                     this.connections_ui.end_modal = None;
                     match res {
                         Ok(()) => {
+                            if this.selected == Some(target_id) {
+                                this.selected = None;
+                                this.trace.clear();
+                            }
                             let msg =
                                 label(&this.actions_l10n["end"]["done"]).replace("{name}", &name);
                             this.show_toast(msg, false, cx);
                         }
                         Err(EndProcessError::AuthCancelled) => {
-                            this.show_toast(EndProcessError::AuthCancelled.message(), false, cx);
+                            this.show_toast(
+                                EndProcessError::AuthCancelled
+                                    .localized_message(&this.common, &this.actions_l10n),
+                                false,
+                                cx,
+                            );
                         }
                         Err(err) => {
                             let msg = label(&this.actions_l10n["end"]["failed"])
                                 .replace("{name}", &name)
-                                .replace("{error}", &err.message());
+                                .replace(
+                                    "{error}",
+                                    &err.localized_message(&this.common, &this.actions_l10n),
+                                );
                             this.show_toast(msg, true, cx);
                         }
                     }
-                    this.refresh_connections(true, cx);
+                    if this.page == Page::Connections {
+                        this.refresh_connections(true, cx);
+                    } else {
+                        cx.notify();
+                    }
                 });
             } else {
+                let target_ids: Vec<(u32, u64)> =
+                    targets.iter().map(|t| (t.pid, t.start_time)).collect();
                 let report = cx
                     .background_executor()
                     .spawn(async move { crate::connections::end_processes(&targets) })
@@ -1904,18 +2775,27 @@ impl Monitor {
                     this.connections_ui.busy = false;
                     this.connections_ui.end_modal = None;
                     if report.failed == 0 {
+                        if this.selected.is_some_and(|sel| target_ids.contains(&sel)) {
+                            this.selected = None;
+                            this.trace.clear();
+                        }
                         let msg = label(&this.actions_l10n["endGroup"]["done"])
                             .replace("{name}", &name)
                             .replace("{count}", &report.ended.to_string());
                         this.show_toast(msg, false, cx);
                     } else if report.ended == 0 {
                         if matches!(report.first_error, Some(EndProcessError::AuthCancelled)) {
-                            this.show_toast(EndProcessError::AuthCancelled.message(), false, cx);
+                            this.show_toast(
+                                EndProcessError::AuthCancelled
+                                    .localized_message(&this.common, &this.actions_l10n),
+                                false,
+                                cx,
+                            );
                         } else {
-                            let err_msg = report
-                                .first_error
-                                .as_ref()
-                                .map_or_else(|| "操作失败".to_owned(), EndProcessError::message);
+                            let err_msg = report.first_error.as_ref().map_or_else(
+                                || label(&this.common["errors"]["actionFailed"]),
+                                |err| err.localized_message(&this.common, &this.actions_l10n),
+                            );
                             let msg = label(&this.actions_l10n["end"]["failed"])
                                 .replace("{name}", &name)
                                 .replace("{error}", &err_msg);
@@ -1923,15 +2803,19 @@ impl Monitor {
                         }
                     } else {
                         let err_msg = report.first_error.as_ref().map_or_else(
-                            || "部分进程未能结束".to_owned(),
-                            EndProcessError::message,
+                            || label(&this.actions_l10n["endError"]["partialFailed"]),
+                            |err| err.localized_message(&this.common, &this.actions_l10n),
                         );
                         let msg = label(&this.actions_l10n["endGroup"]["partial"])
                             .replace("{error}", &err_msg)
                             .replace("{count}", &report.failed.to_string());
                         this.show_toast(msg, true, cx);
                     }
-                    this.refresh_connections(true, cx);
+                    if this.page == Page::Connections {
+                        this.refresh_connections(true, cx);
+                    } else {
+                        cx.notify();
+                    }
                 });
             }
         })
@@ -1939,12 +2823,17 @@ impl Monitor {
     }
 
     fn reveal_process(&mut self, pid: u32, cx: &mut Context<Self>) {
-        let Some((name, start, rss_kib)) = self
-            .sample
-            .rows
-            .iter()
-            .find(|r| r.pid == pid)
-            .map(|r| (r.name.clone(), r.start, r.rss_kib))
+        let Some((name, executable, is_system, start, rss_kib, user_display)) =
+            self.sample.rows.iter().find(|r| r.pid == pid).map(|r| {
+                (
+                    r.name.clone(),
+                    r.executable.clone(),
+                    r.is_system,
+                    r.start,
+                    r.rss_kib,
+                    process_user_display(r),
+                )
+            })
         else {
             let msg = label(&self.processes_l10n["pidExited"]).replace("{pid}", &pid.to_string());
             self.show_toast(msg, true, cx);
@@ -1952,6 +2841,7 @@ impl Monitor {
         };
 
         self.page = Page::Processes;
+        self.process_context_menu = None;
         self.services_ui.clear_transient();
         self.startup_ui.clear_transient();
         self.connections_ui.clear_transient();
@@ -1967,11 +2857,23 @@ impl Monitor {
         if rss_kib.is_none() {
             self.view.hide_idle = false;
         }
+        if self.view.hide_system
+            && self
+                .app_settings
+                .hide_rules
+                .should_hide(&name, &executable, is_system)
+        {
+            self.view.hide_system = false;
+        }
         if self.view.apps {
             self.view.expanded.insert(name);
         }
         if self.view.tree {
             self.view.collapsed.clear();
+        }
+        let group_by_user = self.group_by_user_active();
+        if group_by_user {
+            self.view.collapsed_users.remove(&user_display);
         }
         self.selected = Some((pid, start));
         self.trace.clear();
@@ -1982,10 +2884,24 @@ impl Monitor {
         if self.view.hide_idle {
             sorted.retain(|&i| self.sample.rows[i].rss_kib.is_some());
         }
-        let entries = self.view.entries(&self.sample.rows, sorted);
-        if let Some(idx) = entries.iter().position(|e| {
-            let r = &self.sample.rows[e.index];
-            r.pid == pid && r.start == start
+        if self.view.hide_system {
+            sorted.retain(|&i| {
+                let r = &self.sample.rows[i];
+                !self
+                    .app_settings
+                    .hide_rules
+                    .should_hide(&r.name, &r.executable, r.is_system)
+            });
+        }
+        let entries = self
+            .view
+            .entries_grouped(&self.sample.rows, sorted, group_by_user);
+        if let Some(idx) = entries.iter().position(|e| match e {
+            GroupedEntry::Process(entry) => {
+                let r = &self.sample.rows[entry.index];
+                r.pid == pid && r.start == start
+            }
+            GroupedEntry::UserHeader { .. } => false,
         }) {
             self.scroll.scroll_to_item(idx, ScrollStrategy::Center);
         }
@@ -2198,9 +3114,13 @@ impl Monitor {
             cx.notify();
             return;
         }
+        if k.key == "escape" && self.page == Page::Settings && self.settings_ui.close_overlays() {
+            cx.notify();
+            return;
+        }
         if k.key == "escape"
-            && self.page == Page::Settings
-            && self.settings_ui.default_page_menu.take().is_some()
+            && self.page == Page::Processes
+            && self.process_context_menu.take().is_some()
         {
             cx.notify();
             return;
@@ -2594,6 +3514,22 @@ impl Monitor {
             return;
         }
 
+        if self.page == Page::Processes
+            && k.key == "delete"
+            && !k.modifiers.control
+            && !k.modifiers.alt
+            && !k.modifiers.platform
+            && !self.menu
+            && self.text_target().is_none()
+            && self.process_context_menu.is_none()
+            && self.connections_ui.end_modal.is_none()
+        {
+            if let Some((name, target)) = self.selected_visible_process_target() {
+                self.request_end_process(name, vec![target], cx);
+            }
+            return;
+        }
+
         if (k.modifiers.control && k.key == "f")
             || (self.page == Page::Processes
                 && !self.search
@@ -2602,6 +3538,13 @@ impl Monitor {
                 && !k.modifiers.platform
                 && k.key == "/")
         {
+            if self.page == Page::Settings {
+                if !self.settings_ui.has_overlay() {
+                    self.focus_search(cx);
+                    cx.notify();
+                }
+                return;
+            }
             self.components_ui.clear_transient();
             self.settings_ui.clear_transient();
             self.page = Page::Processes;
@@ -2711,6 +3654,11 @@ mod tests {
             parent: None,
             threads: None,
             rss_kib: Some(20),
+            uid: None,
+            user: String::new(),
+            is_system: false,
+            state: 'S',
+            badges: crate::sample::ProcessBadges::default(),
         };
         let rows = [row(9, None), row(3, Some(1.)), row(7, Some(5.))];
         assert_eq!(order(&rows, 3, true), [2, 1, 0]);
@@ -2774,6 +3722,141 @@ mod tests {
         assert_eq!(
             sanitize_window_size(size(px(1280.), px(800.))),
             size(px(1280.), px(800.))
+        );
+    }
+
+    #[test]
+    fn visible_process_target_respects_hide_query_tree_apps_and_user_collapse() {
+        let make_row =
+            |pid: u32, name: &str, user: &str, is_system: bool, parent: Option<u64>| Row {
+                io: [None; 3],
+                fds: None,
+                executable: format!("/usr/bin/{name}"),
+                service: String::new(),
+                pid,
+                start: pid as u64 * 10,
+                cpu: Some(1.0),
+                gpu: None,
+                name: name.to_owned(),
+                parent,
+                threads: Some(1),
+                rss_kib: Some(1024),
+                uid: Some(1000),
+                user: user.to_owned(),
+                is_system,
+                state: 'S',
+                badges: ProcessBadges::default(),
+            };
+        let rows = [
+            make_row(1, "systemd", "root", true, None),
+            make_row(10, "firefox", "alice", false, None),
+            make_row(11, "firefox", "alice", false, Some(10)),
+            make_row(20, "bash", "bob", false, None),
+        ];
+        let rules = crate::settings::ProcessHideRules::default();
+        let sorted = vec![0, 1, 2, 3];
+
+        // Hidden system process cannot be targeted when hide_system is enabled.
+        let mut view = View {
+            hide_system: true,
+            ..Default::default()
+        };
+        assert!(
+            resolve_selected_visible_process_target(
+                (1, 10),
+                &view,
+                &rows,
+                &rules,
+                sorted.clone(),
+                false,
+            )
+            .is_none()
+        );
+        assert!(has_hidden_system_process_match(
+            &rows, true, &rules, "systemd"
+        ));
+        assert!(!has_hidden_system_process_match(
+            &rows,
+            true,
+            &rules,
+            "nonexistent"
+        ));
+
+        // Filtered-out process cannot be targeted when query excludes it.
+        view.hide_system = false;
+        view.query = "bash".into();
+        assert!(
+            resolve_selected_visible_process_target(
+                (10, 100),
+                &view,
+                &rows,
+                &rules,
+                sorted.clone(),
+                false,
+            )
+            .is_none()
+        );
+        assert!(
+            resolve_selected_visible_process_target(
+                (20, 200),
+                &view,
+                &rows,
+                &rules,
+                sorted.clone(),
+                false,
+            )
+            .is_some()
+        );
+
+        // Collapsed tree branch hides descendant row.
+        view.query.clear();
+        view.tree = true;
+        view.collapsed.insert((10, 100));
+        assert!(
+            resolve_selected_visible_process_target(
+                (11, 110),
+                &view,
+                &rows,
+                &rules,
+                sorted.clone(),
+                false,
+            )
+            .is_none()
+        );
+
+        // Unexpanded apps group hides non-representative member row.
+        view.tree = false;
+        view.collapsed.clear();
+        view.apps = true;
+        assert!(
+            resolve_selected_visible_process_target(
+                (11, 110),
+                &view,
+                &rows,
+                &rules,
+                sorted.clone(),
+                false,
+            )
+            .is_none()
+        );
+        view.expanded.insert("firefox".into());
+        assert!(
+            resolve_selected_visible_process_target(
+                (11, 110),
+                &view,
+                &rows,
+                &rules,
+                sorted.clone(),
+                false,
+            )
+            .is_some()
+        );
+
+        // Collapsed user group hides member rows when grouped by user.
+        view.collapsed_users.insert("bob".into());
+        assert!(
+            resolve_selected_visible_process_target((20, 200), &view, &rows, &rules, sorted, true)
+                .is_none()
         );
     }
 }
@@ -2859,6 +3942,21 @@ fn show_or_open_main_window(
                 true
             });
             monitor_for_window.update(cx, |m, cx| {
+                m.window_dark = matches!(
+                    window.appearance(),
+                    gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                );
+                cx.observe_window_appearance(window, |this, window, cx| {
+                    let dark = matches!(
+                        window.appearance(),
+                        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                    );
+                    if this.window_dark != dark {
+                        this.window_dark = dark;
+                        cx.notify();
+                    }
+                })
+                .detach();
                 m.on_window_shown(cx);
                 m.focus.clone().focus(window, cx);
             });
@@ -2925,6 +4023,7 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
     Application::with_platform(gpui_platform_linux::current_platform(false))
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
+            let app_settings = crate::settings::AppSettings::load();
             let tray_runtime = crate::tray::start_services(&options, instance_lock);
             if tray_runtime.duplicate_instance {
                 tray_runtime.handle.shutdown();
@@ -2932,7 +4031,7 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
                 return;
             }
 
-            let monitor = cx.new(|cx| Monitor::new(tray_runtime.handle.clone(), cx));
+            let monitor = cx.new(|cx| Monitor::new(tray_runtime.handle.clone(), app_settings, cx));
             let display_monitor = monitor.downgrade();
             cx.observe_displays(move |_, cx| {
                 let monitor = display_monitor.clone();

@@ -1,0 +1,25 @@
+{
+  "endAll": "Tout terminer",
+  "end": {
+    "title": "Terminer {name} ?",
+    "body": "PID {pid}. Les données non enregistrées seront perdues.",
+    "done": "{name} terminé.",
+    "failed": "Impossible de terminer {name}. {error}"
+  },
+  "endGroup": {
+    "body": "Les {count} processus de {name} seront tous terminés. Les données non enregistrées seront perdues.",
+    "done": "{count} processus de {name} terminés.",
+    "partial": "{error} ({count} non terminé(s))"
+  },
+  "copied": "{what} copié.",
+  "copyWhat": {
+    "name": "Nom"
+  },
+  "endError": {
+    "refused": "Refus de terminer un processus système protégé ou le processus actuel",
+    "stale": "Le processus cible s'est déjà terminé ou le PID a été réutilisé",
+    "notFound": "Le processus s'est terminé ou n'existe pas",
+    "failed": "Impossible de terminer le processus",
+    "partialFailed": "Certains processus n'ont pas pu être terminés"
+  }
+}

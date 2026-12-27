@@ -1,0 +1,38 @@
+{
+  "page": {
+    "processes": "Процессы",
+    "performance": "Производительность",
+    "services": "Службы",
+    "startup": "Автозагрузка",
+    "network": "Соединения",
+    "history": "История",
+    "components": "Виджеты",
+    "settings": "Настройки",
+    "about": "О программе"
+  },
+  "elevation": {
+    "admin": "Администратор",
+    "standard": "Обычный"
+  },
+  "search": {
+    "processes": "Поиск по имени, PID, пути или службе"
+  },
+  "viewMode": {
+    "apps": {
+      "label": "По приложениям"
+    },
+    "tree": {
+      "label": "Дерево процессов"
+    },
+    "list": {
+      "label": "Список"
+    }
+  },
+  "status": {
+    "threads": "Потоки",
+    "cached": "Кэш",
+    "uptime": "Время работы",
+    "orderHeld": "Сортировка на паузе",
+    "interval": "Обновление раз в {seconds} с"
+  }
+}

@@ -1,4 +1,5 @@
-use super::surface::glyph;
+use super::surface::glyph_colored;
+use super::theme;
 use super::*;
 use crate::components::{self as c, Grouping, Layout, Metric, Reopen, Settings, Style, tr};
 use gpui::MouseButton;
@@ -66,19 +67,20 @@ impl ComponentsUi {
 }
 
 pub(super) fn notice_banner(text: impl Into<gpui::SharedString>, error: bool) -> gpui::Div {
+    let p = theme::palette();
     let (bg, border, fg) = if error {
-        (0xfef2f2, 0xf5c2c7, 0xb42318)
+        (rgb(p.red_bg), p.red_edge, p.red)
     } else {
-        (0xfffbeb, 0xfde68a, 0x92400e)
+        (gpui::rgba(p.blue_soft_rgba), p.edge, p.ink)
     };
     div()
         .rounded_md()
         .border_1()
         .border_color(rgb(border))
-        .bg(rgb(bg))
+        .bg(bg)
         .px_3()
         .py_2()
-        .text_size(px(12.))
+        .text_size(theme::fpx(12.))
         .text_color(rgb(fg))
         .child(text.into())
 }
@@ -161,23 +163,37 @@ impl Monitor {
         help: Option<&str>,
         content: gpui::AnyElement,
     ) -> gpui::Div {
+        let p = theme::palette();
         column()
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
             .border_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .rounded_lg()
             .p_3()
             .gap_2()
             .child(
-                horizontal().gap_2().child(glyph("panel", 18.)).child(
-                    column()
-                        .flex_1()
-                        .gap_1()
-                        .child(div().text_size(px(14.)).child(tr(key)))
-                        .when_some(help, |d, h| {
-                            d.child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(tr(h)))
-                        }),
-                ),
+                horizontal()
+                    .gap_2()
+                    .child(glyph_colored("panel", 18. * theme::ui_scale(), p.blue))
+                    .child(
+                        column()
+                            .flex_1()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(theme::fpx(14.))
+                                    .text_color(rgb(p.ink))
+                                    .child(tr(key)),
+                            )
+                            .when_some(help, |d, h| {
+                                d.child(
+                                    div()
+                                        .text_color(rgb(p.muted))
+                                        .text_size(theme::fpx(12.))
+                                        .child(tr(h)),
+                                )
+                            }),
+                    ),
             )
             .child(content)
     }
@@ -189,24 +205,37 @@ impl Monitor {
         value: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let p = theme::palette();
+        let (icon_id, icon_color) = if key == "desktop" {
+            ("monitor", p.ink)
+        } else {
+            ("panel", p.blue)
+        };
         horizontal()
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
             .border_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .rounded_lg()
             .p_3()
             .gap_3()
-            .child(glyph(
-                if key == "desktop" { "monitor" } else { "panel" },
-                19.,
-            ))
+            .child(glyph_colored(icon_id, 19. * theme::ui_scale(), icon_color))
             .child(
                 column()
                     .flex_1()
                     .gap_1()
-                    .child(tr(key))
+                    .child(
+                        div()
+                            .text_size(theme::fpx(13.))
+                            .text_color(rgb(p.ink))
+                            .child(tr(key)),
+                    )
                     .when_some(help, |d, h| {
-                        d.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(tr(h)))
+                        d.child(
+                            div()
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(p.muted))
+                                .child(tr(h)),
+                        )
                     }),
             )
             .child(
@@ -216,20 +245,25 @@ impl Monitor {
                     .cursor_pointer()
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_size(theme::fpx(12.))
+                            .text_color(rgb(p.muted))
                             .child(tr(if value { "on" } else { "off" })),
                     )
                     .child(
                         horizontal()
-                            .w(px(42.))
-                            .h(px(22.))
-                            .px(px(3.))
+                            .w(theme::spx(42.))
+                            .h(theme::spx(22.))
+                            .px(theme::spx(3.))
                             .rounded_full()
-                            .bg(rgb(if value { BLUE } else { 0xd2d7df }))
+                            .bg(rgb(if value { p.blue } else { p.toggle_off }))
                             .justify_start()
                             .when(value, |d| d.justify_end())
-                            .child(div().size(px(16.)).rounded_full().bg(rgb(0xffffff))),
+                            .child(
+                                div()
+                                    .size(theme::spx(16.))
+                                    .rounded_full()
+                                    .bg(rgb(p.on_accent)),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_components(
@@ -257,6 +291,7 @@ impl Monitor {
         selected: usize,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let p = theme::palette();
         let mut row = horizontal().gap_1();
         for (i, text) in choices.into_iter().enumerate() {
             row = row.child(
@@ -267,8 +302,14 @@ impl Monitor {
                     .rounded_md()
                     .cursor_pointer()
                     .border_1()
-                    .border_color(rgb(if i == selected { BLUE } else { EDGE }))
-                    .bg(rgb(if i == selected { 0xe2f0ff } else { 0xffffff }))
+                    .border_color(rgb(if i == selected { p.blue } else { p.edge }))
+                    .bg(if i == selected {
+                        gpui::rgba(p.blue_soft_rgba)
+                    } else {
+                        rgb(p.input_bg)
+                    })
+                    .text_size(theme::fpx(13.))
+                    .text_color(rgb(p.ink))
                     .child(text)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if key == "background"
@@ -304,9 +345,9 @@ impl Monitor {
             );
         }
         horizontal()
-            .bg(rgb(PANEL))
+            .bg(rgb(p.panel))
             .border_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .rounded_lg()
             .p_3()
             .gap_3()
@@ -314,44 +355,62 @@ impl Monitor {
                 column()
                     .flex_1()
                     .gap_1()
-                    .child(tr(key))
+                    .child(
+                        div()
+                            .text_size(theme::fpx(13.))
+                            .text_color(rgb(p.ink))
+                            .child(tr(key)),
+                    )
                     .when_some(help, |d, h| {
-                        d.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(tr(h)))
+                        d.child(
+                            div()
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(p.muted))
+                                .child(tr(h)),
+                        )
                     }),
             )
             .child(row)
     }
 
     fn style_component(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = theme::palette();
         let mut previews = horizontal().gap_2();
         for (i, style) in [Style::List, Style::Curve, Style::Gauge]
             .into_iter()
             .enumerate()
         {
             let selected = self.component_settings.style == style;
-            let mut preview = column().gap_1().p_2().bg(rgb(0xe9edf1)).rounded_md();
-            for (name, color, fraction) in
-                [("CPU", COLORS[0], 0.13), (tr("memory"), COLORS[1], 0.46)]
-            {
+            let mut preview = column().gap_1().p_2().bg(rgb(p.surface_pill)).rounded_md();
+            for (name, color, fraction) in [
+                ("CPU", p.colors[0], 0.13),
+                (tr("memory"), p.colors[1], 0.46),
+            ] {
                 let mut row = horizontal()
-                    .h(px(30.))
+                    .h(theme::row_height(30.))
                     .gap_1()
                     .px_2()
                     .rounded_sm()
-                    .bg(rgb(0xffffff));
+                    .bg(rgb(p.card))
+                    .text_size(theme::fpx(13.))
+                    .text_color(rgb(p.ink));
                 if style == Style::Gauge {
                     row = row
-                        .child(overlay::gauge(fraction, color).w(px(28.)).h(px(28.)))
+                        .child(
+                            overlay::gauge_with_track(fraction, color, p.toggle_off)
+                                .w(theme::spx(28.))
+                                .h(theme::spx(28.)),
+                        )
                         .child(name);
                 } else {
                     row = row.child(name).child(div().flex_1());
                     if style == Style::List {
                         row = row.child(
                             horizontal()
-                                .w(px(55.))
-                                .h(px(4.))
+                                .w(theme::spx(55.))
+                                .h(theme::spx(4.))
                                 .rounded_full()
-                                .bg(rgb(0xd5d9de))
+                                .bg(rgb(p.toggle_off))
                                 .child(
                                     div()
                                         .h_full()
@@ -367,8 +426,8 @@ impl Monitor {
                                 color,
                                 Some(fraction),
                             )
-                            .w(px(40.))
-                            .h(px(24.)),
+                            .w(theme::spx(40.))
+                            .h(theme::spx(24.)),
                         );
                     }
                     row = row.child(if name == "CPU" { "13%" } else { "46%" });
@@ -383,10 +442,15 @@ impl Monitor {
                     .p_2()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if selected { BLUE } else { EDGE }))
+                    .border_color(rgb(if selected { p.blue } else { p.edge }))
                     .cursor_pointer()
                     .child(preview)
-                    .child(tr(["list", "curve", "gauge"][i]))
+                    .child(
+                        div()
+                            .text_size(theme::fpx(13.))
+                            .text_color(rgb(p.ink))
+                            .child(tr(["list", "curve", "gauge"][i])),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_components(|s| s.style = style, cx)
                     })),
@@ -396,6 +460,7 @@ impl Monitor {
     }
 
     fn readings_control(&self, taskbar: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let p = theme::palette();
         let groups = c::groups(&self.sample);
         let available: Vec<_> = groups.iter().flat_map(|g| g.metrics.clone()).collect();
         let ordered = if taskbar {
@@ -431,7 +496,7 @@ impl Monitor {
                 .items_start()
                 .gap_3()
                 .border_b_1()
-                .border_color(rgb(EDGE))
+                .border_color(rgb(p.edge))
                 .py_2()
                 .on_mouse_up(
                     MouseButton::Left,
@@ -457,7 +522,7 @@ impl Monitor {
                     div()
                         .id(("group-drag", i + if taskbar { 1000 } else { 0 }))
                         .cursor_pointer()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(p.muted))
                         .child("⠿")
                         .on_mouse_down(
                             MouseButton::Left,
@@ -469,14 +534,19 @@ impl Monitor {
                 )
                 .child(
                     column()
-                        .w(px(170.))
+                        .w(theme::spx(170.))
                         .flex_shrink_0()
                         .gap_1()
-                        .child(group.name)
                         .child(
                             div()
-                                .text_size(px(11.))
-                                .text_color(rgb(MUTED))
+                                .text_size(theme::fpx(13.))
+                                .text_color(rgb(p.ink))
+                                .child(group.name),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme::fpx(11.))
+                                .text_color(rgb(p.muted))
                                 .truncate()
                                 .child(group.detail),
                         ),
@@ -505,7 +575,7 @@ impl Monitor {
                     horizontal()
                         .id(("metric", i * 16 + j + if taskbar { 10000 } else { 0 }))
                         .gap_1()
-                        .w(px(115.))
+                        .w(theme::spx(115.))
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -534,7 +604,7 @@ impl Monitor {
                         .child(
                             div()
                                 .id(("metric-drag", i * 16 + j + if taskbar { 10000 } else { 0 }))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(p.muted))
                                 .cursor_pointer()
                                 .child("⠿")
                                 .on_mouse_down(
@@ -553,15 +623,28 @@ impl Monitor {
                                 .cursor_pointer()
                                 .child(
                                     horizontal()
-                                        .size(px(16.))
+                                        .size(theme::spx(16.))
                                         .rounded_sm()
                                         .border_1()
-                                        .border_color(rgb(if checked { BLUE } else { EDGE }))
-                                        .bg(rgb(if checked { BLUE } else { 0xffffff }))
+                                        .border_color(rgb(if checked {
+                                            p.blue
+                                        } else {
+                                            p.edge_strong
+                                        }))
+                                        .bg(rgb(if checked { p.blue } else { p.input_bg }))
                                         .justify_center()
-                                        .when(checked, |d| d.text_color(rgb(0xffffff)).child("✓")),
+                                        .when(checked, |d| {
+                                            d.text_size(theme::fpx(11.))
+                                                .text_color(rgb(p.on_accent))
+                                                .child("✓")
+                                        }),
                                 )
-                                .child(c::metric_label(&metric))
+                                .child(
+                                    div()
+                                        .text_size(theme::fpx(13.))
+                                        .text_color(rgb(p.ink))
+                                        .child(c::metric_label(&metric)),
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if taskbar
                                         && this
@@ -602,7 +685,7 @@ impl Monitor {
                                 div()
                                     .id(("task-rename", i * 16 + j))
                                     .cursor_pointer()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(p.muted))
                                     .child("✎")
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let draft = this
@@ -638,6 +721,7 @@ impl Monitor {
     }
 
     pub(super) fn components_page(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = theme::palette();
         let s = &self.component_settings;
         let ui = &self.components_ui;
         let search = horizontal()
@@ -645,20 +729,22 @@ impl Monitor {
             .relative()
             .gap_2()
             .px_2()
-            .h(px(34.))
-            .bg(rgb(0xffffff))
+            .h(theme::row_height(34.))
+            .bg(rgb(p.input_bg))
             .rounded_md()
             .border_1()
-            .border_color(rgb(EDGE))
-            .child(glyph("search", 16.))
+            .border_color(rgb(p.edge))
+            .child(glyph_colored("search", 16. * theme::ui_scale(), p.ink))
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
+                    .text_size(theme::fpx(13.))
+                    .text_color(rgb(p.ink))
                     .when(ui.query.is_empty(), |d| {
-                        d.text_color(rgb(MUTED)).child(tr("search"))
+                        d.text_color(rgb(p.muted)).child(tr("search"))
                     })
                     .when(!ui.query.is_empty(), |d| {
                         d.child(self.input_text(
@@ -684,7 +770,11 @@ impl Monitor {
                     cx.notify();
                 }),
             );
-        let mut sidebar = column().w(px(155.)).flex_shrink_0().gap_2().child(search);
+        let mut sidebar = column()
+            .w(theme::spx(155.))
+            .flex_shrink_0()
+            .gap_2()
+            .child(search);
         for (i, key) in ["tray", "desktop", "taskbar", "thresholds"]
             .into_iter()
             .enumerate()
@@ -695,6 +785,7 @@ impl Monitor {
                 1 | 2 => "monitor",
                 _ => "alert",
             };
+            let icon_color = if icon == "panel" { p.blue } else { p.ink };
             sidebar = sidebar.child(
                 horizontal()
                     .id(("component-section", i))
@@ -702,15 +793,19 @@ impl Monitor {
                     .p_2()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if active { EDGE } else { PANEL }))
+                    .border_color(rgb(if active { p.edge } else { p.panel }))
                     .cursor_pointer()
-                    .bg(rgb(if active { 0xffffff } else { PANEL }))
-                    .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(rgb(if active {
-                        BLUE
-                    } else {
-                        PANEL
-                    })))
-                    .child(glyph(icon, 16.))
+                    .bg(rgb(if active { p.card } else { p.panel }))
+                    .text_size(theme::fpx(13.))
+                    .text_color(rgb(p.ink))
+                    .child(
+                        div()
+                            .w(theme::spx(3.))
+                            .h(theme::spx(16.))
+                            .rounded_full()
+                            .bg(rgb(if active { p.blue } else { p.panel })),
+                    )
+                    .child(glyph_colored(icon, 16. * theme::ui_scale(), icon_color))
                     .child(tr(key))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.finish_threshold_edit(true, cx);
@@ -746,13 +841,18 @@ impl Monitor {
         );
         let tray = column()
             .gap_2()
-            .child(div().text_size(px(17.)).child(tr("tray")))
+            .child(
+                div()
+                    .text_size(theme::fpx(17.))
+                    .text_color(rgb(p.ink))
+                    .child(tr("tray")),
+            )
             .child(self.toggle_component("showTray", Some("showTrayHelp"), s.tray, cx))
             .when(s.tray && !self.tray.is_active(), |d| {
                 d.child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_size(theme::fpx(12.))
+                        .text_color(rgb(p.muted))
                         .child(tr("trayUnavailable")),
                 )
             })
@@ -772,7 +872,12 @@ impl Monitor {
             .child(background);
         let desktop = column()
             .gap_2()
-            .child(div().text_size(px(17.)).child(tr("desktop")))
+            .child(
+                div()
+                    .text_size(theme::fpx(17.))
+                    .text_color(rgb(p.ink))
+                    .child(tr("desktop")),
+            )
             .child(self.toggle_component("desktop", Some("desktopHelp"), s.desktop, cx))
             .when(ui.overlay_error, |d| {
                 d.child(notice_banner(tr("overlayError"), true))
@@ -804,7 +909,12 @@ impl Monitor {
                 cx,
             ))
             .when(s.custom_colors, |d| {
-                let mut colors = column().gap_2().child(tr("colorPalette"));
+                let mut colors = column().gap_2().child(
+                    div()
+                        .text_size(theme::fpx(13.))
+                        .text_color(rgb(p.ink))
+                        .child(tr("colorPalette")),
+                );
                 let keys = [
                     "cpu", "memory", "gpu", "disk", "network", "battery", "other",
                 ];
@@ -816,11 +926,13 @@ impl Monitor {
                             .px_2()
                             .py_1()
                             .rounded_sm()
-                            .bg(rgb(if ui.color_group == i {
-                                0xe2f0ff
+                            .bg(if ui.color_group == i {
+                                gpui::rgba(p.blue_soft_rgba)
                             } else {
-                                0xffffff
-                            }))
+                                rgb(p.input_bg)
+                            })
+                            .text_size(theme::fpx(13.))
+                            .text_color(rgb(p.ink))
                             .cursor_pointer()
                             .child(tr(key))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -832,7 +944,14 @@ impl Monitor {
                 let key = keys[ui.color_group.min(keys.len() - 1)];
                 let mut swatches = horizontal().gap_2();
                 for (i, color) in [
-                    COLORS[0], COLORS[1], COLORS[4], COLORS[2], COLORS[3], INK, 0x3979db, 0x9c55b8,
+                    p.colors[0],
+                    p.colors[1],
+                    p.colors[4],
+                    p.colors[2],
+                    p.colors[3],
+                    p.ink,
+                    0x3979db,
+                    0x9c55b8,
                 ]
                 .into_iter()
                 .enumerate()
@@ -840,13 +959,13 @@ impl Monitor {
                     swatches = swatches.child(
                         div()
                             .id(("component-swatch", i))
-                            .size(px(23.))
+                            .size(theme::spx(23.))
                             .rounded_full()
                             .bg(rgb(color))
                             .cursor_pointer()
                             .border_2()
                             .border_color(rgb(if s.colors.get(key) == Some(&color) {
-                                0xffffff
+                                p.on_accent
                             } else {
                                 color
                             }))
@@ -888,19 +1007,34 @@ impl Monitor {
             )
             .child(
                 horizontal()
-                    .bg(rgb(PANEL))
+                    .bg(rgb(p.panel))
+                    .border_1()
+                    .border_color(rgb(p.edge))
                     .rounded_lg()
                     .p_3()
                     .gap_2()
                     .child(
-                        column().flex_1().child(tr("position")).child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(MUTED))
-                                .child(tr("positionHelp")),
-                        ),
+                        column()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_size(theme::fpx(13.))
+                                    .text_color(rgb(p.ink))
+                                    .child(tr("position")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(theme::fpx(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child(tr("positionHelp")),
+                            ),
                     )
-                    .child(format!("{} × {}", s.position[0], s.position[1]))
+                    .child(
+                        div()
+                            .text_size(theme::fpx(13.))
+                            .text_color(rgb(p.ink))
+                            .child(format!("{} × {}", s.position[0], s.position[1])),
+                    )
                     .children(
                         [("←", -20, 0), ("→", 20, 0), ("↑", 0, -20), ("↓", 0, 20)]
                             .into_iter()
@@ -909,7 +1043,12 @@ impl Monitor {
                                 div()
                                     .id(("position", i))
                                     .p_2()
-                                    .bg(rgb(0xffffff))
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(rgb(p.edge))
+                                    .bg(rgb(p.card))
+                                    .text_size(theme::fpx(13.))
+                                    .text_color(rgb(p.ink))
                                     .cursor_pointer()
                                     .child(text)
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1050,12 +1189,14 @@ impl Monitor {
             .gap_4()
             .py_3()
             .justify_center()
+            .text_size(theme::fpx(13.))
+            .text_color(rgb(p.ink))
             .child(sidebar)
             .child(
                 column()
                     .flex_1()
                     .min_w_0()
-                    .max_w(px(850.))
+                    .max_w(theme::spx(850.))
                     .h_full()
                     .min_h_0()
                     .gap_2()

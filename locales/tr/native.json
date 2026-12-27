@@ -1,0 +1,7 @@
+{
+  "tray": {
+    "show": "Argus'u göster",
+    "quit": "Çıkış",
+    "tooltip": "CPU {cpu}%  Bellek {memory}%"
+  }
+}

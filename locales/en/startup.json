@@ -1,0 +1,63 @@
+{
+  "delete": {
+    "title": "Delete startup item {name}?",
+    "done": "Deleted startup item {name}.",
+    "disableOnly": "Disable only",
+    "systemTimerHint": "This timer unit is located in a system directory. Deleting it may prevent related scheduled tasks from running; please confirm before continuing.",
+    "bodyUserAutostart": "This will delete \"{entry}\" from Autostart directory (current user). This action cannot be undone; the program itself will be kept.",
+    "bodyUserScriptSymlink": "This will delete the symlink \"{entry}\" from Startup scripts (current user). This action cannot be undone; the original script file will be kept.",
+    "bodyUserScript": "This will delete the script \"{entry}\" from Startup scripts (current user). This action cannot be undone.",
+    "bodyTimer": "This will stop and delete timer unit \"{unit}\". This action cannot be undone; the program itself will be kept.",
+    "bodyCron": "This will remove this @reboot startup entry from the current user's crontab. This action cannot be undone; the program itself will be kept.",
+    "bodyGeneric": "This will delete startup item \"{name}\". This action cannot be undone; the program itself will be kept."
+  },
+  "copied": {
+    "command": "command"
+  },
+  "search": "Search name, publisher, or command",
+  "column": {
+    "publisher": "Publisher",
+    "location": "Location"
+  },
+  "missing": {
+    "label": "File missing",
+    "title": "The target executable no longer exists; you can disable this item"
+  },
+  "blocked": {
+    "unavailable": "Could not read the status of this startup item right now; no changes were made."
+  },
+  "stateUnavailable": "Unavailable",
+  "loading": "Loading startup items…",
+  "noMatch": "No matching startup items",
+  "summary": "{enabled} enabled / {total} total",
+  "note": "Disabled items can be re-enabled. Changing startup items for \"All users\" requires administrator privileges.",
+  "clearFilter": "Clear filter",
+  "location": {
+    "userAutostart": "Autostart directory (current user)",
+    "systemAutostart": "Autostart directory (all users)",
+    "flatpakAutostart": "App package (current user)",
+    "userScript": "Startup script (current user)",
+    "userTask": "Scheduled task (current user)",
+    "systemTask": "Scheduled task (all users)"
+  },
+  "locationFilter": {
+    "all": "All",
+    "autostart": "Autostart directory",
+    "package": "App package",
+    "script": "Startup script",
+    "task": "Scheduled task"
+  },
+  "error": {
+    "toggleAccessDenied": "Permission denied to change startup item {name}. Modifying system-level scheduled tasks or system configuration requires system authorization or running Argus as an administrator.",
+    "toggleAuthCancelled": "Authorization cancelled for startup item {name}.",
+    "toggleNotFound": "Startup item {name} not found.",
+    "toggleInvalid": "The target path or unit name for startup item {name} is invalid; changes were refused.",
+    "toggleFailed": "Could not change startup item {name}: {reason}",
+    "deleteDisableOnly": "Cannot delete startup item {name}; this item can only be disabled.",
+    "deleteAccessDenied": "Permission denied to delete startup item {name}. Authorize via the system prompt or run Argus as an administrator.",
+    "deleteAuthCancelled": "Authorization cancelled for deleting startup item {name}.",
+    "deleteNotFound": "Startup item {name} not found.",
+    "deleteInvalid": "Startup item {name} is outside allowed safe directories or has an invalid unit name; deletion was refused.",
+    "deleteFailed": "Could not delete startup item {name}: {reason}"
+  }
+}

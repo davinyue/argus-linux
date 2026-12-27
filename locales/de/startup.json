@@ -1,0 +1,63 @@
+{
+  "delete": {
+    "title": "Autostart-Eintrag {name} löschen?",
+    "done": "Autostart-Eintrag {name} wurde gelöscht.",
+    "disableOnly": "Nur deaktivierbar",
+    "systemTimerHint": "Diese Timer-Unit befindet sich in einem Systemverzeichnis. Das Löschen kann dazu führen, dass zugehörige geplante Aufgaben nicht mehr ausgeführt werden. Bitte vor dem Fortfahren bestätigen.",
+    "bodyUserAutostart": "„{entry}“ wird aus dem Autostart-Ordner (aktueller Benutzer) gelöscht. Dieser Vorgang kann nicht rückgängig gemacht werden; das Programm selbst bleibt erhalten.",
+    "bodyUserScriptSymlink": "Der symbolische Link „{entry}“ wird aus den Startskripten (aktueller Benutzer) gelöscht. Dieser Vorgang kann nicht rückgängig gemacht werden; die ursprüngliche Skriptdatei bleibt erhalten.",
+    "bodyUserScript": "Das Skript „{entry}“ wird aus den Startskripten (aktueller Benutzer) gelöscht. Dieser Vorgang kann nicht rückgängig gemacht werden.",
+    "bodyTimer": "Die Timer-Unit „{unit}“ wird beendet und gelöscht. Dieser Vorgang kann nicht rückgängig gemacht werden; das Programm selbst bleibt erhalten.",
+    "bodyCron": "Dieser @reboot-Eintrag wird aus der crontab des aktuellen Benutzers entfernt. Dieser Vorgang kann nicht rückgängig gemacht werden; das Programm selbst bleibt erhalten.",
+    "bodyGeneric": "Der Autostart-Eintrag „{name}“ wird gelöscht. Dieser Vorgang kann nicht rückgängig gemacht werden; das Programm selbst bleibt erhalten."
+  },
+  "copied": {
+    "command": "Befehl"
+  },
+  "search": "Name, Herausgeber oder Befehl suchen",
+  "column": {
+    "publisher": "Herausgeber",
+    "location": "Speicherort"
+  },
+  "missing": {
+    "label": "Datei fehlt",
+    "title": "Das vom Befehl referenzierte Programm existiert nicht mehr; dieser Eintrag kann deaktiviert werden"
+  },
+  "blocked": {
+    "unavailable": "Der Status dieses Autostart-Eintrags kann derzeit nicht gelesen werden; es wurden keine Änderungen vorgenommen."
+  },
+  "stateUnavailable": "Nicht lesbar",
+  "loading": "Autostart-Einträge werden geladen…",
+  "noMatch": "Keine passenden Autostart-Einträge",
+  "summary": "{enabled} aktiviert / insgesamt {total} Einträge",
+  "note": "Nach dem Deaktivieren jederzeit wieder aktivierbar. Änderungen für „Alle Benutzer“ erfordern Administratorrechte.",
+  "clearFilter": "Filter löschen",
+  "location": {
+    "userAutostart": "Autostart-Ordner (aktueller Benutzer)",
+    "systemAutostart": "Autostart-Ordner (alle Benutzer)",
+    "flatpakAutostart": "App-Paket (aktueller Benutzer)",
+    "userScript": "Startskript (aktueller Benutzer)",
+    "userTask": "Geplante Aufgabe (aktueller Benutzer)",
+    "systemTask": "Geplante Aufgabe (alle Benutzer)"
+  },
+  "locationFilter": {
+    "all": "Alle",
+    "autostart": "Autostart-Ordner",
+    "package": "App-Paket",
+    "script": "Startskript",
+    "task": "Geplante Aufgabe"
+  },
+  "error": {
+    "toggleAccessDenied": "Keine Berechtigung zum Ändern des Autostart-Eintrags {name}. Das Ändern systemweiter geplanter Aufgaben oder Systemkonfigurationen erfordert eine Systemautorisierung oder das Ausführen von Argus als Administrator.",
+    "toggleAuthCancelled": "Die Autorisierung für den Autostart-Eintrag {name} wurde abgebrochen.",
+    "toggleNotFound": "Autostart-Eintrag {name} wurde nicht gefunden.",
+    "toggleInvalid": "Der Zielpfad oder Unit-Name des Autostart-Eintrags {name} ist ungültig; die Änderung wurde abgelehnt.",
+    "toggleFailed": "Autostart-Eintrag {name} konnte nicht geändert werden: {reason}",
+    "deleteDisableOnly": "Der Autostart-Eintrag {name} kann nicht gelöscht werden; dieser Eintrag ist nur deaktivierbar.",
+    "deleteAccessDenied": "Keine Berechtigung zum Löschen des Autostart-Eintrags {name}. Bitte autorisieren Sie den Vorgang über das System oder führen Sie Argus als Administrator aus.",
+    "deleteAuthCancelled": "Die Autorisierung zum Löschen des Autostart-Eintrags {name} wurde abgebrochen.",
+    "deleteNotFound": "Autostart-Eintrag {name} wurde nicht gefunden.",
+    "deleteInvalid": "Der Autostart-Eintrag {name} liegt nicht in einem zulässigen sicheren Verzeichnis oder hat einen ungültigen Unit-Namen; das Löschen wurde abgelehnt.",
+    "deleteFailed": "Autostart-Eintrag {name} konnte nicht gelöscht werden: {reason}"
+  }
+}

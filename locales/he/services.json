@@ -1,0 +1,70 @@
+{
+  "state": {
+    "running": "פועל",
+    "stopped": "נעצר",
+    "startPending": "מתחיל",
+    "stopPending": "נעצר",
+    "failed": "נכשל"
+  },
+  "startType": {
+    "auto": "אוטומטי",
+    "manual": "ידני",
+    "disabled": "מושבת",
+    "static": "סטטי"
+  },
+  "filter": {
+    "all": "הכול",
+    "running": "פועל",
+    "stopped": "נעצר"
+  },
+  "search": "חיפוש שם שירות, תיאור או PID",
+  "control": {
+    "start": "הפעל שירות",
+    "stop": "עצור שירות",
+    "restart": "הפעל שירות מחדש"
+  },
+  "menu": {
+    "startType": "סוג הפעלה: {type}"
+  },
+  "delete": {
+    "title": "למחוק את השירות {name}?",
+    "userTitle": "למחוק את שירות המשתמש {name}?",
+    "body": "השירות {service} והגדרותיו יימחקו; לא ניתן לבטל פעולה זו. קובצי התוכנית של השירות יישמרו.",
+    "runningHint": "שירות זה פועל כעת; לפני המחיקה הוא ייעצר ויושבת.",
+    "systemHint": "קובץ היחידה של שירות זה נמצא בתיקיית מערכת. מחיקתו עלולה לשבש את תפקוד המערכת ואף למנוע את הפעלתה התקינה.",
+    "done": "השירות {name} נמחק.",
+    "error": {
+      "accessDenied": "אין הרשאה למחוק את השירות {name}. אשר הרשאת מערכת או הפעל את Argus כמנהל.",
+      "notFound": "השירות {name} לא נמצא.",
+      "generic": "לא ניתן למחוק את השירות {name}: {error}"
+    }
+  },
+  "scope": {
+    "user": "משתמש",
+    "userLine": "היקף: משתמש",
+    "unitWithUser": "{unit} (משתמש)"
+  },
+  "manageHint": "ניהול רוב השירותים דורש הרשאות מנהל.",
+  "actionError": {
+    "notFound": "השירות או קובץ היחידה המתאימים לא נמצאו",
+    "invalidUnit": "שם יחידת שירות לא חוקי"
+  },
+  "copied": {
+    "name": "שם השירות"
+  },
+  "column": {
+    "display": "שירות",
+    "startType": "סוג הפעלה",
+    "description": "תיאור"
+  },
+  "loading": "קורא שירותים…",
+  "noMatch": "אין שירותים תואמים",
+  "clearFilter": "נקה סינון",
+  "summary": "{running} פועלים / מתוך {total} שירותים",
+  "failed": {
+    "start": "לא ניתן להפעיל את השירות {name}: {error}",
+    "stop": "לא ניתן לעצור את השירות {name}: {error}",
+    "restart": "לא ניתן להפעיל מחדש את השירות {name}: {error}",
+    "startType": "לא ניתן לשנות את סוג ההפעלה של השירות {name}: {error}"
+  }
+}

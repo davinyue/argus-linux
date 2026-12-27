@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::theme::Palette;
 use gpui::{
     Bounds, DisplayId, MouseMoveEvent, Pixels, Window, WindowBackgroundAppearance, WindowBounds,
     WindowKind, WindowOptions, point, size,
@@ -13,6 +14,9 @@ use x11rb::{
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
 };
+
+const COLORS: [u32; 5] = Palette::light().colors;
+const INK: u32 = Palette::light().ink;
 
 #[derive(Clone)]
 struct Item {
@@ -741,6 +745,10 @@ pub(super) fn sparkline(values: &[f64], color: u32, fraction: Option<f64>) -> gp
 }
 
 pub(super) fn gauge(fraction: f64, color: u32) -> gpui::Div {
+    gauge_with_track(fraction, color, 0xd5d9de)
+}
+
+pub(super) fn gauge_with_track(fraction: f64, color: u32, track: u32) -> gpui::Div {
     let fraction = if fraction.is_finite() {
         fraction.clamp(0., 1.)
     } else {
@@ -760,7 +768,7 @@ pub(super) fn gauge(fraction: f64, color: u32) -> gpui::Div {
                     bounds.origin.x + px(width / 2.),
                     bounds.origin.y + px(height / 2.),
                 );
-                for (amount, tint) in [(1., 0xd5d9de), (fraction, color)] {
+                for (amount, tint) in [(1., track), (fraction, color)] {
                     if amount <= 0. {
                         continue;
                     }

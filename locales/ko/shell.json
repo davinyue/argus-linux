@@ -1,0 +1,38 @@
+{
+  "page": {
+    "processes": "프로세스",
+    "performance": "성능",
+    "services": "서비스",
+    "startup": "시작 프로그램",
+    "network": "연결",
+    "history": "기록",
+    "components": "위젯",
+    "settings": "설정",
+    "about": "정보"
+  },
+  "elevation": {
+    "admin": "관리자",
+    "standard": "표준 권한"
+  },
+  "search": {
+    "processes": "이름, PID, 경로 또는 서비스 검색"
+  },
+  "viewMode": {
+    "apps": {
+      "label": "앱별"
+    },
+    "tree": {
+      "label": "프로세스 트리"
+    },
+    "list": {
+      "label": "목록"
+    }
+  },
+  "status": {
+    "threads": "스레드",
+    "cached": "캐시됨",
+    "uptime": "가동 시간",
+    "orderHeld": "정렬 일시 중지됨",
+    "interval": "{seconds}초마다 새로 고침"
+  }
+}

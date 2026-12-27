@@ -1,0 +1,52 @@
+{
+  "cancel": "Annuler",
+  "retry": "Réessayer",
+  "clearFilter": "Effacer le filtre",
+  "enable": "Activer",
+  "disable": "Désactiver",
+  "delete": "Supprimer",
+  "enabled": "Activé",
+  "disabled": "Désactivé",
+  "start": "Démarrer",
+  "stop": "Arrêter",
+  "restart": "Redémarrer",
+  "expand": "Développer",
+  "collapse": "Réduire",
+  "name": "Nom",
+  "status": "État",
+  "filterColumn": "Filtrer par « {column} »",
+  "command": "Commande",
+  "openFileLocation": "Ouvrir l'emplacement du fichier",
+  "openFileLocationFailed": "Impossible d'ouvrir l'emplacement du fichier : {error}",
+  "goToProcess": "Aller au processus",
+  "endProcess": "Terminer le processus",
+  "listSeparator": ", ",
+  "resource": {
+    "cpu": "CPU",
+    "memory": "Mémoire",
+    "disk": "Disque",
+    "network": "Réseau",
+    "gpu": "GPU",
+    "temperature": "Température"
+  },
+  "edit": {
+    "copy": "Copier"
+  },
+  "marks": {
+    "pin": "Épingler",
+    "unpin": "Désépingler",
+    "pinned": "Épinglé",
+    "addNote": "Ajouter une note",
+    "editNote": "Modifier la note",
+    "deleteNote": "Supprimer la note",
+    "note": "Note",
+    "placeholder": "Décrivez brièvement l'utilité de cet élément",
+    "save": "Enregistrer"
+  },
+  "errors": {
+    "actionFailed": "Échec de l'opération",
+    "permissionDenied": "Autorisations insuffisantes",
+    "permissionDeniedDetail": "Autorisations insuffisantes : {detail}",
+    "authCancelled": "Autorisation annulée"
+  }
+}

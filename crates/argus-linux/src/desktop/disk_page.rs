@@ -1,30 +1,45 @@
 use super::*;
 use crate::disk::Disk;
 
-const READ: u32 = 0xd58100;
-const WRITE: u32 = 0xd58000;
-
 pub(super) fn temperature(t: Option<f64>) -> String {
     t.map_or("—".into(), |v| format!("{v:.0} °C"))
 }
 
 fn pair(name: String, value: String) -> gpui::Div {
+    let p = super::theme::palette();
     horizontal()
-        .min_h(px(24.))
-        .text_size(px(12.))
-        .child(div().w(px(90.)).text_color(rgb(MUTED)).child(name))
-        .child(div().min_w_0().flex_1().child(if value.is_empty() {
-            "—".into()
-        } else {
-            value
-        }))
+        .min_h(super::theme::spx(24.))
+        .text_size(super::theme::fpx(12.))
+        .child(
+            div()
+                .w(super::theme::spx(90.))
+                .text_color(rgb(p.muted))
+                .child(name),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .text_color(rgb(p.ink))
+                .child(if value.is_empty() {
+                    "—".into()
+                } else {
+                    value
+                }),
+        )
 }
 fn stat(name: String, value: String) -> gpui::Div {
+    let p = super::theme::palette();
     let (amount, unit) = value.split_once(' ').unwrap_or((&value, ""));
     column()
         .flex_1()
         .gap_1()
-        .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(name))
+        .child(
+            div()
+                .text_color(rgb(p.muted))
+                .text_size(super::theme::fpx(12.))
+                .child(name),
+        )
         .child(
             div()
                 .flex()
@@ -32,28 +47,31 @@ fn stat(name: String, value: String) -> gpui::Div {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(18.))
-                        .line_height(px(23.))
+                        .text_size(super::theme::fpx(18.))
+                        .line_height(super::theme::fpx(23.))
+                        .text_color(rgb(p.ink))
                         .child(amount.to_owned()),
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_size(super::theme::fpx(12.))
+                        .text_color(rgb(p.muted))
                         .child(unit.to_owned()),
                 ),
         )
 }
 fn section(name: String) -> gpui::Div {
+    let p = super::theme::palette();
     column()
         .flex_shrink_0()
         .rounded_lg()
         .border_1()
-        .border_color(rgb(EDGE))
-        .bg(gpui::rgba(0xffffff88))
-        .p_4()
+        .border_color(rgb(p.edge))
+        .bg(gpui::rgba(p.card_subtle_rgba))
+        .p(super::theme::spx(16.))
         .gap_2()
-        .child(div().text_size(px(14.)).child(name))
+        .text_color(rgb(p.ink))
+        .child(div().text_size(super::theme::fpx(14.)).child(name))
 }
 impl Monitor {
     pub(super) fn disk_temperature(&self, key: &str, disk: &Disk) -> String {
@@ -83,6 +101,11 @@ impl Monitor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let p = super::theme::palette();
+        let dark = super::theme::is_dark();
+        let read_color = p.colors[2];
+        let write_color = if dark { p.colors[2] } else { 0xd58000 };
+        let plot_outline = if dark { 0x6a4d1e } else { 0xf3b565 };
         let t = &self.perf["disk"];
         let title = |k: &str| label(&t[k]);
         let temp = label(&self.perf["cpu"]["telemetryTemperature"]);
@@ -136,24 +159,24 @@ impl Monitor {
                 .when(!disk.serial.is_empty(), |d| {
                     d.child(
                         horizontal()
-                            .min_h(px(24.))
-                            .text_size(px(12.))
+                            .min_h(super::theme::spx(24.))
+                            .text_size(super::theme::fpx(12.))
                             .child(
                                 div()
-                                    .w(px(90.))
-                                    .text_color(rgb(MUTED))
+                                    .w(super::theme::spx(90.))
+                                    .text_color(rgb(p.muted))
                                     .child(title("serial")),
                             )
-                            .child(if revealed {
+                            .child(div().text_color(rgb(p.ink)).child(if revealed {
                                 disk.serial.clone()
                             } else {
                                 "••••••••••••".into()
-                            })
+                            }))
                             .child(
                                 div()
                                     .id("serial")
                                     .ml_3()
-                                    .text_color(rgb(BLUE))
+                                    .text_color(rgb(p.blue))
                                     .cursor_pointer()
                                     .child(title(if revealed { "hide" } else { "show" }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -196,23 +219,27 @@ impl Monitor {
                 .when(features.iter().any(|(_, yes)| *yes), |d| {
                     d.child(
                         horizontal()
-                            .min_h(px(24.))
-                            .text_size(px(12.))
+                            .min_h(super::theme::spx(24.))
+                            .text_size(super::theme::fpx(12.))
                             .child(
                                 div()
-                                    .w(px(90.))
-                                    .text_color(rgb(MUTED))
+                                    .w(super::theme::spx(90.))
+                                    .text_color(rgb(p.muted))
                                     .child(title("features")),
                             )
                             .children(features.into_iter().filter(|(_, yes)| *yes).map(
                                 |(k, _)| {
-                                    div().rounded_sm().bg(rgb(0xeceef2)).px_1().mr_1().child(
-                                        if k == "writeCache" {
+                                    div()
+                                        .rounded_sm()
+                                        .bg(rgb(p.surface_pill))
+                                        .text_color(rgb(p.ink))
+                                        .px(super::theme::spx(4.))
+                                        .mr_1()
+                                        .child(if k == "writeCache" {
                                             label(&t["feature"][k])
                                         } else {
                                             k.into()
-                                        },
-                                    )
+                                        })
                                 },
                             )),
                     )
@@ -227,25 +254,43 @@ impl Monitor {
             );
             let mut volumes = section(title("volumes"));
             for volume in &disk.volumes {
-                volumes = volumes.child(
-                    horizontal()
-                        .border_t_1()
-                        .border_color(rgb(EDGE))
-                        .py_2()
-                        .gap_3()
-                        .child(div().w(px(148.)).child(format!("/dev/{}", volume.name)))
-                        .child(div().w(px(98.)).child(volume.size.clone()))
-                        .child(div().w(px(80.)).child(if volume.format.is_empty() {
-                            "—".into()
-                        } else {
-                            volume.format.clone()
-                        }))
-                        .child(div().flex_1().min_w_0().child(if volume.mounts.is_empty() {
-                            "—".into()
-                        } else {
-                            volume.mounts.clone()
-                        })),
-                );
+                volumes =
+                    volumes.child(
+                        horizontal()
+                            .border_t_1()
+                            .border_color(rgb(p.edge))
+                            .py_2()
+                            .gap_3()
+                            .text_size(super::theme::fpx(13.))
+                            .text_color(rgb(p.ink))
+                            .child(
+                                div()
+                                    .w(super::theme::spx(148.))
+                                    .font_family(super::theme::mono_font())
+                                    .child(format!("/dev/{}", volume.name)),
+                            )
+                            .child(div().w(super::theme::spx(98.)).child(volume.size.clone()))
+                            .child(div().w(super::theme::spx(80.)).child(
+                                if volume.format.is_empty() {
+                                    "—".into()
+                                } else {
+                                    volume.format.clone()
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(!volume.mounts.is_empty(), |d| {
+                                        d.font_family(super::theme::mono_font())
+                                    })
+                                    .child(if volume.mounts.is_empty() {
+                                        "—".into()
+                                    } else {
+                                        volume.mounts.clone()
+                                    }),
+                            ),
+                    );
             }
             return column()
                 .flex_shrink_0()
@@ -278,30 +323,32 @@ impl Monitor {
                 .flex_1()
                 .min_h_0()
                 .border_1()
-                .border_color(rgb(0xf3b565))
+                .border_color(rgb(plot_outline))
                 .rounded_sm()
-                .bg(rgb(0xf9f9fa))
+                .bg(rgb(p.panel))
                 .child(chart(
                     history
                         .iter()
                         .map(|p| if active { p.active } else { p.read })
                         .collect(),
-                    READ,
+                    read_color,
                     max,
                     true,
                 ));
             if !active {
-                graph = graph.child(div().absolute().inset_0().child(chart(
+                graph = graph.child(div().absolute().inset_0().child(crate::chart::chart_line(
                     history.iter().map(|p| p.write).collect(),
-                    WRITE,
+                    write_color,
                     max,
                     false,
+                    true,
+                    true,
                 )));
             }
             column()
                 .flex_1()
-                .text_size(px(11.))
-                .text_color(rgb(MUTED))
+                .text_size(super::theme::fpx(11.))
+                .text_color(rgb(p.muted))
                 .child(
                     horizontal()
                         .justify_between()
@@ -319,14 +366,14 @@ impl Monitor {
                         horizontal()
                             .mt_1()
                             .gap_2()
-                            .child(div().text_color(rgb(READ)).child("━━"))
+                            .child(div().text_color(rgb(read_color)).child("━━"))
                             .child(title("read"))
-                            .child(div().text_color(rgb(WRITE)).child("┄┄"))
+                            .child(div().text_color(rgb(write_color)).child("┄┄"))
                             .child(title("write")),
                     )
                 })
         };
-        let p = disk.point;
+        let point = disk.point;
         let stats = div()
             .flex()
             .flex_wrap()
@@ -338,19 +385,20 @@ impl Monitor {
                 [
                     (
                         title("activeTime"),
-                        p.active.map_or("—".into(), |v| format!("{v:.0} %")),
+                        point.active.map_or("—".into(), |v| format!("{v:.0} %")),
                     ),
                     (
                         title("responseTime"),
-                        p.response
+                        point
+                            .response
                             .map_or("—".into(), |v| format!("{v:.1} {}", title("ms"))),
                     ),
-                    (title("readSpeed"), rate(p.read)),
-                    (title("writeSpeed"), rate(p.write)),
+                    (title("readSpeed"), rate(point.read)),
+                    (title("writeSpeed"), rate(point.write)),
                     (temp, self.disk_temperature(key, disk)),
                 ]
                 .into_iter()
-                .map(|(name, value)| div().w(px(146.)).child(stat(name, value))),
+                .map(|(name, value)| div().w(super::theme::spx(146.)).child(stat(name, value))),
             );
         column()
             .flex_shrink_0()

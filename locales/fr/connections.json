@@ -1,0 +1,65 @@
+{
+  "filter": {
+    "all": {
+      "label": "Toutes"
+    },
+    "listen": {
+      "label": "En écoute"
+    },
+    "established": {
+      "label": "Établies"
+    }
+  },
+  "protocolFilter": {
+    "tcp": "TCP",
+    "tcp6": "TCPv6",
+    "udp": "UDP",
+    "udp6": "UDPv6"
+  },
+  "state": {
+    "listen": "Écoute",
+    "established": "Établie",
+    "synSent": "Connexion en cours",
+    "synReceived": "Réception en cours",
+    "finWait1": "Fermeture",
+    "finWait2": "Fermeture",
+    "closeWait": "Attente de fermeture",
+    "closing": "Fermeture",
+    "lastAck": "Fermeture",
+    "timeWait": "Attente d'expiration",
+    "closed": "Fermée"
+  },
+  "menu": {
+    "end": "Terminer {name}",
+    "close": "Fermer cette connexion"
+  },
+  "copied": {
+    "local": "Adresse locale",
+    "remote": "Adresse distante"
+  },
+  "search": "Port, adresse ou processus, p. ex. 8080",
+  "column": {
+    "process": "Processus",
+    "protocol": "Protocole",
+    "localAddress": "Adresse locale",
+    "localPort": "Port local",
+    "remoteAddress": "Adresse distante",
+    "remotePort": "Port distant"
+  },
+  "exited": "Terminé",
+  "unowned": "Aucun processus associé",
+  "loading": "Lecture des connexions…",
+  "noMatch": "Aucune connexion correspondante",
+  "noMatchPort": "Aucune connexion correspondante : aucun programme n'utilise le port {port}",
+  "clearFilter": "Effacer le filtre",
+  "note": "Double-cliquez sur une connexion pour accéder au processus correspondant.",
+  "close": {
+    "failed": "Impossible de fermer la connexion {local} → {remote}. {error}"
+  },
+  "closeError": {
+    "unsupported": "Seules les connexions TCP établies disposant d'une adresse distante peuvent être fermées",
+    "notFound": "La connexion est déjà fermée ou n'existe pas",
+    "kernelUnsupported": "Le noyau actuel ne prend pas en charge la fermeture de connexions TCP (INET_DIAG_DESTROY doit être activé)",
+    "failed": "Impossible de fermer la connexion"
+  }
+}

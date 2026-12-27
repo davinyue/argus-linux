@@ -1,0 +1,52 @@
+{
+  "cancel": "ביטול",
+  "retry": "נסה שוב",
+  "clearFilter": "נקה סינון",
+  "enable": "הפעל",
+  "disable": "השבת",
+  "delete": "מחק",
+  "enabled": "מופעל",
+  "disabled": "מושבת",
+  "start": "הפעל",
+  "stop": "עצור",
+  "restart": "הפעל מחדש",
+  "expand": "הרחב",
+  "collapse": "כווץ",
+  "name": "שם",
+  "status": "מצב",
+  "filterColumn": "סנן לפי \"{column}\"",
+  "command": "פקודה",
+  "openFileLocation": "פתח מיקום קובץ",
+  "openFileLocationFailed": "לא ניתן לפתוח את מיקום הקובץ: {error}",
+  "goToProcess": "עבור לתהליך",
+  "endProcess": "סיים תהליך",
+  "listSeparator": ", ",
+  "resource": {
+    "cpu": "CPU",
+    "memory": "זיכרון",
+    "disk": "דיסק",
+    "network": "רשת",
+    "gpu": "GPU",
+    "temperature": "טמפרטורה"
+  },
+  "edit": {
+    "copy": "העתק"
+  },
+  "marks": {
+    "pin": "הצמד",
+    "unpin": "בטל הצמדה",
+    "pinned": "מוצמד",
+    "addNote": "הוסף הערה",
+    "editNote": "ערוך הערה",
+    "deleteNote": "מחק הערה",
+    "note": "הערה",
+    "placeholder": "תיאור קצר של מטרת פריט זה",
+    "save": "שמור"
+  },
+  "errors": {
+    "actionFailed": "הפעולה נכשלה",
+    "permissionDenied": "אין הרשאה מספקת",
+    "permissionDeniedDetail": "אין הרשאה מספקת: {detail}",
+    "authCancelled": "האישור בוטל"
+  }
+}

@@ -55,5 +55,11 @@
   "note": "双击连接可转到对应进程。",
   "close": {
     "failed": "无法断开连接 {local} → {remote}。{error}"
+  },
+  "closeError": {
+    "unsupported": "仅支持断开已建立且包含远端地址的 TCP 连接",
+    "notFound": "连接已关闭或不存在",
+    "kernelUnsupported": "当前内核不支持断开 TCP 连接（需要启用 INET_DIAG_DESTROY）",
+    "failed": "断开连接失败"
   }
 }

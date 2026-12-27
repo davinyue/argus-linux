@@ -1,14 +1,14 @@
 use super::{
-    BLUE, EDGE, INK, MUTED, Monitor, column, columns, horizontal, label,
-    services_page::{
-        COPY_SUBMENU_WIDTH, DANGER_RED, DANGER_RED_HOVER, DISABLED_INK, MENU_WIDTH, MUTED_CELL,
-        NOTE_MAX_CHARS, ServiceTip, cmp_ci, menu_divider, menu_item_shell, point_in_bounds,
-    },
+    Monitor, column, columns, horizontal, label,
+    services_page::{COPY_SUBMENU_WIDTH, MENU_WIDTH, NOTE_MAX_CHARS, cmp_ci, point_in_bounds},
     surface::glyph_colored,
 };
-use crate::connections::{
-    ConnectionItem, ConnectionMarks, ConnectionSnapshot, ConnectionView, EndProcessTarget,
-    ProtocolFilter, StateFilter, TcpState,
+use crate::{
+    connections::{
+        ConnectionItem, ConnectionMarks, ConnectionSnapshot, ConnectionView, EndProcessTarget,
+        ProtocolFilter, StateFilter, TcpState,
+    },
+    settings::ProcessHideRules,
 };
 use gpui::{
     Bounds, ClipboardItem, Context, FontWeight, MouseButton, Pixels, Point, ScrollStrategy,
@@ -23,11 +23,57 @@ use std::{
     time::Instant,
 };
 
-const UNOWNED_INK: u32 = 0x9aa0ae;
-const PIN_DIVIDER: u32 = 0xc6cfda;
-const STATE_GREEN: u32 = 0x1f9d55;
-const STATE_BLUE: u32 = 0x008ec6;
-const RETRY_LABEL: &str = "重试";
+struct ConnectionTip(String);
+
+impl gpui::Render for ConnectionTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = super::theme::palette();
+        div()
+            .px(super::theme::spx(8.))
+            .py(super::theme::spx(4.))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(p.edge))
+            .bg(rgb(p.menu_bg))
+            .when_some(super::theme::ui_font(), |d, f| d.font_family(f))
+            .text_size(super::theme::fpx(11.))
+            .text_color(rgb(p.ink))
+            .child(self.0.clone())
+    }
+}
+
+fn conn_menu_divider(p: super::theme::Palette) -> gpui::Div {
+    div()
+        .h(px(1.))
+        .my(super::theme::spx(4.))
+        .mx(super::theme::spx(6.))
+        .bg(rgb(p.edge))
+}
+
+fn conn_menu_item_shell(
+    id: (&'static str, usize),
+    enabled: bool,
+    danger: bool,
+    p: super::theme::Palette,
+) -> gpui::Stateful<gpui::Div> {
+    horizontal()
+        .id(id)
+        .h(super::theme::row_height(30.))
+        .px(super::theme::spx(8.))
+        .gap(super::theme::spx(8.))
+        .rounded_md()
+        .text_size(super::theme::fpx(12.5))
+        .text_color(rgb(if !enabled {
+            p.disabled
+        } else if danger {
+            p.red
+        } else {
+            p.ink
+        }))
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(move |h| h.bg(rgb(p.menu_hover)))
+        })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ConnectionSort {
@@ -82,6 +128,7 @@ struct VisibleCacheKey {
     marks_rev: u64,
     view: ConnectionView,
     hide_system: bool,
+    hide_rules: ProcessHideRules,
     protocol_filter: ProtocolFilter,
     state_filter: StateFilter,
     query: String,
@@ -371,6 +418,7 @@ pub(super) fn visible_connections(
     marks: &ConnectionMarks,
     view: ConnectionView,
     hide_system: bool,
+    hide_rules: &ProcessHideRules,
     protocol_filter: ProtocolFilter,
     state_filter: StateFilter,
     query: &str,
@@ -385,7 +433,10 @@ pub(super) fn visible_connections(
     let mut indices: Vec<usize> = items
         .iter()
         .enumerate()
-        .filter(|(_, item)| !(hide_system && item.is_system))
+        .filter(|(_, item)| {
+            !(hide_system
+                && hide_rules.should_hide(&item.process_name, &item.executable, item.is_system))
+        })
         .filter(|(_, item)| protocol_filter.matches(item.protocol, item.ipv6))
         .filter(|(_, item)| state_filter.matches(item.state))
         .filter(|(_, item)| item_matches_branches(item, &branches, marks, connections_l10n))
@@ -576,10 +627,12 @@ fn format_group_details(display_name: &str, pid: Option<u32>, titles: &[String; 
     lines.join("\n")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn is_hidden_by_system(
     items: &[ConnectionItem],
     marks: &ConnectionMarks,
     hide_system: bool,
+    hide_rules: &ProcessHideRules,
     protocol_filter: ProtocolFilter,
     state_filter: StateFilter,
     query: &str,
@@ -590,18 +643,20 @@ pub(super) fn is_hidden_by_system(
     }
     let branches = parse_search_branches(query);
     items.iter().any(|it| {
-        protocol_filter.matches(it.protocol, it.ipv6)
+        hide_rules.should_hide(&it.process_name, &it.executable, it.is_system)
+            && protocol_filter.matches(it.protocol, it.ipv6)
             && state_filter.matches(it.state)
             && item_matches_branches(it, &branches, marks, connections_l10n)
     })
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn group_members_for_menu<'a>(
+pub(super) fn group_members_for_menu_with_rules<'a>(
     items: &'a [ConnectionItem],
     app_key: &str,
     marks: &ConnectionMarks,
     hide_system: bool,
+    hide_rules: &ProcessHideRules,
     protocol_filter: ProtocolFilter,
     state_filter: StateFilter,
     query: &str,
@@ -613,7 +668,9 @@ pub(super) fn group_members_for_menu<'a>(
     let mut members: Vec<&ConnectionItem> = items
         .iter()
         .filter(|it| it.app_key == app_key)
-        .filter(|it| !(hide_system && it.is_system))
+        .filter(|it| {
+            !(hide_system && hide_rules.should_hide(&it.process_name, &it.executable, it.is_system))
+        })
         .filter(|it| protocol_filter.matches(it.protocol, it.ipv6))
         .filter(|it| state_filter.matches(it.state))
         .filter(|it| item_matches_branches(it, &branches, marks, connections_l10n))
@@ -657,11 +714,11 @@ fn resolve_connection_icon(
     })
 }
 
-fn state_dot_color(state: Option<TcpState>) -> u32 {
+fn state_dot_color(state: Option<TcpState>, p: super::theme::Palette) -> u32 {
     match state {
-        Some(TcpState::Established) => STATE_GREEN,
-        Some(TcpState::Listen) => STATE_BLUE,
-        Some(_) | None => MUTED_CELL,
+        Some(TcpState::Established) => p.green,
+        Some(TcpState::Listen) => p.colors[0],
+        Some(_) | None => p.subtle,
     }
 }
 
@@ -693,6 +750,7 @@ impl Monitor {
             marks_rev: self.connections_ui.marks.rev(),
             view: self.connections_ui.view,
             hide_system: self.connections_ui.hide_system,
+            hide_rules: self.app_settings.hide_rules.clone(),
             protocol_filter: self.connections_ui.protocol_filter,
             state_filter: self.connections_ui.state_filter,
             query: self.connections_ui.query.clone(),
@@ -710,6 +768,7 @@ impl Monitor {
             &self.connections_ui.marks,
             self.connections_ui.view,
             self.connections_ui.hide_system,
+            &self.app_settings.hide_rules,
             self.connections_ui.protocol_filter,
             self.connections_ui.state_filter,
             &self.connections_ui.query,
@@ -909,6 +968,8 @@ impl Monitor {
     }
 
     pub(super) fn connections_page(&mut self, cx: &mut Context<Self>, width: f32) -> gpui::Div {
+        let p = super::theme::palette();
+        let scale = super::theme::ui_scale();
         let card_width = (width - 28.).max(320.);
         let widths = column_widths(card_width);
         let titles =
@@ -935,14 +996,30 @@ impl Monitor {
             ConnectionSort::State,
         ];
 
+        let table_left = Rc::new(Cell::new(25.0_f32));
+        let table_left_cap = table_left.clone();
+
         let mut header = horizontal()
-            .h(px(36.))
+            .relative()
+            .h(super::theme::row_height(36.))
             .flex_shrink_0()
-            .px(px(10.))
+            .px(super::theme::spx(10.))
             .border_b_1()
-            .border_color(rgb(EDGE))
-            .text_size(px(12.))
-            .text_color(rgb(MUTED));
+            .border_color(rgb(p.edge))
+            .bg(rgb(p.table_header_bg))
+            .text_size(super::theme::fpx(12.))
+            .text_color(rgb(p.muted))
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        table_left_cap
+                            .set(f32::from(bounds.origin.x) + f32::from(super::theme::spx(10.)))
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
 
         for (col_idx, title) in titles.iter().enumerate() {
             let sort = sort_cols[col_idx];
@@ -962,14 +1039,18 @@ impl Monitor {
             let mut cell = horizontal()
                 .id(("conn-col", col_idx))
                 .h_full()
-                .when(right_aligned, |d| d.pr(px(12.)).justify_end())
-                .when(col_idx == 7, |d| d.flex_1().min_w(px(96.)).pr(px(12.)))
+                .when(right_aligned, |d| {
+                    d.pr(super::theme::spx(12.)).justify_end()
+                })
+                .when(col_idx == 7, |d| {
+                    d.flex_1().min_w(px(96.)).pr(super::theme::spx(12.))
+                })
                 .when(!right_aligned && col_idx != 7, |d| d.pr_2())
                 .gap_1()
                 .when(col_idx < 7, |d| d.w(px(widths[col_idx])).flex_shrink_0())
-                .when(active, |d| d.text_color(rgb(INK)))
+                .when(active, |d| d.text_color(rgb(p.ink)))
                 .cursor_pointer()
-                .hover(|h| h.bg(rgb(0xebf1f6)))
+                .hover(move |h| h.bg(rgb(p.row_hover)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.connections_ui.sort == sort {
                         this.connections_ui.descending = !this.connections_ui.descending;
@@ -1015,13 +1096,15 @@ impl Monitor {
                             .id(btn_id)
                             .relative()
                             .justify_center()
-                            .size(px(22.))
-                            .rounded(px(4.))
+                            .size(super::theme::spx(22.))
+                            .rounded(super::theme::spx(4.))
                             .cursor_pointer()
-                            .when(filter_active, |d| d.bg(rgba(0x006ac71e)))
-                            .hover(|h| h.bg(rgb(0xdce6f0)))
+                            .when(filter_active, |d| d.bg(rgba(p.blue_soft_rgba)))
+                            .hover(move |h| h.bg(rgb(p.button_hover)))
                             .when(!suppress_tips, |d| {
-                                d.tooltip(move |_, cx| cx.new(|_| ServiceTip(tip.clone())).into())
+                                d.tooltip(move |_, cx| {
+                                    cx.new(|_| ConnectionTip(tip.clone())).into()
+                                })
                             })
                             .child(
                                 gpui::canvas(move |b, _, _| bounds_cell.set(b), |_, _, _, _| {})
@@ -1029,9 +1112,9 @@ impl Monitor {
                                     .inset_0(),
                             )
                             .child(if filter_active {
-                                glyph_colored("filter_funnel", 13., BLUE)
+                                glyph_colored("filter_funnel", 13. * scale, p.blue)
                             } else {
-                                glyph_colored("chevron_down", 13., MUTED)
+                                glyph_colored("chevron_down", 13. * scale, p.muted)
                             })
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1055,7 +1138,7 @@ impl Monitor {
             let empty_view = if !snap.loaded {
                 div()
                     .p_5()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(p.muted))
                     .child(label(&self.connections_l10n["loading"]))
             } else if let Some(err) = &snap.error
                 && snap.items.is_empty()
@@ -1063,7 +1146,7 @@ impl Monitor {
                 horizontal()
                     .p_5()
                     .gap_3()
-                    .child(div().text_color(rgb(DANGER_RED)).child(err.clone()))
+                    .child(div().text_color(rgb(p.red)).child(err.clone()))
                     .child(
                         div()
                             .id("conn-retry")
@@ -1072,12 +1155,12 @@ impl Monitor {
                             .py_1()
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(EDGE))
-                            .bg(rgb(0xffffff))
-                            .text_size(px(12.))
-                            .text_color(rgb(BLUE))
-                            .hover(|h| h.bg(rgb(0xe9eff2)))
-                            .child(RETRY_LABEL)
+                            .border_color(rgb(p.edge))
+                            .bg(rgb(p.card))
+                            .text_size(super::theme::fpx(12.))
+                            .text_color(rgb(p.blue))
+                            .hover(move |h| h.bg(rgb(p.button_hover)))
+                            .child(label(&self.common["retry"]))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_connections(true, cx);
                             })),
@@ -1088,6 +1171,7 @@ impl Monitor {
                     &snap.items,
                     &self.connections_ui.marks,
                     self.connections_ui.hide_system,
+                    &self.app_settings.hide_rules,
                     self.connections_ui.protocol_filter,
                     self.connections_ui.state_filter,
                     &self.connections_ui.query,
@@ -1100,7 +1184,7 @@ impl Monitor {
                         .gap_3()
                         .child(
                             div()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(p.muted))
                                 .child(label(&self.processes_l10n["visibility"]["empty"])),
                         )
                         .child(
@@ -1111,11 +1195,11 @@ impl Monitor {
                                 .py_1()
                                 .rounded_md()
                                 .border_1()
-                                .border_color(rgb(EDGE))
-                                .bg(rgb(0xffffff))
-                                .text_size(px(12.))
-                                .text_color(rgb(BLUE))
-                                .hover(|h| h.bg(rgb(0xe9eff2)))
+                                .border_color(rgb(p.edge))
+                                .bg(rgb(p.card))
+                                .text_size(super::theme::fpx(12.))
+                                .text_color(rgb(p.blue))
+                                .hover(move |h| h.bg(rgb(p.button_hover)))
                                 .child(label(&self.processes_l10n["visibility"]["clear"]))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.connections_ui.hide_system = false;
@@ -1141,7 +1225,7 @@ impl Monitor {
                     horizontal()
                         .p_5()
                         .gap_3()
-                        .child(div().text_color(rgb(MUTED)).child(msg))
+                        .child(div().text_color(rgb(p.muted)).child(msg))
                         .when(has_filter, |d| {
                             d.child(
                                 div()
@@ -1151,11 +1235,11 @@ impl Monitor {
                                     .py_1()
                                     .rounded_md()
                                     .border_1()
-                                    .border_color(rgb(EDGE))
-                                    .bg(rgb(0xffffff))
-                                    .text_size(px(12.))
-                                    .text_color(rgb(BLUE))
-                                    .hover(|h| h.bg(rgb(0xe9eff2)))
+                                    .border_color(rgb(p.edge))
+                                    .bg(rgb(p.card))
+                                    .text_size(super::theme::fpx(12.))
+                                    .text_color(rgb(p.blue))
+                                    .hover(move |h| h.bg(rgb(p.button_hover)))
                                     .child(label(&self.connections_l10n["clearFilter"]))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.connections_ui.protocol_filter = ProtocolFilter::All;
@@ -1188,6 +1272,7 @@ impl Monitor {
             let pinned_tip = label(&common["marks"]["pinned"]);
             let snap_items = snap.clone();
             let visible_rows = visible.clone();
+            let table_left_list = table_left.clone();
 
             let list = uniform_list("connections", total_visible, move |range, _, _| {
                 range
@@ -1216,17 +1301,18 @@ impl Monitor {
                                 );
                                 let missing_icon = icon.is_none();
                                 let fallback_color =
-                                    if *pid == Some(0) { UNOWNED_INK } else { MUTED };
+                                    if *pid == Some(0) { p.subtle } else { p.muted };
                                 let pid_text = pid
                                     .filter(|&p| p > 0)
                                     .map(|p| p.to_string())
                                     .unwrap_or_default();
-                                let name_color = if *pid == Some(0) { UNOWNED_INK } else { INK };
+                                let name_color = if *pid == Some(0) { p.subtle } else { p.ink };
 
                                 let toggle_view = view.clone();
                                 let toggle_app = app_key.clone();
                                 let left_view = view.clone();
                                 let right_view = view.clone();
+                                let row_table_left = table_left_list.clone();
                                 let left_key = key.clone();
                                 let left_app = app_key.clone();
                                 let right_key = key.clone();
@@ -1235,14 +1321,16 @@ impl Monitor {
                                 horizontal()
                                     .id(("conn-grp", row_idx))
                                     .relative()
-                                    .h(px(30.))
+                                    .h(super::theme::row_height(30.))
                                     .w_full()
-                                    .px(px(10.))
+                                    .px(super::theme::spx(10.))
                                     .cursor_pointer()
-                                    .when(is_selected, |d| d.bg(rgb(0xd9ecfc)))
-                                    .when(!is_selected, |d| d.hover(|h| h.bg(rgb(0xe9eff2))))
+                                    .when(is_selected, |d| d.bg(rgb(p.row_selected)))
+                                    .when(!is_selected, |d| {
+                                        d.hover(move |h| h.bg(rgb(p.row_hover)))
+                                    })
                                     .when(show_pin_sep, |d| {
-                                        d.border_b_1().border_color(rgb(PIN_DIVIDER))
+                                        d.border_b_1().border_color(rgb(p.edge_strong))
                                     })
                                     .when(is_selected, |d| {
                                         d.child(
@@ -1251,8 +1339,8 @@ impl Monitor {
                                                 .left_0()
                                                 .top_0()
                                                 .bottom_0()
-                                                .w(px(3.))
-                                                .bg(rgb(BLUE)),
+                                                .w(super::theme::spx(3.))
+                                                .bg(rgb(p.blue)),
                                         )
                                     })
                                     .child(
@@ -1260,28 +1348,28 @@ impl Monitor {
                                             .w(px(widths[0]))
                                             .flex_shrink_0()
                                             .pr_2()
-                                            .gap(px(6.))
+                                            .gap(super::theme::spx(6.))
                                             .min_w_0()
                                             .overflow_hidden()
                                             .child({
                                                 let mut chev = horizontal()
                                                     .id(("conn-grp-toggle", row_idx))
                                                     .justify_center()
-                                                    .size(px(16.))
+                                                    .size(super::theme::spx(16.))
                                                     .flex_shrink_0()
-                                                    .rounded(px(3.))
+                                                    .rounded(super::theme::spx(3.))
                                                     .child(glyph_colored(
                                                         if *expanded {
                                                             "chevron_down"
                                                         } else {
                                                             "chevron_right"
                                                         },
-                                                        12.,
-                                                        MUTED,
+                                                        12. * scale,
+                                                        p.muted,
                                                     ));
                                                 if !is_searching {
                                                     chev = chev
-                                                        .hover(|h| h.bg(rgb(0xdce6f0)))
+                                                        .hover(move |h| h.bg(rgb(p.button_hover)))
                                                         .on_mouse_down(
                                                             MouseButton::Left,
                                                             |_, _, cx| cx.stop_propagation(),
@@ -1308,17 +1396,21 @@ impl Monitor {
                                                 chev
                                             })
                                             .when_some(icon, |d, image| {
-                                                d.child(image.size(px(16.)).flex_shrink_0())
+                                                d.child(
+                                                    image
+                                                        .size(super::theme::spx(16.))
+                                                        .flex_shrink_0(),
+                                                )
                                             })
                                             .when(missing_icon, |d| {
                                                 d.child(
                                                     horizontal()
                                                         .justify_center()
-                                                        .size(px(16.))
+                                                        .size(super::theme::spx(16.))
                                                         .flex_shrink_0()
                                                         .child(glyph_colored(
                                                             "app_window",
-                                                            15.,
+                                                            15. * scale,
                                                             fallback_color,
                                                         )),
                                                 )
@@ -1336,10 +1428,10 @@ impl Monitor {
                                                 div()
                                                     .flex_shrink_0()
                                                     .rounded_full()
-                                                    .px(px(6.))
-                                                    .bg(rgb(0xeaf0f5))
-                                                    .text_size(px(11.))
-                                                    .text_color(rgb(MUTED))
+                                                    .px(super::theme::spx(6.))
+                                                    .bg(rgb(p.surface_pill))
+                                                    .text_size(super::theme::fpx(11.))
+                                                    .text_color(rgb(p.muted))
                                                     .child(count.to_string()),
                                             )
                                             .when(*has_pinned, |d| {
@@ -1352,12 +1444,16 @@ impl Monitor {
                                                         .when(!suppress_row_tips, |d| {
                                                             d.tooltip(move |_, cx| {
                                                                 cx.new(|_| {
-                                                                    ServiceTip(p_tip.clone())
+                                                                    ConnectionTip(p_tip.clone())
                                                                 })
                                                                 .into()
                                                             })
                                                         })
-                                                        .child(glyph_colored("pin", 12., MUTED)),
+                                                        .child(glyph_colored(
+                                                            "pin",
+                                                            12. * scale,
+                                                            p.muted,
+                                                        )),
                                                 )
                                             }),
                                     )
@@ -1365,10 +1461,10 @@ impl Monitor {
                                         div()
                                             .w(px(widths[1]))
                                             .flex_shrink_0()
-                                            .pr(px(12.))
+                                            .pr(super::theme::spx(12.))
                                             .truncate()
                                             .text_right()
-                                            .text_color(rgb(MUTED_CELL))
+                                            .text_color(rgb(p.subtle))
                                             .child(pid_text),
                                     )
                                     .child(div().w(px(widths[2])).flex_shrink_0())
@@ -1404,8 +1500,11 @@ impl Monitor {
                                         });
                                     })
                                     .on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                                        let col =
-                                            column_at_x(f32::from(event.position.x), 25., widths);
+                                        let col = column_at_x(
+                                            f32::from(event.position.x),
+                                            row_table_left.get(),
+                                            widths,
+                                        );
                                         let pos = event.position;
                                         let _ = right_view.update(cx, |this, cx| {
                                             this.search = false;
@@ -1447,7 +1546,7 @@ impl Monitor {
                                 );
                                 let missing_icon = icon.is_none();
                                 let is_dimmed_name = pid == 0 || item.process_name.is_empty();
-                                let fallback_color = if pid == 0 { UNOWNED_INK } else { MUTED };
+                                let fallback_color = if pid == 0 { p.subtle } else { p.muted };
                                 let disp_name = connection_display_name(item, &l10n);
                                 let pid_text = if pid > 0 {
                                     pid.to_string()
@@ -1463,18 +1562,19 @@ impl Monitor {
                                 let remote_port =
                                     item.remote_port.map(|p| p.to_string()).unwrap_or_default();
 
-                                let dot_color = state_dot_color(item.state);
+                                let dot_color = state_dot_color(item.state, p);
                                 let (state_text, state_text_color) = match item.state {
                                     Some(st @ (TcpState::Established | TcpState::Listen)) => {
-                                        (connection_state_label(st, &l10n), INK)
+                                        (connection_state_label(st, &l10n), p.ink)
                                     }
-                                    Some(st) => (connection_state_label(st, &l10n), MUTED),
-                                    None => (String::new(), MUTED),
+                                    Some(st) => (connection_state_label(st, &l10n), p.muted),
+                                    None => (String::new(), p.muted),
                                 };
 
                                 let note_max_w = (widths[0] * 0.40).clamp(54., 112.);
                                 let left_view = view.clone();
                                 let right_view = view.clone();
+                                let row_table_left = table_left_list.clone();
                                 let left_key = item_key.clone();
                                 let right_key = item_key;
                                 let p_tip = pinned_tip.clone();
@@ -1485,14 +1585,16 @@ impl Monitor {
                                 horizontal()
                                     .id(("conn-row", *index))
                                     .relative()
-                                    .h(px(30.))
+                                    .h(super::theme::row_height(30.))
                                     .w_full()
-                                    .px(px(10.))
+                                    .px(super::theme::spx(10.))
                                     .cursor_pointer()
-                                    .when(is_selected, |d| d.bg(rgb(0xd9ecfc)))
-                                    .when(!is_selected, |d| d.hover(|h| h.bg(rgb(0xe9eff2))))
+                                    .when(is_selected, |d| d.bg(rgb(p.row_selected)))
+                                    .when(!is_selected, |d| {
+                                        d.hover(move |h| h.bg(rgb(p.row_hover)))
+                                    })
                                     .when(show_pin_sep, |d| {
-                                        d.border_b_1().border_color(rgb(PIN_DIVIDER))
+                                        d.border_b_1().border_color(rgb(p.edge_strong))
                                     })
                                     .when(is_selected, |d| {
                                         d.child(
@@ -1501,8 +1603,8 @@ impl Monitor {
                                                 .left_0()
                                                 .top_0()
                                                 .bottom_0()
-                                                .w(px(3.))
-                                                .bg(rgb(BLUE)),
+                                                .w(super::theme::spx(3.))
+                                                .bg(rgb(p.blue)),
                                         )
                                     })
                                     .child(
@@ -1510,25 +1612,31 @@ impl Monitor {
                                             .w(px(widths[0]))
                                             .flex_shrink_0()
                                             .pr_2()
-                                            .when(*depth > 0, |d| d.pl(px(18.)))
-                                            .gap(px(6.))
+                                            .when(*depth > 0, |d| d.pl(super::theme::spx(18.)))
+                                            .gap(super::theme::spx(6.))
                                             .min_w_0()
                                             .overflow_hidden()
                                             .when(is_apps_view && *depth == 0, |d| {
-                                                d.child(div().w(px(16.)).flex_shrink_0())
+                                                d.child(
+                                                    div().w(super::theme::spx(16.)).flex_shrink_0(),
+                                                )
                                             })
                                             .when_some(icon, |d, image| {
-                                                d.child(image.size(px(16.)).flex_shrink_0())
+                                                d.child(
+                                                    image
+                                                        .size(super::theme::spx(16.))
+                                                        .flex_shrink_0(),
+                                                )
                                             })
                                             .when(missing_icon, |d| {
                                                 d.child(
                                                     horizontal()
                                                         .justify_center()
-                                                        .size(px(16.))
+                                                        .size(super::theme::spx(16.))
                                                         .flex_shrink_0()
                                                         .child(glyph_colored(
                                                             "app_window",
-                                                            15.,
+                                                            15. * scale,
                                                             fallback_color,
                                                         )),
                                                 )
@@ -1539,9 +1647,9 @@ impl Monitor {
                                                     .flex_shrink(1.)
                                                     .truncate()
                                                     .text_color(rgb(if is_dimmed_name {
-                                                        UNOWNED_INK
+                                                        p.subtle
                                                     } else {
-                                                        INK
+                                                        p.ink
                                                     }))
                                                     .child(disp_name),
                                             )
@@ -1550,26 +1658,30 @@ impl Monitor {
                                                 d.child(
                                                     horizontal()
                                                         .id(("conn-note", *index))
-                                                        .h(px(20.))
-                                                        .px(px(6.))
-                                                        .gap(px(4.))
-                                                        .rounded(px(4.))
-                                                        .bg(rgba(0x006ac71c))
-                                                        .text_color(rgb(0x0b5cab))
-                                                        .text_size(px(11.))
+                                                        .h(super::theme::fpx(20.))
+                                                        .px(super::theme::spx(6.))
+                                                        .gap(super::theme::spx(4.))
+                                                        .rounded(super::theme::spx(4.))
+                                                        .bg(rgba(p.blue_soft_rgba))
+                                                        .text_color(rgb(p.blue))
+                                                        .text_size(super::theme::fpx(11.))
                                                         .max_w(px(note_max_w))
                                                         .min_w_0()
                                                         .flex_shrink(1.)
                                                         .when(!suppress_row_tips, |d| {
                                                             d.tooltip(move |_, cx| {
                                                                 cx.new(|_| {
-                                                                    ServiceTip(full_note.clone())
+                                                                    ConnectionTip(full_note.clone())
                                                                 })
                                                                 .into()
                                                             })
                                                         })
                                                         .child(div().flex_shrink_0().child(
-                                                            glyph_colored("note", 11., 0x0b5cab),
+                                                            glyph_colored(
+                                                                "note",
+                                                                11. * scale,
+                                                                p.blue,
+                                                            ),
                                                         ))
                                                         .child(
                                                             div()
@@ -1588,12 +1700,16 @@ impl Monitor {
                                                         .when(!suppress_row_tips, |d| {
                                                             d.tooltip(move |_, cx| {
                                                                 cx.new(|_| {
-                                                                    ServiceTip(p_tip.clone())
+                                                                    ConnectionTip(p_tip.clone())
                                                                 })
                                                                 .into()
                                                             })
                                                         })
-                                                        .child(glyph_colored("pin", 12., MUTED)),
+                                                        .child(glyph_colored(
+                                                            "pin",
+                                                            12. * scale,
+                                                            p.muted,
+                                                        )),
                                                 )
                                             }),
                                     )
@@ -1601,10 +1717,10 @@ impl Monitor {
                                         div()
                                             .w(px(widths[1]))
                                             .flex_shrink_0()
-                                            .pr(px(12.))
+                                            .pr(super::theme::spx(12.))
                                             .truncate()
                                             .text_right()
-                                            .text_color(rgb(MUTED_CELL))
+                                            .text_color(rgb(p.subtle))
                                             .child(pid_text),
                                     )
                                     .child(
@@ -1612,19 +1728,19 @@ impl Monitor {
                                             .w(px(widths[2]))
                                             .flex_shrink_0()
                                             .pr_2()
-                                            .gap(px(5.))
-                                            .child(div().text_color(rgb(INK)).child(proto_text))
+                                            .gap(super::theme::spx(5.))
+                                            .child(div().text_color(rgb(p.ink)).child(proto_text))
                                             .when(is_v6, |d| {
                                                 d.child(
                                                     div()
                                                         .flex_shrink_0()
-                                                        .px(px(5.))
+                                                        .px(super::theme::spx(5.))
                                                         .rounded_full()
                                                         .border_1()
-                                                        .border_color(rgb(0xc8cdd8))
-                                                        .text_size(px(10.5))
-                                                        .line_height(px(14.))
-                                                        .text_color(rgb(MUTED))
+                                                        .border_color(rgb(p.edge_strong))
+                                                        .text_size(super::theme::fpx(10.5))
+                                                        .line_height(super::theme::fpx(14.))
+                                                        .text_color(rgb(p.muted))
                                                         .child("v6"),
                                                 )
                                             }),
@@ -1635,13 +1751,14 @@ impl Monitor {
                                             .w(px(widths[3]))
                                             .flex_shrink_0()
                                             .pr_2()
-                                            .font_family("monospace")
-                                            .text_size(px(12.))
+                                            .font_family(super::theme::mono_font())
+                                            .text_size(super::theme::fpx(12.))
                                             .truncate()
-                                            .text_color(rgb(INK))
+                                            .text_color(rgb(p.ink))
                                             .when(!suppress_row_tips, |d| {
                                                 d.tooltip(move |_, cx| {
-                                                    cx.new(|_| ServiceTip(local_tip.clone())).into()
+                                                    cx.new(|_| ConnectionTip(local_tip.clone()))
+                                                        .into()
                                                 })
                                             })
                                             .child(local_addr),
@@ -1650,11 +1767,11 @@ impl Monitor {
                                         div()
                                             .w(px(widths[4]))
                                             .flex_shrink_0()
-                                            .pr(px(12.))
-                                            .font_family("monospace")
-                                            .text_size(px(12.))
+                                            .pr(super::theme::spx(12.))
+                                            .font_family(super::theme::mono_font())
+                                            .text_size(super::theme::fpx(12.))
                                             .text_right()
-                                            .text_color(rgb(INK))
+                                            .text_color(rgb(p.ink))
                                             .child(local_port),
                                     )
                                     .child(
@@ -1663,13 +1780,13 @@ impl Monitor {
                                             .w(px(widths[5]))
                                             .flex_shrink_0()
                                             .pr_2()
-                                            .font_family("monospace")
-                                            .text_size(px(12.))
+                                            .font_family(super::theme::mono_font())
+                                            .text_size(super::theme::fpx(12.))
                                             .truncate()
-                                            .text_color(rgb(MUTED_CELL))
+                                            .text_color(rgb(p.subtle))
                                             .when(has_remote_addr && !suppress_row_tips, |d| {
                                                 d.tooltip(move |_, cx| {
-                                                    cx.new(|_| ServiceTip(remote_tip.clone()))
+                                                    cx.new(|_| ConnectionTip(remote_tip.clone()))
                                                         .into()
                                                 })
                                             })
@@ -1679,22 +1796,22 @@ impl Monitor {
                                         div()
                                             .w(px(widths[6]))
                                             .flex_shrink_0()
-                                            .pr(px(12.))
-                                            .font_family("monospace")
-                                            .text_size(px(12.))
+                                            .pr(super::theme::spx(12.))
+                                            .font_family(super::theme::mono_font())
+                                            .text_size(super::theme::fpx(12.))
                                             .text_right()
-                                            .text_color(rgb(MUTED_CELL))
+                                            .text_color(rgb(p.subtle))
                                             .child(remote_port),
                                     )
                                     .child(
                                         horizontal()
                                             .flex_1()
                                             .min_w(px(96.))
-                                            .pr(px(12.))
-                                            .gap(px(7.))
+                                            .pr(super::theme::spx(12.))
+                                            .gap(super::theme::spx(7.))
                                             .child(
                                                 div()
-                                                    .size(px(7.))
+                                                    .size(super::theme::spx(7.))
                                                     .rounded_full()
                                                     .flex_shrink_0()
                                                     .bg(rgb(dot_color)),
@@ -1725,8 +1842,11 @@ impl Monitor {
                                         });
                                     })
                                     .on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                                        let col =
-                                            column_at_x(f32::from(event.position.x), 25., widths);
+                                        let col = column_at_x(
+                                            f32::from(event.position.x),
+                                            row_table_left.get(),
+                                            widths,
+                                        );
                                         let pos = event.position;
                                         let _ = right_view.update(cx, |this, cx| {
                                             this.search = false;
@@ -1775,25 +1895,28 @@ impl Monitor {
         );
 
         let card_footer = horizontal()
-            .h(px(32.))
+            .h(super::theme::row_height(32.))
             .flex_shrink_0()
-            .px(px(12.))
+            .px(super::theme::spx(12.))
             .justify_between()
             .border_t_1()
-            .border_color(rgb(EDGE))
-            .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .border_color(rgb(p.edge))
+            .text_size(super::theme::fpx(12.))
+            .text_color(rgb(p.muted))
             .child(summary_text)
             .child(label(&self.connections_l10n["note"]));
 
         column()
             .flex_1()
             .min_h_0()
+            .text_size(super::theme::fpx(13.))
+            .line_height(super::theme::fpx(18.))
+            .text_color(rgb(p.ink))
             .border_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(p.edge))
             .rounded_lg()
             .overflow_hidden()
-            .bg(rgba(0xffffffa8))
+            .bg(rgba(p.card_subtle_rgba))
             .child(header)
             .child(body)
             .child(card_footer)
@@ -1805,6 +1928,9 @@ impl Monitor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = super::theme::palette();
+        let ui_scale = super::theme::ui_scale();
+        let scale = ui_scale.max(super::theme::font_ratio());
         let viewport = window.viewport_size();
         let proto_bounds = self.connections_ui.protocol_filter_bounds.get();
         let state_bounds = self.connections_ui.state_filter_bounds.get();
@@ -1812,10 +1938,11 @@ impl Monitor {
             ConnectionFilterMenu::Protocol => proto_bounds,
             ConnectionFilterMenu::State => state_bounds,
         };
-        let menu_w = px(136.);
+        let menu_w = px(136. * scale);
+        let row_h = f32::from(super::theme::row_height(30.));
         let est_h = match menu {
-            ConnectionFilterMenu::Protocol => px(164.),
-            ConnectionFilterMenu::State => px(102.),
+            ConnectionFilterMenu::Protocol => px(5. * row_h + 16. * ui_scale),
+            ConnectionFilterMenu::State => px(3. * row_h + 16. * ui_scale),
         };
         let left = (bounds.right() - menu_w)
             .min(viewport.width - menu_w - px(14.))
@@ -1834,13 +1961,14 @@ impl Monitor {
             .top(top)
             .left(left)
             .w(menu_w)
-            .p_1()
+            .p(super::theme::spx(4.))
             .occlude()
-            .bg(rgb(0xfafafc))
+            .bg(rgb(p.menu_bg))
             .border_1()
-            .border_color(rgb(0xd4d6dd))
+            .border_color(rgb(p.edge_strong))
             .rounded_lg()
             .shadow_md()
+            .text_color(rgb(p.ink))
             .on_mouse_down_out(
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     if proto_bounds.contains(&event.position)
@@ -1874,23 +2002,25 @@ impl Monitor {
                     let checked = self.connections_ui.protocol_filter == opt;
                     horizontal()
                         .id(("conn-proto-opt", i))
-                        .h(px(30.))
-                        .px_2()
-                        .gap_2()
+                        .h(super::theme::row_height(30.))
+                        .px(super::theme::spx(8.))
+                        .gap(super::theme::spx(8.))
                         .rounded_md()
                         .cursor_pointer()
-                        .hover(|h| h.bg(rgb(0xe8edf3)))
+                        .hover(move |h| h.bg(rgb(p.menu_hover)))
                         .child(
                             div()
-                                .w(px(16.))
+                                .w(super::theme::spx(16.))
                                 .flex()
                                 .justify_center()
-                                .when(checked, |d| d.child(glyph_colored("check", 14., BLUE))),
+                                .when(checked, |d| {
+                                    d.child(glyph_colored("check", 14. * ui_scale, p.blue))
+                                }),
                         )
                         .child(
                             div()
-                                .text_size(px(12.5))
-                                .when(checked, |d| d.text_color(rgb(BLUE)))
+                                .text_size(super::theme::fpx(12.5))
+                                .text_color(rgb(if checked { p.blue } else { p.ink }))
                                 .child(title),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1918,23 +2048,25 @@ impl Monitor {
                     let checked = self.connections_ui.state_filter == opt;
                     horizontal()
                         .id(("conn-state-opt", i))
-                        .h(px(30.))
-                        .px_2()
-                        .gap_2()
+                        .h(super::theme::row_height(30.))
+                        .px(super::theme::spx(8.))
+                        .gap(super::theme::spx(8.))
                         .rounded_md()
                         .cursor_pointer()
-                        .hover(|h| h.bg(rgb(0xe8edf3)))
+                        .hover(move |h| h.bg(rgb(p.menu_hover)))
                         .child(
                             div()
-                                .w(px(16.))
+                                .w(super::theme::spx(16.))
                                 .flex()
                                 .justify_center()
-                                .when(checked, |d| d.child(glyph_colored("check", 14., BLUE))),
+                                .when(checked, |d| {
+                                    d.child(glyph_colored("check", 14. * ui_scale, p.blue))
+                                }),
                         )
                         .child(
                             div()
-                                .text_size(px(12.5))
-                                .when(checked, |d| d.text_color(rgb(BLUE)))
+                                .text_size(super::theme::fpx(12.5))
+                                .text_color(rgb(if checked { p.blue } else { p.ink }))
                                 .child(title),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1957,6 +2089,13 @@ impl Monitor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let p = super::theme::palette();
+        let ui_scale = super::theme::ui_scale();
+        let scale = ui_scale.max(super::theme::font_ratio());
+        let menu_w = MENU_WIDTH * scale;
+        let sub_w = COPY_SUBMENU_WIDTH * scale;
+        let row_h = f32::from(super::theme::row_height(30.));
+        let div_h = f32::from(super::theme::spx(9.));
         let viewport = window.viewport_size();
         let vw = f32::from(viewport.width);
         let vh = f32::from(viewport.height);
@@ -1988,10 +2127,8 @@ impl Monitor {
                 let has_note = existing_note.is_some();
 
                 let item_count = if has_note { 7 } else { 6 };
-                let est_h = item_count as f32 * 30. + 2. * 9. + 10.;
-                let left = f32::from(menu.position.x)
-                    .min(vw - MENU_WIDTH - 14.)
-                    .max(14.);
+                let est_h = item_count as f32 * row_h + 2. * div_h + 10. * ui_scale;
+                let left = f32::from(menu.position.x).min(vw - menu_w - 14.).max(14.);
                 let top = f32::from(menu.position.y).min(vh - est_h - 14.).max(14.);
 
                 let can_go_to = item.pid != 0 && !item.process_name.is_empty();
@@ -2014,12 +2151,12 @@ impl Monitor {
                     .absolute()
                     .top(px(top))
                     .left(px(left))
-                    .w(px(MENU_WIDTH))
-                    .p_1()
+                    .w(px(menu_w))
+                    .p(super::theme::spx(4.))
                     .occlude()
-                    .bg(rgb(0xfafafc))
+                    .bg(rgb(p.menu_bg))
                     .border_1()
-                    .border_color(rgb(0xd4d6dd))
+                    .border_color(rgb(p.edge_strong))
                     .rounded_lg()
                     .shadow_md()
                     .child({
@@ -2043,12 +2180,12 @@ impl Monitor {
                 // 1: Go to process
                 {
                     let pid = item.pid;
-                    let mut row = menu_item_shell(("conn-ctx", 0), can_go_to, false)
+                    let mut row = conn_menu_item_shell(("conn-ctx", 0), can_go_to, false, p)
                         .on_hover(close_copy_hover(cx))
                         .child(glyph_colored(
                             "go_to",
-                            14.,
-                            if can_go_to { INK } else { DISABLED_INK },
+                            14. * ui_scale,
+                            if can_go_to { p.ink } else { p.disabled },
                         ))
                         .child(div().flex_1().child(label(&self.common["goToProcess"])));
                     if can_go_to {
@@ -2069,22 +2206,30 @@ impl Monitor {
                         uid: item.uid,
                     };
                     let modal_name = item.process_name.clone();
-                    let mut row = menu_item_shell(("conn-ctx", 1), can_end, true)
+                    let mut row = conn_menu_item_shell(("conn-ctx", 1), can_end, true, p)
                         .on_hover(close_copy_hover(cx))
                         .child(glyph_colored(
                             "end_circle",
-                            14.,
-                            if can_end { DANGER_RED } else { DISABLED_INK },
+                            14. * ui_scale,
+                            if can_end { p.red } else { p.disabled },
                         ))
                         .child(div().flex_1().truncate().child(end_label));
                     if can_end {
                         row = row.on_click(cx.listener(move |this, _, _, cx| {
                             this.connections_ui.context_menu = None;
-                            this.connections_ui.end_modal = Some(EndProcessModal {
-                                name: modal_name.clone(),
-                                targets: vec![target.clone()],
-                            });
-                            cx.notify();
+                            if this.app_settings.confirm_end_process {
+                                this.connections_ui.end_modal = Some(EndProcessModal {
+                                    name: modal_name.clone(),
+                                    targets: vec![target.clone()],
+                                });
+                                cx.notify();
+                            } else {
+                                this.run_end_processes(
+                                    modal_name.clone(),
+                                    vec![target.clone()],
+                                    cx,
+                                );
+                            }
                         }));
                     }
                     panel = panel.child(row);
@@ -2093,12 +2238,12 @@ impl Monitor {
                 // 3: Close connection
                 {
                     let close_item = item.clone();
-                    let mut row = menu_item_shell(("conn-ctx", 2), can_close, false)
+                    let mut row = conn_menu_item_shell(("conn-ctx", 2), can_close, false, p)
                         .on_hover(close_copy_hover(cx))
                         .child(glyph_colored(
                             "dismiss",
-                            14.,
-                            if can_close { INK } else { DISABLED_INK },
+                            14. * ui_scale,
+                            if can_close { p.ink } else { p.disabled },
                         ))
                         .child(
                             div()
@@ -2114,15 +2259,15 @@ impl Monitor {
                     panel = panel.child(row);
                 }
 
-                panel = panel.child(menu_divider());
+                panel = panel.child(conn_menu_divider(p));
 
                 // 4: Copy >
                 {
-                    let copy_row = menu_item_shell(("conn-ctx", 3), true, false)
-                        .when(menu.copy_open, |d| d.bg(rgb(0xe8edf3)))
-                        .child(glyph_colored("copy", 14., INK))
+                    let copy_row = conn_menu_item_shell(("conn-ctx", 3), true, false, p)
+                        .when(menu.copy_open, move |d| d.bg(rgb(p.menu_hover)))
+                        .child(glyph_colored("copy", 14. * ui_scale, p.ink))
                         .child(div().flex_1().child(label(&self.common["edit"]["copy"])))
-                        .child(glyph_colored("chevron_right", 13., MUTED))
+                        .child(glyph_colored("chevron_right", 13. * ui_scale, p.muted))
                         .on_hover(cx.listener(|this, over: &bool, _, cx| {
                             if *over
                                 && let Some(m) = &mut this.connections_ui.context_menu
@@ -2141,17 +2286,17 @@ impl Monitor {
                     panel = panel.child(copy_row);
                 }
 
-                panel = panel.child(menu_divider());
+                panel = panel.child(conn_menu_divider(p));
 
                 // 5: Pin / Unpin
                 {
                     let pin_key = mark_key.clone();
-                    let mut row = menu_item_shell(("conn-ctx", 4), can_mark, false)
+                    let mut row = conn_menu_item_shell(("conn-ctx", 4), can_mark, false, p)
                         .on_hover(close_copy_hover(cx))
                         .child(glyph_colored(
                             if is_pinned { "unpin" } else { "pin" },
-                            14.,
-                            if can_mark { INK } else { DISABLED_INK },
+                            14. * ui_scale,
+                            if can_mark { p.ink } else { p.disabled },
                         ))
                         .child(div().flex_1().child(label(
                             &self.common["marks"][if is_pinned { "unpin" } else { "pin" }],
@@ -2182,12 +2327,12 @@ impl Monitor {
                     };
                     let note_sub = format!("{} · {endpoint}", item.protocol.copy_label(item.ipv6));
                     let draft = existing_note.unwrap_or_default();
-                    let mut row = menu_item_shell(("conn-ctx", 5), can_mark, false)
+                    let mut row = conn_menu_item_shell(("conn-ctx", 5), can_mark, false, p)
                         .on_hover(close_copy_hover(cx))
                         .child(glyph_colored(
                             "note",
-                            14.,
-                            if can_mark { INK } else { DISABLED_INK },
+                            14. * ui_scale,
+                            if can_mark { p.ink } else { p.disabled },
                         ))
                         .child(div().flex_1().child(label(
                             &self.common["marks"][if has_note { "editNote" } else { "addNote" }],
@@ -2212,9 +2357,9 @@ impl Monitor {
 
                 // 7: Delete note (only if note exists)
                 if has_note && let Some(del_key) = mark_key {
-                    let row = menu_item_shell(("conn-ctx", 6), true, false)
+                    let row = conn_menu_item_shell(("conn-ctx", 6), true, false, p)
                         .on_hover(close_copy_hover(cx))
-                        .child(glyph_colored("trash", 14., INK))
+                        .child(glyph_colored("trash", 14. * ui_scale, p.ink))
                         .child(
                             div()
                                 .flex_1()
@@ -2238,13 +2383,13 @@ impl Monitor {
                 let clicked_col_copy =
                     clicked_column_copy_item(&item, menu.column, &titles, &self.connections_l10n);
 
-                let copy_item_top = top + 4. + 3. * 30. + 9.;
+                let copy_item_top = top + 4. * ui_scale + 3. * row_h + div_h;
                 let sub_count = if clicked_col_copy.is_some() { 5 } else { 4 };
-                let sub_h = sub_count as f32 * 30. + 9. + 10.;
-                let sub_left = if left + MENU_WIDTH + 4. + COPY_SUBMENU_WIDTH <= vw - 14. {
-                    left + MENU_WIDTH + 4.
+                let sub_h = sub_count as f32 * row_h + div_h + 10. * ui_scale;
+                let sub_left = if left + menu_w + 4. + sub_w <= vw - 14. {
+                    left + menu_w + 4.
                 } else {
-                    (left - COPY_SUBMENU_WIDTH - 4.).max(14.)
+                    (left - sub_w - 4.).max(14.)
                 };
                 let sub_top = copy_item_top.min(vh - sub_h - 14.).max(14.);
 
@@ -2253,12 +2398,12 @@ impl Monitor {
                     .absolute()
                     .top(px(sub_top))
                     .left(px(sub_left))
-                    .w(px(COPY_SUBMENU_WIDTH))
-                    .p_1()
+                    .w(px(sub_w))
+                    .p(super::theme::spx(4.))
                     .occlude()
-                    .bg(rgb(0xfafafc))
+                    .bg(rgb(p.menu_bg))
                     .border_1()
-                    .border_color(rgb(0xd4d6dd))
+                    .border_color(rgb(p.edge_strong))
                     .rounded_lg()
                     .shadow_md()
                     .child({
@@ -2282,7 +2427,7 @@ impl Monitor {
                 {
                     let local_ep = item.format_local_endpoint();
                     submenu = submenu.child(
-                        menu_item_shell(("conn-copy", 0), true, false)
+                        conn_menu_item_shell(("conn-copy", 0), true, false, p)
                             .child(
                                 div()
                                     .flex_1()
@@ -2304,11 +2449,12 @@ impl Monitor {
                 {
                     let remote_ep = item.format_remote_endpoint();
                     let has_remote = remote_ep.is_some();
-                    let mut row = menu_item_shell(("conn-copy", 1), has_remote, false).child(
-                        div()
-                            .flex_1()
-                            .child(label(&self.connections_l10n["copied"]["remote"])),
-                    );
+                    let mut row = conn_menu_item_shell(("conn-copy", 1), has_remote, false, p)
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(label(&self.connections_l10n["copied"]["remote"])),
+                        );
                     if let Some(ep) = remote_ep {
                         row = row.on_click(cx.listener(move |this, _, _, cx| {
                             this.connections_ui.context_menu = None;
@@ -2327,7 +2473,7 @@ impl Monitor {
                 {
                     let proc_copy = disp_name;
                     submenu = submenu.child(
-                        menu_item_shell(("conn-copy", 2), true, false)
+                        conn_menu_item_shell(("conn-copy", 2), true, false, p)
                             .child(
                                 div()
                                     .flex_1()
@@ -2335,8 +2481,8 @@ impl Monitor {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(MUTED))
+                                    .text_size(super::theme::fpx(11.))
+                                    .text_color(rgb(p.muted))
                                     .child("Ctrl+C"),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2350,7 +2496,7 @@ impl Monitor {
                 if let Some((col_title, col_val)) = clicked_col_copy {
                     let item_label = label(&self.processes_l10n["menu"]["copyColumn"])
                         .replace("{column}", &col_title);
-                    let row = menu_item_shell(("conn-copy", 3), true, false)
+                    let row = conn_menu_item_shell(("conn-copy", 3), true, false, p)
                         .child(div().flex_1().truncate().child(item_label))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.connections_ui.context_menu = None;
@@ -2363,13 +2509,13 @@ impl Monitor {
                     submenu = submenu.child(row);
                 }
 
-                submenu = submenu.child(menu_divider());
+                submenu = submenu.child(conn_menu_divider(p));
 
                 // Sub 4: Details (Ctrl+Shift+C)
                 {
                     let details = format_connection_details(&item, &titles, &self.connections_l10n);
                     submenu = submenu.child(
-                        menu_item_shell(("conn-copy", 4), true, false)
+                        conn_menu_item_shell(("conn-copy", 4), true, false, p)
                             .child(
                                 div()
                                     .flex_1()
@@ -2377,8 +2523,8 @@ impl Monitor {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(MUTED))
+                                    .text_size(super::theme::fpx(11.))
+                                    .text_color(rgb(p.muted))
                                     .child("Ctrl+Shift+C"),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2396,11 +2542,12 @@ impl Monitor {
                     .into_any_element()
             }
             ConnectionMenuTarget::Group { app_key } => {
-                let members = group_members_for_menu(
+                let members = group_members_for_menu_with_rules(
                     &self.connections_ui.snapshot.items,
                     &app_key,
                     &self.connections_ui.marks,
                     self.connections_ui.hide_system,
+                    &self.app_settings.hide_rules,
                     self.connections_ui.protocol_filter,
                     self.connections_ui.state_filter,
                     &self.connections_ui.query,
@@ -2443,10 +2590,8 @@ impl Monitor {
                     label(&self.common["endProcess"])
                 };
 
-                let est_h = 4. * 30. + 9. + 10.;
-                let left = f32::from(menu.position.x)
-                    .min(vw - MENU_WIDTH - 14.)
-                    .max(14.);
+                let est_h = 4. * row_h + div_h + 10. * ui_scale;
+                let left = f32::from(menu.position.x).min(vw - menu_w - 14.).max(14.);
                 let top = f32::from(menu.position.y).min(vh - est_h - 14.).max(14.);
 
                 let main_bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
@@ -2457,12 +2602,12 @@ impl Monitor {
                     .absolute()
                     .top(px(top))
                     .left(px(left))
-                    .w(px(MENU_WIDTH))
-                    .p_1()
+                    .w(px(menu_w))
+                    .p(super::theme::spx(4.))
                     .occlude()
-                    .bg(rgb(0xfafafc))
+                    .bg(rgb(p.menu_bg))
                     .border_1()
-                    .border_color(rgb(0xd4d6dd))
+                    .border_color(rgb(p.edge_strong))
                     .rounded_lg()
                     .shadow_md()
                     .child({
@@ -2487,7 +2632,7 @@ impl Monitor {
                 {
                     let can_toggle = !is_searching;
                     let toggle_key = app_key.clone();
-                    let mut row = menu_item_shell(("conn-gctx", 0), can_toggle, false)
+                    let mut row = conn_menu_item_shell(("conn-gctx", 0), can_toggle, false, p)
                         .on_hover(close_copy_hover(cx))
                         .child(glyph_colored(
                             if expanded {
@@ -2495,8 +2640,8 @@ impl Monitor {
                             } else {
                                 "chevron_right"
                             },
-                            14.,
-                            if can_toggle { INK } else { DISABLED_INK },
+                            14. * ui_scale,
+                            if can_toggle { p.ink } else { p.disabled },
                         ))
                         .child(div().flex_1().child(label(
                             &self.common[if expanded { "collapse" } else { "expand" }],
@@ -2513,16 +2658,16 @@ impl Monitor {
                     panel = panel.child(row);
                 }
 
-                panel = panel.child(menu_divider());
+                panel = panel.child(conn_menu_divider(p));
 
                 // 2: Go to process
                 {
-                    let mut row = menu_item_shell(("conn-gctx", 1), can_go_to, false)
+                    let mut row = conn_menu_item_shell(("conn-gctx", 1), can_go_to, false, p)
                         .on_hover(close_copy_hover(cx))
                         .child(glyph_colored(
                             "go_to",
-                            14.,
-                            if can_go_to { INK } else { DISABLED_INK },
+                            14. * ui_scale,
+                            if can_go_to { p.ink } else { p.disabled },
                         ))
                         .child(div().flex_1().child(label(&self.common["goToProcess"])));
                     if can_go_to && let Some(pid) = single_pid {
@@ -2537,22 +2682,26 @@ impl Monitor {
                 // 3: End {name}
                 {
                     let modal_name = disp_name.clone();
-                    let mut row = menu_item_shell(("conn-gctx", 2), can_end, true)
+                    let mut row = conn_menu_item_shell(("conn-gctx", 2), can_end, true, p)
                         .on_hover(close_copy_hover(cx))
                         .child(glyph_colored(
                             "end_circle",
-                            14.,
-                            if can_end { DANGER_RED } else { DISABLED_INK },
+                            14. * ui_scale,
+                            if can_end { p.red } else { p.disabled },
                         ))
                         .child(div().flex_1().truncate().child(end_label));
                     if can_end {
                         row = row.on_click(cx.listener(move |this, _, _, cx| {
                             this.connections_ui.context_menu = None;
-                            this.connections_ui.end_modal = Some(EndProcessModal {
-                                name: modal_name.clone(),
-                                targets: end_targets.clone(),
-                            });
-                            cx.notify();
+                            if this.app_settings.confirm_end_process {
+                                this.connections_ui.end_modal = Some(EndProcessModal {
+                                    name: modal_name.clone(),
+                                    targets: end_targets.clone(),
+                                });
+                                cx.notify();
+                            } else {
+                                this.run_end_processes(modal_name.clone(), end_targets.clone(), cx);
+                            }
                         }));
                     }
                     panel = panel.child(row);
@@ -2560,11 +2709,11 @@ impl Monitor {
 
                 // 4: Copy >
                 {
-                    let copy_row = menu_item_shell(("conn-gctx", 3), true, false)
-                        .when(menu.copy_open, |d| d.bg(rgb(0xe8edf3)))
-                        .child(glyph_colored("copy", 14., INK))
+                    let copy_row = conn_menu_item_shell(("conn-gctx", 3), true, false, p)
+                        .when(menu.copy_open, move |d| d.bg(rgb(p.menu_hover)))
+                        .child(glyph_colored("copy", 14. * ui_scale, p.ink))
                         .child(div().flex_1().child(label(&self.common["edit"]["copy"])))
-                        .child(glyph_colored("chevron_right", 13., MUTED))
+                        .child(glyph_colored("chevron_right", 13. * ui_scale, p.muted))
                         .on_hover(cx.listener(|this, over: &bool, _, cx| {
                             if *over
                                 && let Some(m) = &mut this.connections_ui.context_menu
@@ -2595,13 +2744,13 @@ impl Monitor {
                     None
                 };
 
-                let copy_item_top = top + 4. + 3. * 30. + 9.;
+                let copy_item_top = top + 4. * ui_scale + 3. * row_h + div_h;
                 let sub_count = if clicked_col_copy.is_some() { 3 } else { 2 };
-                let sub_h = sub_count as f32 * 30. + 9. + 10.;
-                let sub_left = if left + MENU_WIDTH + 4. + COPY_SUBMENU_WIDTH <= vw - 14. {
-                    left + MENU_WIDTH + 4.
+                let sub_h = sub_count as f32 * row_h + div_h + 10. * ui_scale;
+                let sub_left = if left + menu_w + 4. + sub_w <= vw - 14. {
+                    left + menu_w + 4.
                 } else {
-                    (left - COPY_SUBMENU_WIDTH - 4.).max(14.)
+                    (left - sub_w - 4.).max(14.)
                 };
                 let sub_top = copy_item_top.min(vh - sub_h - 14.).max(14.);
 
@@ -2610,12 +2759,12 @@ impl Monitor {
                     .absolute()
                     .top(px(sub_top))
                     .left(px(sub_left))
-                    .w(px(COPY_SUBMENU_WIDTH))
-                    .p_1()
+                    .w(px(sub_w))
+                    .p(super::theme::spx(4.))
                     .occlude()
-                    .bg(rgb(0xfafafc))
+                    .bg(rgb(p.menu_bg))
                     .border_1()
-                    .border_color(rgb(0xd4d6dd))
+                    .border_color(rgb(p.edge_strong))
                     .rounded_lg()
                     .shadow_md()
                     .child({
@@ -2639,7 +2788,7 @@ impl Monitor {
                 {
                     let proc_copy = disp_name.clone();
                     submenu = submenu.child(
-                        menu_item_shell(("conn-gcopy", 0), true, false)
+                        conn_menu_item_shell(("conn-gcopy", 0), true, false, p)
                             .child(
                                 div()
                                     .flex_1()
@@ -2647,8 +2796,8 @@ impl Monitor {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(MUTED))
+                                    .text_size(super::theme::fpx(11.))
+                                    .text_color(rgb(p.muted))
                                     .child("Ctrl+C"),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2663,7 +2812,7 @@ impl Monitor {
                     let item_label = label(&self.processes_l10n["menu"]["copyColumn"])
                         .replace("{column}", &col_title);
                     submenu = submenu.child(
-                        menu_item_shell(("conn-gcopy", 1), true, false)
+                        conn_menu_item_shell(("conn-gcopy", 1), true, false, p)
                             .child(div().flex_1().truncate().child(item_label))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.connections_ui.context_menu = None;
@@ -2677,13 +2826,13 @@ impl Monitor {
                     );
                 }
 
-                submenu = submenu.child(menu_divider());
+                submenu = submenu.child(conn_menu_divider(p));
 
                 // Sub 2: Details (Ctrl+Shift+C)
                 {
                     let details = format_group_details(&disp_name, single_pid, &titles);
                     submenu = submenu.child(
-                        menu_item_shell(("conn-gcopy", 2), true, false)
+                        conn_menu_item_shell(("conn-gcopy", 2), true, false, p)
                             .child(
                                 div()
                                     .flex_1()
@@ -2691,8 +2840,8 @@ impl Monitor {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(MUTED))
+                                    .text_size(super::theme::fpx(11.))
+                                    .text_color(rgb(p.muted))
                                     .child("Ctrl+Shift+C"),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2717,6 +2866,7 @@ impl Monitor {
         modal: EndProcessModal,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = super::theme::palette();
         let count = modal.targets.len();
         let is_multi = count > 1;
         let busy = self.connections_ui.busy;
@@ -2740,7 +2890,7 @@ impl Monitor {
             .id("conn-end-backdrop")
             .absolute()
             .inset_0()
-            .bg(rgba(0x00000048))
+            .bg(rgba(p.modal_scrim_rgba))
             .flex()
             .items_center()
             .justify_center()
@@ -2757,23 +2907,28 @@ impl Monitor {
             .child(
                 column()
                     .id("conn-end-modal")
-                    .w(px(420.))
+                    .w(super::theme::spx(420.))
                     .p_5()
                     .gap_3()
                     .rounded_xl()
-                    .bg(rgb(0xfafafc))
+                    .bg(rgb(p.menu_bg))
                     .border_1()
-                    .border_color(rgb(0xd4d6dd))
+                    .border_color(rgb(p.edge_strong))
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(super::theme::fpx(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(p.ink))
                             .child(title),
                     )
-                    .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(body))
+                    .child(
+                        div()
+                            .text_size(super::theme::fpx(13.))
+                            .text_color(rgb(p.muted))
+                            .child(body),
+                    )
                     .child(
                         horizontal()
                             .justify_end()
@@ -2783,18 +2938,18 @@ impl Monitor {
                                 let mut btn = div()
                                     .id("conn-end-cancel")
                                     .px_3()
-                                    .py(px(6.))
+                                    .py(super::theme::spx(6.))
                                     .rounded_md()
                                     .border_1()
-                                    .border_color(rgb(EDGE))
-                                    .bg(rgb(0xffffff))
-                                    .text_size(px(12.5))
-                                    .text_color(rgb(if busy { DISABLED_INK } else { INK }))
+                                    .border_color(rgb(p.edge))
+                                    .bg(rgba(p.button_bg_rgba))
+                                    .text_size(super::theme::fpx(12.5))
+                                    .text_color(rgb(if busy { p.disabled } else { p.ink }))
                                     .child(label(&self.common["cancel"]));
                                 if !busy {
                                     btn = btn
                                         .cursor_pointer()
-                                        .hover(|h| h.bg(rgb(0xf0f2f5)))
+                                        .hover(move |h| h.bg(rgb(p.button_hover)))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.connections_ui.end_modal = None;
                                             cx.notify();
@@ -2808,23 +2963,22 @@ impl Monitor {
                                 let mut btn = div()
                                     .id("conn-end-confirm")
                                     .px_3()
-                                    .py(px(6.))
+                                    .py(super::theme::spx(6.))
                                     .rounded_md()
-                                    .bg(rgb(if busy { 0xd88880 } else { DANGER_RED }))
-                                    .text_color(rgb(0xffffff))
-                                    .text_size(px(12.5))
+                                    .bg(rgb(if busy { p.red_edge } else { p.red }))
+                                    .text_color(rgb(p.on_accent))
+                                    .text_size(super::theme::fpx(12.5))
                                     .child(confirm_text);
                                 if !busy {
-                                    btn = btn
-                                        .cursor_pointer()
-                                        .hover(|h| h.bg(rgb(DANGER_RED_HOVER)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    btn = btn.cursor_pointer().hover(|h| h.opacity(0.88)).on_click(
+                                        cx.listener(move |this, _, _, cx| {
                                             this.run_end_processes(
                                                 name.clone(),
                                                 targets.clone(),
                                                 cx,
                                             );
-                                        }));
+                                        }),
+                                    );
                                 }
                                 btn
                             }),
@@ -2837,6 +2991,7 @@ impl Monitor {
         modal: ConnectionNoteModal,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = super::theme::palette();
         let count = modal.draft.chars().count();
         let placeholder = label(&self.common["marks"]["placeholder"]);
         let subtitle = format!("{} · {}", modal.title, modal.subtitle);
@@ -2845,7 +3000,7 @@ impl Monitor {
             .id("conn-note-backdrop")
             .absolute()
             .inset_0()
-            .bg(rgba(0x00000048))
+            .bg(rgba(p.modal_scrim_rgba))
             .flex()
             .items_center()
             .justify_center()
@@ -2860,26 +3015,26 @@ impl Monitor {
             .child(
                 column()
                     .id("conn-note-modal")
-                    .w(px(420.))
+                    .w(super::theme::spx(420.))
                     .p_5()
                     .gap_3()
                     .rounded_xl()
-                    .bg(rgb(0xfafafc))
+                    .bg(rgb(p.menu_bg))
                     .border_1()
-                    .border_color(rgb(0xd4d6dd))
+                    .border_color(rgb(p.edge_strong))
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(super::theme::fpx(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(p.ink))
                             .child(label(&self.common["marks"]["note"])),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_size(super::theme::fpx(12.))
+                            .text_color(rgb(p.muted))
                             .truncate()
                             .child(subtitle),
                     )
@@ -2893,15 +3048,16 @@ impl Monitor {
                                     cx.notify();
                                 }),
                             )
-                            .min_h(px(64.))
+                            .min_h(super::theme::spx(64.))
                             .items_start()
                             .py_2()
                             .px_3()
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(BLUE))
-                            .bg(rgb(0xffffff))
-                            .text_size(px(13.))
+                            .border_color(rgb(p.blue))
+                            .bg(rgb(p.input_bg))
+                            .text_size(super::theme::fpx(13.))
+                            .text_color(rgb(p.ink))
                             .child(
                                 div()
                                     .relative()
@@ -2917,16 +3073,16 @@ impl Monitor {
                                         d.child(
                                             div()
                                                 .w(px(1.5))
-                                                .h(px(16.))
-                                                .mt(px(1.))
-                                                .mr(px(2.))
-                                                .bg(rgb(BLUE)),
+                                                .h(super::theme::fpx(16.))
+                                                .mt(super::theme::spx(1.))
+                                                .mr(super::theme::spx(2.))
+                                                .bg(rgb(p.blue)),
                                         )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_color(rgb(0x858aa2))
+                                                .text_color(rgb(p.placeholder))
                                                 .child(placeholder),
                                         )
                                     })
@@ -2937,8 +3093,8 @@ impl Monitor {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_size(super::theme::fpx(11.))
+                            .text_color(rgb(p.muted))
                             .text_right()
                             .child(format!("{count}/{NOTE_MAX_CHARS}")),
                     )
@@ -2952,12 +3108,12 @@ impl Monitor {
                                     div()
                                         .id("conn-note-delete")
                                         .px_2()
-                                        .py(px(6.))
+                                        .py(super::theme::spx(6.))
                                         .rounded_md()
                                         .cursor_pointer()
-                                        .hover(|h| h.bg(rgba(0xc42b1c14)))
-                                        .text_size(px(12.5))
-                                        .text_color(rgb(DANGER_RED))
+                                        .hover(move |h| h.bg(rgb(p.red_bg)))
+                                        .text_size(super::theme::fpx(12.5))
+                                        .text_color(rgb(p.red))
                                         .child(label(&self.common["marks"]["deleteNote"]))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.connections_ui.note_modal = None;
@@ -2979,14 +3135,15 @@ impl Monitor {
                                         div()
                                             .id("conn-note-cancel")
                                             .px_3()
-                                            .py(px(6.))
+                                            .py(super::theme::spx(6.))
                                             .rounded_md()
                                             .border_1()
-                                            .border_color(rgb(EDGE))
-                                            .bg(rgb(0xffffff))
+                                            .border_color(rgb(p.edge))
+                                            .bg(rgba(p.button_bg_rgba))
+                                            .text_color(rgb(p.ink))
                                             .cursor_pointer()
-                                            .hover(|h| h.bg(rgb(0xf0f2f5)))
-                                            .text_size(px(12.5))
+                                            .hover(move |h| h.bg(rgb(p.button_hover)))
+                                            .text_size(super::theme::fpx(12.5))
                                             .child(label(&self.common["cancel"]))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.connections_ui.note_modal = None;
@@ -2999,13 +3156,13 @@ impl Monitor {
                                         div()
                                             .id("conn-note-save")
                                             .px_3()
-                                            .py(px(6.))
+                                            .py(super::theme::spx(6.))
                                             .rounded_md()
-                                            .bg(rgb(BLUE))
-                                            .text_color(rgb(0xffffff))
+                                            .bg(rgb(p.blue))
+                                            .text_color(rgb(p.on_accent))
                                             .cursor_pointer()
-                                            .hover(|h| h.bg(rgb(0x005aa8)))
-                                            .text_size(px(12.5))
+                                            .hover(|h| h.opacity(0.88))
+                                            .text_size(super::theme::fpx(12.5))
                                             .child(label(&self.common["marks"]["save"]))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.connections_ui.note_modal = None;
@@ -3029,11 +3186,15 @@ mod tests {
     use super::{
         ConnectionSort, VisibleConnectionRow, VisibleConnections, clicked_column_copy_item,
         column_at_x, column_widths, connection_column_titles, format_connection_details,
-        group_members_for_menu, is_hidden_by_system, pure_port_query, visible_connections,
+        group_members_for_menu_with_rules, is_hidden_by_system, pure_port_query,
+        visible_connections,
     };
-    use crate::connections::{
-        ConnectionItem, ConnectionMarks, ConnectionView, Protocol, ProtocolFilter, StateFilter,
-        TcpState,
+    use crate::{
+        connections::{
+            ConnectionItem, ConnectionMarks, ConnectionView, Protocol, ProtocolFilter, StateFilter,
+            TcpState,
+        },
+        settings::ProcessHideRules,
     };
     use std::{collections::BTreeSet, env, fs, path::PathBuf};
 
@@ -3157,6 +3318,7 @@ mod tests {
         let conn_l10n = l10n();
         let (marks, _dir) = test_marks("sort");
         let empty_groups = BTreeSet::new();
+        let rules = ProcessHideRules::default();
 
         let items = vec![
             make_conn(
@@ -3223,6 +3385,7 @@ mod tests {
             &marks,
             ConnectionView::List,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3239,6 +3402,7 @@ mod tests {
             &marks,
             ConnectionView::List,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3255,6 +3419,7 @@ mod tests {
             &marks,
             ConnectionView::List,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3271,6 +3436,7 @@ mod tests {
             &marks,
             ConnectionView::List,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3287,6 +3453,7 @@ mod tests {
             &marks,
             ConnectionView::List,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3303,6 +3470,7 @@ mod tests {
             &marks,
             ConnectionView::List,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3319,6 +3487,7 @@ mod tests {
             &marks,
             ConnectionView::List,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3393,6 +3562,7 @@ mod tests {
             &marks,
             ConnectionView::List,
             false,
+            &ProcessHideRules::default(),
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3410,6 +3580,7 @@ mod tests {
         let conn_l10n = l10n();
         let (mut marks, _dir) = test_marks("search");
         let empty_groups = BTreeSet::new();
+        let rules = ProcessHideRules::default();
 
         let items = vec![
             make_conn(
@@ -3465,6 +3636,7 @@ mod tests {
             &marks,
             ConnectionView::List,
             true,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3481,6 +3653,7 @@ mod tests {
             &marks,
             ConnectionView::List,
             false,
+            &rules,
             ProtocolFilter::Tcp6,
             StateFilter::Listen,
             "",
@@ -3501,6 +3674,7 @@ mod tests {
                 &marks,
                 ConnectionView::List,
                 false,
+                &rules,
                 ProtocolFilter::All,
                 StateFilter::All,
                 "80",
@@ -3517,6 +3691,7 @@ mod tests {
                 &marks,
                 ConnectionView::List,
                 false,
+                &rules,
                 ProtocolFilter::All,
                 StateFilter::All,
                 "443",
@@ -3534,6 +3709,7 @@ mod tests {
                 &marks,
                 ConnectionView::List,
                 false,
+                &rules,
                 ProtocolFilter::All,
                 StateFilter::All,
                 "123456",
@@ -3551,6 +3727,7 @@ mod tests {
             &marks,
             ConnectionView::List,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "198.51.100 生产 | tcpv6 监听",
@@ -3567,6 +3744,7 @@ mod tests {
         let conn_l10n = l10n();
         let (mut marks, _dir) = test_marks("apps");
         let mut opened = BTreeSet::new();
+        let rules = ProcessHideRules::default();
 
         let items = vec![
             // Single connection for curl -> should NOT create a Group row
@@ -3654,6 +3832,7 @@ mod tests {
             &marks,
             ConnectionView::Apps,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3704,6 +3883,7 @@ mod tests {
             &marks,
             ConnectionView::Apps,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3740,6 +3920,7 @@ mod tests {
             &marks,
             ConnectionView::Apps,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "nginx",
@@ -3815,6 +3996,7 @@ mod tests {
     fn is_hidden_by_system_checks_remaining_filters() {
         let conn_l10n = l10n();
         let (marks, _dir) = test_marks("hidden-by-sys");
+        let rules = ProcessHideRules::default();
 
         let items = vec![make_conn(
             "sys0",
@@ -3836,6 +4018,7 @@ mod tests {
             &items,
             &marks,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3847,6 +4030,7 @@ mod tests {
             &items,
             &marks,
             true,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3858,6 +4042,7 @@ mod tests {
             &items,
             &marks,
             true,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "nonexistent-app",
@@ -3869,6 +4054,7 @@ mod tests {
             &items,
             &marks,
             true,
+            &rules,
             ProtocolFilter::Udp,
             StateFilter::All,
             "",
@@ -3878,6 +4064,7 @@ mod tests {
             &items,
             &marks,
             true,
+            &rules,
             ProtocolFilter::All,
             StateFilter::Established,
             "",
@@ -3889,6 +4076,7 @@ mod tests {
             &items,
             &marks,
             true,
+            &rules,
             ProtocolFilter::Tcp,
             StateFilter::Listen,
             "sshd",
@@ -3900,6 +4088,7 @@ mod tests {
     fn group_members_for_menu_respects_search_and_filters() {
         let conn_l10n = l10n();
         let (marks, _dir) = test_marks("grp-menu");
+        let rules = ProcessHideRules::default();
 
         let items = vec![
             make_conn(
@@ -3947,11 +4136,12 @@ mod tests {
         ];
 
         // Searching "8443" must only yield ff1 (PID 302), never PID 301 or 303.
-        let members = group_members_for_menu(
+        let members = group_members_for_menu_with_rules(
             &items,
             "/usr/bin/firefox",
             &marks,
             false,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "8443",
@@ -3964,11 +4154,12 @@ mod tests {
         assert_eq!(members[0].row_key, "ff1");
 
         // With hide_system=true and empty query, ff_sys is excluded.
-        let non_sys = group_members_for_menu(
+        let non_sys = group_members_for_menu_with_rules(
             &items,
             "/usr/bin/firefox",
             &marks,
             true,
+            &rules,
             ProtocolFilter::All,
             StateFilter::All,
             "",
@@ -3978,6 +4169,135 @@ mod tests {
         );
         let pids: Vec<u32> = non_sys.iter().map(|m| m.pid).collect();
         assert_eq!(pids, vec![301, 302]);
+    }
+
+    #[test]
+    fn hide_rules_override_system_and_non_system_processes() {
+        let conn_l10n = l10n();
+        let (marks, _dir) = test_marks("hide-rules");
+        let empty_groups = BTreeSet::new();
+
+        let items = vec![
+            make_conn(
+                "app0",
+                Protocol::Tcp,
+                false,
+                "127.0.0.1",
+                8080,
+                Some("198.51.100.10"),
+                Some(443),
+                Some(TcpState::Established),
+                1001,
+                "firefox",
+                "/usr/bin/firefox",
+                false,
+            ),
+            make_conn(
+                "sys0",
+                Protocol::Tcp,
+                false,
+                "0.0.0.0",
+                22,
+                None,
+                None,
+                Some(TcpState::Listen),
+                88,
+                "sshd",
+                "/usr/sbin/sshd",
+                true,
+            ),
+            make_conn(
+                "unowned0",
+                Protocol::Udp,
+                false,
+                "0.0.0.0",
+                5353,
+                None,
+                None,
+                None,
+                0,
+                "",
+                "|unowned",
+                true,
+            ),
+        ];
+
+        let mut rules = ProcessHideRules::default();
+        assert!(rules.add_always_show("sshd"));
+        assert!(rules.add_always_hide("firefox"));
+
+        // With hide_system=true: sshd (is_system=true) is forced visible, firefox (is_system=false)
+        // is forced hidden, and PID 0 unowned remains hidden.
+        let filtered = visible_connections(
+            &items,
+            &marks,
+            ConnectionView::List,
+            true,
+            &rules,
+            ProtocolFilter::All,
+            StateFilter::All,
+            "",
+            ConnectionSort::LocalPort,
+            false,
+            &empty_groups,
+            &conn_l10n,
+        );
+        assert_eq!(item_indices(&filtered), vec![1]);
+
+        // is_hidden_by_system reflects rules accurately for both forced-hidden and unowned items.
+        assert!(is_hidden_by_system(
+            &items[..1],
+            &marks,
+            true,
+            &rules,
+            ProtocolFilter::All,
+            StateFilter::All,
+            "",
+            &conn_l10n,
+        ));
+        assert!(!is_hidden_by_system(
+            &items[1..2],
+            &marks,
+            true,
+            &rules,
+            ProtocolFilter::All,
+            StateFilter::All,
+            "",
+            &conn_l10n,
+        ));
+
+        // group_members_for_menu_with_rules respects always_hide on non-system apps.
+        let ff_members = group_members_for_menu_with_rules(
+            &items,
+            "/usr/bin/firefox",
+            &marks,
+            true,
+            &rules,
+            ProtocolFilter::All,
+            StateFilter::All,
+            "",
+            ConnectionSort::LocalPort,
+            false,
+            &conn_l10n,
+        );
+        assert!(ff_members.is_empty());
+
+        // With hide_system=false, all connections remain visible regardless of always_hide.
+        let unfiltered = visible_connections(
+            &items,
+            &marks,
+            ConnectionView::List,
+            false,
+            &rules,
+            ProtocolFilter::All,
+            StateFilter::All,
+            "",
+            ConnectionSort::LocalPort,
+            false,
+            &empty_groups,
+            &conn_l10n,
+        );
+        assert_eq!(item_indices(&unfiltered), vec![1, 2, 0]);
     }
 
     #[test]

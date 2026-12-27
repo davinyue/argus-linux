@@ -1,0 +1,65 @@
+{
+  "filter": {
+    "all": {
+      "label": "Alle"
+    },
+    "listen": {
+      "label": "Lauschend"
+    },
+    "established": {
+      "label": "Verbunden"
+    }
+  },
+  "protocolFilter": {
+    "tcp": "TCP",
+    "tcp6": "TCPv6",
+    "udp": "UDP",
+    "udp6": "UDPv6"
+  },
+  "state": {
+    "listen": "Lauschend",
+    "established": "Verbunden",
+    "synSent": "Verbindungsaufbau",
+    "synReceived": "Verbindungsannahme",
+    "finWait1": "Wird geschlossen",
+    "finWait2": "Wird geschlossen",
+    "closeWait": "Wartet auf Schließen",
+    "closing": "Wird geschlossen",
+    "lastAck": "Wird geschlossen",
+    "timeWait": "Zeitüberschreitung",
+    "closed": "Geschlossen"
+  },
+  "menu": {
+    "end": "{name} beenden",
+    "close": "Diese Verbindung trennen"
+  },
+  "copied": {
+    "local": "Lokale Adresse",
+    "remote": "Remote-Adresse"
+  },
+  "search": "Port, Adresse oder Prozess, z. B. 8080",
+  "column": {
+    "process": "Prozess",
+    "protocol": "Protokoll",
+    "localAddress": "Lokale Adresse",
+    "localPort": "Lokaler Port",
+    "remoteAddress": "Remote-Adresse",
+    "remotePort": "Remote-Port"
+  },
+  "exited": "Beendet",
+  "unowned": "Kein zugehöriger Prozess",
+  "loading": "Verbindungen werden gelesen…",
+  "noMatch": "Keine passenden Verbindungen",
+  "noMatchPort": "Keine passenden Verbindungen: kein Programm verwendet Port {port}",
+  "clearFilter": "Filter löschen",
+  "note": "Doppelklick auf eine Verbindung wechselt zum zugehörigen Prozess.",
+  "close": {
+    "failed": "Verbindung {local} → {remote} konnte nicht getrennt werden. {error}"
+  },
+  "closeError": {
+    "unsupported": "Es können nur hergestellte TCP-Verbindungen mit Remote-Adresse getrennt werden",
+    "notFound": "Verbindung wurde bereits geschlossen oder existiert nicht",
+    "kernelUnsupported": "Der aktuelle Kernel unterstützt das Trennen von TCP-Verbindungen nicht (INET_DIAG_DESTROY muss aktiviert sein)",
+    "failed": "Verbindung konnte nicht getrennt werden"
+  }
+}

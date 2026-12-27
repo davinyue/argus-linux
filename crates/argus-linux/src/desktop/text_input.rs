@@ -12,6 +12,12 @@ pub(super) enum Target {
     Startup,
     Connections,
     Components,
+    SettingsSearch,
+    SettingsUiScale,
+    SettingsFontSize,
+    SettingsFontSearch,
+    SettingsHideRuleShow,
+    SettingsHideRuleHide,
     TaskbarLabel,
     ThresholdValue,
     HistoryMetric,
@@ -23,17 +29,18 @@ pub(super) enum Target {
 
 impl Target {
     fn limit(self) -> Option<usize> {
-        if self == Self::TaskbarLabel {
-            return Some(24);
+        match self {
+            Self::TaskbarLabel => Some(24),
+            Self::ThresholdValue => Some(10),
+            Self::SettingsUiScale => Some(3),
+            Self::SettingsFontSize => Some(2),
+            Self::ServiceNote
+            | Self::StartupNote
+            | Self::ConnectionNote
+            | Self::SettingsHideRuleShow
+            | Self::SettingsHideRuleHide => Some(80),
+            _ => None,
         }
-        if self == Self::ThresholdValue {
-            return Some(10);
-        }
-        matches!(
-            self,
-            Self::ServiceNote | Self::StartupNote | Self::ConnectionNote
-        )
-        .then_some(80)
     }
 }
 
@@ -206,6 +213,7 @@ impl TextState {
 
 impl Monitor {
     pub(super) fn input_text(&self, text: &str, caret_visible: bool) -> gpui::Div {
+        let p = super::theme::palette();
         let selection =
             if self.text_input.target == self.text_target() && self.text_input.snapshot == text {
                 normalized(text, self.text_input.selection.clone())
@@ -218,22 +226,27 @@ impl Monitor {
         horizontal()
             .min_w_0()
             .overflow_hidden()
-            .text_color(rgb(INK))
+            .text_color(rgb(p.ink))
             .child(div().child(text[..start].to_owned()))
             .when(start != end, |d| {
-                d.child(div().bg(rgb(0xd6e9fb)).child(text[start..end].to_owned()))
+                d.child(
+                    div()
+                        .bg(rgb(p.selection_bg))
+                        .child(text[start..end].to_owned()),
+                )
             })
             .when(caret_visible, |d| d.child(Self::history_caret()))
             .child(div().child(text[end..].to_owned()))
     }
 
     pub(super) fn history_caret() -> gpui::Div {
+        let p = super::theme::palette();
         div()
-            .w(px(1.5))
-            .h(px(15.))
+            .w(super::theme::spx(1.5))
+            .h(super::theme::fpx(15.))
             .flex_shrink_0()
             .rounded_full()
-            .bg(rgb(BLUE))
+            .bg(rgb(p.blue))
     }
 
     pub(super) fn text_target(&self) -> Option<Target> {
@@ -249,6 +262,11 @@ impl Monitor {
             && self.components_ui.threshold_edit.is_some()
         {
             return Some(Target::ThresholdValue);
+        }
+        if self.page == Page::Settings {
+            if let Some(target) = self.settings_ui.active_text_target(self.search) {
+                return Some(target);
+            }
         }
         if self.services_ui.note_modal.is_some() {
             return Some(Target::ServiceNote);
@@ -271,7 +289,7 @@ impl Monitor {
             Page::Startup => Some(Target::Startup),
             Page::Connections => Some(Target::Connections),
             Page::Components => Some(Target::Components),
-            Page::Settings => None,
+            Page::Settings => Some(Target::SettingsSearch),
             _ => None,
         }
     }
@@ -283,6 +301,13 @@ impl Monitor {
             Target::Startup => Some(&self.startup_ui.query),
             Target::Connections => Some(&self.connections_ui.query),
             Target::Components => Some(&self.components_ui.query),
+            Target::SettingsSearch => Some(&self.settings_ui.search_query),
+            Target::SettingsUiScale | Target::SettingsFontSize => {
+                self.settings_ui.number_edit_draft()
+            }
+            Target::SettingsFontSearch => Some(&self.settings_ui.font_search),
+            Target::SettingsHideRuleShow => self.settings_ui.hide_rule_draft(true),
+            Target::SettingsHideRuleHide => self.settings_ui.hide_rule_draft(false),
             Target::TaskbarLabel => self
                 .components_ui
                 .label_edit
@@ -319,6 +344,13 @@ impl Monitor {
             Target::Startup => Some(&mut self.startup_ui.query),
             Target::Connections => Some(&mut self.connections_ui.query),
             Target::Components => Some(&mut self.components_ui.query),
+            Target::SettingsSearch => Some(&mut self.settings_ui.search_query),
+            Target::SettingsUiScale | Target::SettingsFontSize => {
+                self.settings_ui.number_edit_draft_mut()
+            }
+            Target::SettingsFontSearch => Some(&mut self.settings_ui.font_search),
+            Target::SettingsHideRuleShow => self.settings_ui.hide_rule_draft_mut(true),
+            Target::SettingsHideRuleHide => self.settings_ui.hide_rule_draft_mut(false),
             Target::TaskbarLabel => self.components_ui.label_edit.as_mut().map(|(_, s)| s),
             Target::ThresholdValue => self
                 .components_ui
@@ -370,6 +402,30 @@ impl Monitor {
             Target::Components => {
                 self.components_ui.threshold_duration_menu = None;
             }
+            Target::SettingsSearch => {
+                self.settings_ui.overlay = None;
+                self.settings_ui.pending_scroll_section = None;
+                self.settings_ui.scroll.scroll_to_top_of_item(0);
+            }
+            Target::SettingsFontSearch => self
+                .settings_ui
+                .font_scroll
+                .scroll_to_item(0, ScrollStrategy::Top),
+            Target::SettingsUiScale | Target::SettingsFontSize => {
+                if let Some(value) = self.target_text_mut(target)
+                    && value.bytes().any(|b| !b.is_ascii_digit())
+                {
+                    value.retain(|c| c.is_ascii_digit());
+                    let sanitized = value.clone();
+                    let end = len16(&sanitized);
+                    self.text_input = TextState {
+                        target: Some(target),
+                        snapshot: sanitized,
+                        selection: end..end,
+                        marked: None,
+                    };
+                }
+            }
             _ => {}
         }
         if self.search {
@@ -390,8 +446,14 @@ impl Monitor {
             return;
         };
         self.sync_text(target);
-        self.text_input
-            .replace(range, text, marked, selected, target.limit());
+        if matches!(target, Target::SettingsUiScale | Target::SettingsFontSize) && !marked {
+            let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
+            self.text_input
+                .replace(range, &digits, false, selected, target.limit());
+        } else {
+            self.text_input
+                .replace(range, text, marked, selected, target.limit());
+        }
         let updated = self.text_input.snapshot.clone();
         if let Some(value) = self.target_text_mut(target) {
             *value = updated;
@@ -414,6 +476,10 @@ impl Monitor {
     // Leave printable keys to the platform text handler. IME commits can contain
     // multiple characters and do not necessarily have a corresponding key event.
     pub(super) fn native_text_keys(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.page == Page::Settings && k.key == "escape" && self.settings_ui.has_overlay() {
+            self.close_settings_overlays(cx);
+            return true;
+        }
         let Some(target) = self.text_target() else {
             return false;
         };
@@ -423,6 +489,42 @@ impl Monitor {
         }
         if target == Target::ThresholdValue && matches!(k.key.as_str(), "enter" | "escape") {
             self.finish_threshold_edit(k.key == "enter", cx);
+            return true;
+        }
+        if matches!(target, Target::SettingsUiScale | Target::SettingsFontSize)
+            && matches!(k.key.as_str(), "enter" | "escape")
+        {
+            if k.key == "enter" {
+                self.commit_settings_number_input(cx);
+            } else {
+                self.cancel_settings_number_input(cx);
+            }
+            return true;
+        }
+        if target == Target::SettingsFontSearch && matches!(k.key.as_str(), "enter" | "escape") {
+            if k.key == "escape" {
+                self.close_settings_font_picker(cx);
+            }
+            return true;
+        }
+        if matches!(
+            target,
+            Target::SettingsHideRuleShow | Target::SettingsHideRuleHide
+        ) && matches!(k.key.as_str(), "enter" | "escape")
+        {
+            if k.key == "enter" {
+                self.settings_add_hide_rule(target == Target::SettingsHideRuleShow, cx);
+            } else {
+                self.close_settings_hide_rules_modal(cx);
+            }
+            return true;
+        }
+        if target == Target::SettingsSearch && matches!(k.key.as_str(), "enter" | "escape") {
+            if k.key == "escape" {
+                self.settings_ui.search_query.clear();
+            }
+            self.blur_search();
+            cx.notify();
             return true;
         }
         self.sync_text(target);
@@ -875,5 +977,15 @@ mod tests {
             "处理器😀内存占用率一二三四五六七八九十甲乙丙丁😀"
         );
         assert_eq!(state.selection, 26..26);
+    }
+
+    #[test]
+    fn settings_targets_enforce_expected_limits() {
+        assert_eq!(Target::SettingsUiScale.limit(), Some(3));
+        assert_eq!(Target::SettingsFontSize.limit(), Some(2));
+        assert_eq!(Target::SettingsHideRuleShow.limit(), Some(80));
+        assert_eq!(Target::SettingsHideRuleHide.limit(), Some(80));
+        assert_eq!(Target::SettingsSearch.limit(), None);
+        assert_eq!(Target::SettingsFontSearch.limit(), None);
     }
 }

@@ -863,24 +863,30 @@ pub enum CloseConnectionError {
 }
 
 impl CloseConnectionError {
-    pub fn message(&self) -> String {
+    pub fn localized_message(
+        &self,
+        common: &serde_json::Value,
+        connections: &serde_json::Value,
+    ) -> String {
+        let str_or_dash = |v: &serde_json::Value| v.as_str().unwrap_or("—").to_owned();
         match self {
-            Self::Unsupported => "仅支持断开已建立且包含远端地址的 TCP 连接".to_owned(),
+            Self::Unsupported => str_or_dash(&connections["closeError"]["unsupported"]),
             Self::AccessDenied(detail) => {
                 if detail.is_empty() {
-                    "权限不足".to_owned()
+                    str_or_dash(&common["errors"]["permissionDenied"])
                 } else {
-                    format!("权限不足：{detail}")
+                    str_or_dash(&common["errors"]["permissionDeniedDetail"])
+                        .replace("{detail}", detail)
                 }
             }
-            Self::AuthCancelled => "已取消授权".to_owned(),
-            Self::NotFound => "连接已关闭或不存在".to_owned(),
+            Self::AuthCancelled => str_or_dash(&common["errors"]["authCancelled"]),
+            Self::NotFound => str_or_dash(&connections["closeError"]["notFound"]),
             Self::NotSupportedByKernel => {
-                "当前内核不支持断开 TCP 连接（需要启用 INET_DIAG_DESTROY）".to_owned()
+                str_or_dash(&connections["closeError"]["kernelUnsupported"])
             }
             Self::Failed(detail) => {
                 if detail.is_empty() {
-                    "断开连接失败".to_owned()
+                    str_or_dash(&connections["closeError"]["failed"])
                 } else {
                     detail.clone()
                 }
@@ -1112,22 +1118,28 @@ pub enum EndProcessError {
 }
 
 impl EndProcessError {
-    pub fn message(&self) -> String {
+    pub fn localized_message(
+        &self,
+        common: &serde_json::Value,
+        actions: &serde_json::Value,
+    ) -> String {
+        let str_or_dash = |v: &serde_json::Value| v.as_str().unwrap_or("—").to_owned();
         match self {
-            Self::Refused => "已拒绝结束受保护的系统或自身进程".to_owned(),
-            Self::StaleProcess => "目标进程已退出或 PID 已被复用".to_owned(),
-            Self::NotFound => "进程已退出或不存在".to_owned(),
+            Self::Refused => str_or_dash(&actions["endError"]["refused"]),
+            Self::StaleProcess => str_or_dash(&actions["endError"]["stale"]),
+            Self::NotFound => str_or_dash(&actions["endError"]["notFound"]),
             Self::AccessDenied(detail) => {
                 if detail.is_empty() {
-                    "权限不足".to_owned()
+                    str_or_dash(&common["errors"]["permissionDenied"])
                 } else {
-                    format!("权限不足：{detail}")
+                    str_or_dash(&common["errors"]["permissionDeniedDetail"])
+                        .replace("{detail}", detail)
                 }
             }
-            Self::AuthCancelled => "已取消授权".to_owned(),
+            Self::AuthCancelled => str_or_dash(&common["errors"]["authCancelled"]),
             Self::Failed(detail) => {
                 if detail.is_empty() {
-                    "结束进程失败".to_owned()
+                    str_or_dash(&actions["endError"]["failed"])
                 } else {
                     detail.clone()
                 }
