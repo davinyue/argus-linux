@@ -1124,8 +1124,12 @@ pub fn current_version_release_notes() -> ReleaseNotesDocument {
         ReleaseNotesDocument {
             version,
             date: "2026-12-27".into(),
-            summary: "v0.0.3 全面完善设置体系，新增语言与外观、权限与统一特权守护服务、全局快捷键、数据与历史策略、进程自动化规则、在线更新检查以及配置导入与导出，同时显著降低常驻内存占用。".into(),
+            summary: "v0.0.4 新增“关于”页与 9 步 Linux 原生首次启动引导，并全面完善设置体系、统一特权守护服务、全局快捷键、数据与历史策略、进程自动化规则、更新检查及配置导入导出，同时显著降低常驻内存占用。".into(),
             features: vec![
+                ReleaseNoteCard {
+                    title: "关于页与首次启动引导".into(),
+                    body: "启用“关于”页与 Ctrl+9 快捷键，提供版本与更新入口、项目主页与仓库链接、隐私脱敏诊断信息复制、AGPL-3.0 许可证与第三方组件声明弹窗、安全本机日志及 9 步 Linux 首次启动引导向导。".into(),
+                },
                 ReleaseNoteCard {
                     title: "语言与外观定制".into(),
                     body: "支持 13 种界面语言切换、浅色/深色/跟随系统主题、顶部与侧边导航栏、80%–150% 界面缩放、自定义界面与等宽字体，以及进程名称标识与隐藏规则。".into(),
@@ -1171,8 +1175,12 @@ pub fn current_version_release_notes() -> ReleaseNotesDocument {
         ReleaseNotesDocument {
             version,
             date: "2026-12-27".into(),
-            summary: "v0.0.3 completes the Settings suite with Language & Appearance, unified privileged daemon permissions, global shortcuts, Data & History controls, automatic process rules, update checks, and portable config import/export, alongside major memory reductions.".into(),
+            summary: "v0.0.4 adds the About page and 9-step Linux onboarding guide alongside the full Settings suite, unified privileged daemon, global shortcuts, Data & History controls, automatic process rules, update checks, portable config import/export, and major memory reductions.".into(),
             features: vec![
+                ReleaseNoteCard {
+                    title: "About page & onboarding guide".into(),
+                    body: "Enables the About page and Ctrl+9 shortcut with release notes, update checks, repository links, privacy-safe diagnostics copy, virtualized AGPL-3.0 and third-party notices modals, local operational logs, and a 9-step Linux onboarding wizard.".into(),
+                },
                 ReleaseNoteCard {
                     title: "Language & appearance".into(),
                     body: "Adds 13 interface languages, Light/Dark/System themes, top and side navigation, 80%–150% UI scaling, custom UI/monospace fonts, process badges, and hide rules.".into(),
