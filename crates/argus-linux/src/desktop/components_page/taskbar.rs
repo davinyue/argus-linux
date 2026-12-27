@@ -4512,6 +4512,9 @@ impl Monitor {
 
     pub(in crate::desktop) fn on_taskbar_popup_closed(&mut self, cx: &mut Context<Self>) {
         self.taskbar_popup = None;
+        if !self.window_open {
+            self.background_trim_pending = Some(std::time::Instant::now());
+        }
         self.taskbar_popup_generation = self.taskbar_popup_generation.wrapping_add(1);
         self.taskbar_hover.clear_popup(false);
         self.sync_taskbar_hover_highlight(cx);
@@ -4525,6 +4528,9 @@ impl Monitor {
         self.taskbar_popup_generation = self.taskbar_popup_generation.wrapping_add(1);
         self.taskbar_hover.clear_popup(clear_bar_hover);
         if let Some(handle) = self.taskbar_popup.take() {
+            if !self.window_open {
+                self.background_trim_pending = Some(std::time::Instant::now());
+            }
             let _ = handle.update(cx, |_, w, _| w.remove_window());
         }
         self.sync_taskbar_hover_highlight(cx);

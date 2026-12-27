@@ -940,6 +940,9 @@ impl Monitor {
             self.overlay_position_pending = true;
             self.overlay_area = None;
             if let Some(handle) = self.overlay.take() {
+                if !self.window_open {
+                    self.background_trim_pending = Some(std::time::Instant::now());
+                }
                 let _ = handle.update(cx, |_, w, _| w.remove_window());
             }
             self.overlay_signature.clear();

@@ -12,7 +12,9 @@ use std::time::Instant;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const DEFAULT_ARENA_MAX: libc::c_int = 2;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-const DEFAULT_MMAP_THRESHOLD: libc::c_int = 128 * 1024;
+// Let transient renderer and history buffers be unmapped independently of
+// long-lived allocations in the same arena when a window closes.
+const DEFAULT_MMAP_THRESHOLD: libc::c_int = 16 * 1024;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const DEFAULT_TRIM_THRESHOLD: libc::c_int = 128 * 1024;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -94,7 +96,9 @@ pub fn init_allocator() {
         // SAFETY: Called once at the very start of main() before spawning any threads,
         // bounding glibc's mmap, trim, and top-pad thresholds to return free pages promptly.
         unsafe {
-            libc::mallopt(libc::M_MMAP_THRESHOLD, DEFAULT_MMAP_THRESHOLD);
+            if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+                libc::mallopt(libc::M_MMAP_THRESHOLD, DEFAULT_MMAP_THRESHOLD);
+            }
             libc::mallopt(libc::M_TRIM_THRESHOLD, DEFAULT_TRIM_THRESHOLD);
             libc::mallopt(libc::M_TOP_PAD, DEFAULT_TOP_PAD);
         }

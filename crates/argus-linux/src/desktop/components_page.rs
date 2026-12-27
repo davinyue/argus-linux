@@ -101,21 +101,36 @@ impl Monitor {
 
     pub(super) fn record_components(&mut self) {
         self.component_settings.initialize_devices(&self.sample);
-        let readings: std::collections::BTreeMap<_, _> = c::available(&self.sample)
-            .into_iter()
-            .filter_map(|m| {
-                let r = c::reading(&m, &self.sample)?;
-                Some((m, r))
-            })
-            .collect();
-        let values = readings.iter().map(|(m, r)| (m.clone(), r.value)).collect();
-        self.taskbar_recent.push_back(readings);
-        if self.taskbar_recent.len() > 10 {
-            self.taskbar_recent.pop_front();
+        // Thresholds use the full sample independently. Only visible widgets need histories.
+        let settings = &self.component_settings;
+        let mut values = std::collections::BTreeMap::new();
+        let mut readings = std::collections::BTreeMap::new();
+        for metric in settings.selected.union(&settings.taskbar.selected) {
+            let bar = settings.taskbar.enabled && settings.taskbar.selected.contains(metric);
+            if (bar || (settings.desktop && settings.selected.contains(metric)))
+                && let Some(reading) = c::reading(metric, &self.sample)
+            {
+                values.insert(metric.clone(), reading.value);
+                if bar {
+                    readings.insert(metric.clone(), reading);
+                }
+            }
         }
-        self.component_history.push_back(values);
-        if self.component_history.len() > 60 {
-            self.component_history.pop_front();
+        if settings.taskbar.enabled {
+            if self.taskbar_recent.len() >= 10 {
+                self.taskbar_recent.pop_front();
+            }
+            self.taskbar_recent.push_back(readings);
+        } else {
+            self.taskbar_recent.clear();
+        }
+        if settings.desktop || settings.taskbar.enabled {
+            if self.component_history.len() >= 60 {
+                self.component_history.pop_front();
+            }
+            self.component_history.push_back(values);
+        } else {
+            self.component_history.clear();
         }
         self.threshold_tracker.update(
             &self.component_settings.thresholds,

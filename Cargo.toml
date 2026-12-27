@@ -23,6 +23,11 @@ opt-level = 3
 panic = "abort"
 strip = true
 
+# Reduce resident code pages in the always-running monitor without
+# changing the optimization level of the renderer and other dependencies.
+[profile.release.package.argus-linux]
+opt-level = "s"
+
 [profile.quick]
 inherits = "release"
 lto = false

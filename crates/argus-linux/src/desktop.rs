@@ -201,6 +201,7 @@ struct Monitor {
     window_open: bool,
     window_minimized: bool,
     hidden_since: Option<Instant>,
+    background_trim_pending: Option<Instant>,
     memory_released_while_hidden: bool,
     sample_wake_gen: u64,
     window_size: Size<gpui::Pixels>,
@@ -389,9 +390,14 @@ impl Monitor {
                 let now = crate::history::now();
                 let include_processes = last_process_sample
                     .is_none_or(|t| now < t || now - t >= crate::history::PROCESS_PERIOD);
-                let Ok(history_cfg) =
-                    view.update(cx, |this, _| this.history_store.config().clone())
-                else {
+                let Ok((history_cfg, trim_interval)) = view.update(cx, |this, _| {
+                    let taskbar_only = !this.window_open
+                        && !this.component_settings.desktop
+                        && this.component_settings.taskbar.enabled
+                        && this.taskbar_popup.is_none();
+                    let interval = Duration::from_secs(if taskbar_only { 15 } else { 300 });
+                    (this.history_store.config().clone(), interval)
+                }) else {
                     break;
                 };
                 let result = cx
@@ -406,7 +412,7 @@ impl Monitor {
                             );
                             (sample, record)
                         });
-                        crate::memory_tuning::trim_throttled(Duration::from_secs(300));
+                        crate::memory_tuning::trim_throttled(trim_interval);
                         out
                     })
                     .await;
@@ -827,6 +833,7 @@ impl Monitor {
             window_open: false,
             window_minimized: false,
             hidden_since: None,
+            background_trim_pending: Some(Instant::now()),
             memory_released_while_hidden: false,
             sample_wake_gen: 0,
             window_size: size(px(1000.), px(678.)),
@@ -942,6 +949,7 @@ impl Monitor {
         self.window_active = true;
         self.window_minimized = false;
         self.hidden_since = None;
+        self.background_trim_pending = None;
         self.memory_released_while_hidden = false;
         self.sample_wake_gen = self.sample_wake_gen.wrapping_add(1);
         if !self.update_startup_checked {
@@ -1152,6 +1160,21 @@ impl Monitor {
         if self.window_open && !self.window_minimized {
             return;
         }
+        // Wait for the renderer to drop the old surface. Coalesce rapid popup closes
+        // and return unused heap pages off the UI thread without evicting live caches.
+        if !self.window_open
+            && self.taskbar_popup.is_none()
+            && self
+                .background_trim_pending
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            self.background_trim_pending = None;
+            cx.background_executor()
+                .spawn(async {
+                    crate::memory_tuning::trim_now();
+                })
+                .detach();
+        }
         if self.memory_released_while_hidden {
             return;
         }
@@ -1186,6 +1209,7 @@ impl Monitor {
         }
         self.window_minimized = false;
         self.hidden_since = None;
+        self.background_trim_pending = None;
         self.memory_released_while_hidden = false;
         self.sample_wake_gen = self.sample_wake_gen.wrapping_add(1);
         cx.notify();
@@ -1196,6 +1220,7 @@ impl Monitor {
             self.commit_settings_number_input(cx);
         }
         self.window_open = false;
+        self.background_trim_pending = Some(Instant::now());
         self.window_active = false;
         self.window_minimized = false;
         if self.hidden_since.is_none() {

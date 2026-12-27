@@ -477,12 +477,24 @@ impl WgpuContext {
             .using_resolution(adapter.limits())
             .using_alignment(adapter.limits());
 
+        // Software Vulkan shares the system heap with the application. Keep its
+        // allocation blocks small so transient windows leave less unused capacity.
+        let info = adapter.get_info();
+        let memory_hints =
+            if info.device_type == wgpu::DeviceType::Cpu && info.backend == wgpu::Backend::Vulkan {
+                const BLOCK: u64 = 4 * 1024 * 1024;
+                wgpu::MemoryHints::Manual {
+                    suballocated_device_memory_block_size: BLOCK..BLOCK,
+                }
+            } else {
+                wgpu::MemoryHints::MemoryUsage
+            };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("gpui_device"),
                 required_features,
                 required_limits,
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                memory_hints,
                 trace: wgpu::Trace::Off,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 default_queue: wgpu::QueueDescriptor::default(),

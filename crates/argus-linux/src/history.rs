@@ -66,36 +66,62 @@ mod arc_str_serde {
 }
 
 #[derive(Default)]
-struct NameInterner(HashSet<Arc<str>>);
+struct NameInterner {
+    names: HashSet<Arc<str>>,
+    last_layout: Arc<[Metric]>,
+}
 
 impl NameInterner {
     fn intern(&mut self, s: &str) -> Arc<str> {
-        if let Some(existing) = self.0.get(s) {
+        if let Some(existing) = self.names.get(s) {
             return Arc::clone(existing);
         }
-        if self.0.len() > INTERNER_LIMIT {
-            self.0.clear();
+        if self.names.len() > INTERNER_LIMIT {
+            self.names.clear();
         }
         let arc: Arc<str> = Arc::from(s);
-        self.0.insert(Arc::clone(&arc));
+        self.names.insert(Arc::clone(&arc));
         arc
     }
 
     fn intern_arc(&mut self, value: &mut Arc<str>) {
-        if let Some(existing) = self.0.get(value.as_ref()) {
+        if let Some(existing) = self.names.get(value.as_ref()) {
             *value = Arc::clone(existing);
             return;
         }
-        if self.0.len() > INTERNER_LIMIT {
-            self.0.clear();
+        if self.names.len() > INTERNER_LIMIT {
+            self.names.clear();
         }
-        self.0.insert(Arc::clone(value));
+        self.names.insert(Arc::clone(value));
+    }
+
+    // Adjacent samples normally have the same ordered set of devices and metrics.
+    // Retain just the last layout so hotplug cannot grow an unbounded interner.
+    fn pack_metrics(&mut self, metrics: &mut MetricValues) {
+        let MetricValues::Pairs(pairs) = metrics else {
+            return;
+        };
+        if pairs.is_empty() {
+            return;
+        }
+        let same = self.last_layout.iter().eq(pairs.iter().map(|(key, _)| key));
+        if !same {
+            self.last_layout = pairs
+                .iter_mut()
+                .map(|(key, _)| {
+                    self.intern_arc(&mut key.device);
+                    key.clone()
+                })
+                .collect();
+        }
+        *metrics = MetricValues::Packed {
+            keys: self.last_layout.clone(),
+            values: pairs.iter().map(|(_, v)| *v).collect(),
+        };
     }
 
     fn intern_record(&mut self, record: &mut Record) {
-        for (metric, _) in &mut record.metrics {
-            self.intern_arc(&mut metric.device);
-        }
+        self.pack_metrics(&mut record.metrics);
         for process in &mut record.processes {
             self.intern_arc(&mut process.name);
         }
@@ -335,10 +361,67 @@ impl Process {
     }
 }
 
+// Keep the on-disk array of (metric, value) pairs unchanged. Only the in-memory
+// history shares keys, and each sample still owns its full-precision values.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(from = "Vec<(Metric, f64)>")]
+pub enum MetricValues {
+    Pairs(Vec<(Metric, f64)>),
+    Packed {
+        keys: Arc<[Metric]>,
+        values: Box<[f64]>,
+    },
+}
+
+impl Default for MetricValues {
+    fn default() -> Self {
+        Self::Pairs(Vec::new())
+    }
+}
+
+impl From<Vec<(Metric, f64)>> for MetricValues {
+    fn from(pairs: Vec<(Metric, f64)>) -> Self {
+        Self::Pairs(pairs)
+    }
+}
+
+impl Serialize for MetricValues {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Pairs(pairs) => pairs.serialize(serializer),
+            Self::Packed { keys, values } => serializer.collect_seq(keys.iter().zip(values)),
+        }
+    }
+}
+
+impl MetricValues {
+    fn extend_catalog(&self, catalog: &mut BTreeSet<Metric>) {
+        match self {
+            Self::Pairs(pairs) => catalog.extend(pairs.iter().map(|(k, _)| k.clone())),
+            Self::Packed { keys, .. } => catalog.extend(keys.iter().cloned()),
+        }
+    }
+
+    fn into_pairs(self) -> Vec<(Metric, f64)> {
+        match self {
+            Self::Pairs(pairs) => pairs,
+            Self::Packed { keys, values } => keys.iter().cloned().zip(values.into_vec()).collect(),
+        }
+    }
+
+    #[cfg(test)]
+    fn pairs_mut(&mut self) -> &mut Vec<(Metric, f64)> {
+        let Self::Pairs(pairs) = self else {
+            panic!("expected unpacked sample")
+        };
+        pairs
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Record {
     pub time: u64,
-    pub metrics: Vec<(Metric, f64)>,
+    pub metrics: MetricValues,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peak_metrics: Vec<(Metric, f64)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -645,7 +728,7 @@ impl Record {
         if !cfg.enabled {
             return Self {
                 time,
-                metrics: Vec::new(),
+                metrics: MetricValues::default(),
                 peak_metrics: Vec::new(),
                 processes: Vec::new(),
                 rolled_up: false,
@@ -848,7 +931,7 @@ impl Record {
         };
         Self {
             time,
-            metrics,
+            metrics: metrics.into(),
             peak_metrics: Vec::new(),
             processes,
             rolled_up: false,
@@ -856,10 +939,14 @@ impl Record {
     }
 
     pub fn value(&self, metric: &Metric) -> Option<f64> {
-        self.metrics
-            .iter()
-            .find(|(key, _)| key == metric)
-            .map(|(_, v)| *v)
+        match &self.metrics {
+            MetricValues::Pairs(pairs) => {
+                pairs.iter().find(|(key, _)| key == metric).map(|(_, v)| *v)
+            }
+            MetricValues::Packed { keys, values } => {
+                keys.iter().position(|key| key == metric).map(|i| values[i])
+            }
+        }
     }
 }
 
@@ -969,15 +1056,14 @@ fn load_with(dir: &Path, time: u64, hot_detail_ms: u64, retention_ms: u64) -> Ve
                     && parsed.time >= cutoff
                     && parsed.time <= time
                 {
-                    for (metric, _) in &mut parsed.metrics {
-                        interner.intern_arc(&mut metric.device);
-                    }
+                    let mut metrics = MetricValues::from(parsed.metrics);
+                    interner.pack_metrics(&mut metrics);
                     for (metric, _) in &mut parsed.peak_metrics {
                         interner.intern_arc(&mut metric.device);
                     }
                     records.push_back(Record {
                         time: parsed.time,
-                        metrics: parsed.metrics,
+                        metrics,
                         peak_metrics: parsed.peak_metrics,
                         processes: Vec::new(),
                         rolled_up: parsed.rolled_up,
@@ -1132,7 +1218,7 @@ fn rollup_records_to_minute(records: Vec<Record>, max_procs: Option<usize>) -> V
         });
         bucket.time = bucket.time.min(rec.time);
 
-        for (metric, val) in rec.metrics {
+        for (metric, val) in rec.metrics.into_pairs() {
             if !val.is_finite() {
                 continue;
             }
@@ -1212,7 +1298,7 @@ fn rollup_records_to_minute(records: Vec<Record>, max_procs: Option<usize>) -> V
             }
             Record {
                 time: bucket.time,
-                metrics,
+                metrics: metrics.into(),
                 peak_metrics,
                 processes,
                 rolled_up: true,
@@ -1997,11 +2083,9 @@ impl History {
         for r in &mut merged {
             self.interner.intern_record(r);
         }
-        self.catalog.extend(
-            merged
-                .iter()
-                .flat_map(|r| r.metrics.iter().map(|(k, _)| k.clone())),
-        );
+        for r in &merged {
+            r.metrics.extend_catalog(&mut self.catalog);
+        }
         self.records = merged.into();
         if let Some(last_time) = self.records.back().map(|r| r.time) {
             compact_memory_with(
@@ -2062,11 +2146,9 @@ impl History {
             for r in &mut merged {
                 self.interner.intern_record(r);
             }
-            self.catalog.extend(
-                merged
-                    .iter()
-                    .flat_map(|r| r.metrics.iter().map(|(k, _)| k.clone())),
-            );
+            for r in &merged {
+                r.metrics.extend_catalog(&mut self.catalog);
+            }
             self.records = merged.into();
             compact_memory_with(
                 &mut self.records,
@@ -2097,8 +2179,7 @@ impl History {
                 self.pending_appends.fetch_sub(1, Ordering::AcqRel);
             }
         }
-        self.catalog
-            .extend(record.metrics.iter().map(|(k, _)| k.clone()));
+        record.metrics.extend_catalog(&mut self.catalog);
         let time = record.time;
         if self.records.back().is_none_or(|r| r.time < time) {
             self.records.push_back(record);
@@ -2737,9 +2818,42 @@ mod tests {
     fn record(time: u64) -> Record {
         Record {
             time,
-            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 42.)],
+            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 42.)].into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn packed_samples_share_only_matching_layouts_and_preserve_disk_format() {
+        let mut interner = NameInterner::default();
+        let a = Metric::new(Group::Disk, Kind::Read, "disk-a");
+        let b = Metric::new(Group::Disk, Kind::Read, "disk-b");
+        let mut first = Record {
+            metrics: vec![(a.clone(), 1.25), (b.clone(), 2.5)].into(),
+            ..Default::default()
+        };
+        let original = serde_json::to_string(&first).unwrap();
+        let mut next = first.clone();
+        next.metrics.pairs_mut()[0].1 = 9.75;
+        let mut reversed = next.clone();
+        reversed.metrics.pairs_mut().reverse();
+        for frame in [&mut first, &mut next, &mut reversed] {
+            interner.intern_record(frame);
+        }
+        fn layout(record: &Record) -> &Arc<[Metric]> {
+            let MetricValues::Packed { keys, .. } = &record.metrics else {
+                panic!("not packed")
+            };
+            keys
+        }
+        assert!(Arc::ptr_eq(layout(&first), layout(&next)));
+        assert!(!Arc::ptr_eq(layout(&next), layout(&reversed)));
+        assert_eq!(first.value(&a), Some(1.25));
+        assert_eq!(next.value(&a), Some(9.75));
+        assert_eq!(reversed.value(&b), Some(2.5));
+        assert_eq!(serde_json::to_string(&first).unwrap(), original);
+        let restored: Record = serde_json::from_str(&original).unwrap();
+        assert_eq!(restored.value(&b), Some(2.5));
     }
 
     #[test]
@@ -2971,7 +3085,7 @@ mod process_tests {
         // Compact roundtrip omits null fields and empty processes
         let empty_proc_record = Record {
             time: 3000,
-            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 5.0)],
+            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 5.0)].into(),
             ..Default::default()
         };
         let serialized = serde_json::to_string(&empty_proc_record).unwrap();
@@ -3060,13 +3174,13 @@ mod process_tests {
         let now_t = DETAIL + 200 * SECOND;
         let old_record = Record {
             time: 100 * SECOND,
-            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 11.)],
+            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 11.)].into(),
             processes: vec![process(1, 1, Some(5.))],
             ..Default::default()
         };
         let recent_record = Record {
             time: now_t - 10 * SECOND,
-            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 22.)],
+            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 22.)].into(),
             processes: vec![process(2, 2, Some(9.))],
             ..Default::default()
         };
@@ -3221,7 +3335,7 @@ mod process_tests {
             }
             let record = Record {
                 time: t,
-                metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 25.0)],
+                metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 25.0)].into(),
                 ..Default::default()
             };
             let w = writer.as_mut().unwrap();
@@ -3443,7 +3557,7 @@ mod process_tests {
             ..Default::default()
         };
         let empty = Record::from_sample_with_config(&s, 1000, true, &disabled);
-        assert!(empty.metrics.is_empty());
+        assert!(empty.metrics.into_pairs().is_empty());
         assert!(empty.processes.is_empty());
 
         let totals_only = HistoryRecordConfig {
@@ -3476,7 +3590,7 @@ mod process_tests {
             Some(1500),
             Some(950),
             &totals_only,
-            &mut r.metrics,
+            r.metrics.pairs_mut(),
         );
         // System totals remain present.
         assert_eq!(
@@ -3576,7 +3690,7 @@ mod process_tests {
             Some(1500),
             Some(950),
             &sensors_only,
-            &mut rs.metrics,
+            rs.metrics.pairs_mut(),
         );
         assert_eq!(
             rs.value(&Metric::new(Group::Cpu, Kind::Temperature, "")),
@@ -3631,7 +3745,7 @@ mod process_tests {
             Some(1500),
             Some(950),
             &per_gpu_only,
-            &mut rg.metrics,
+            rg.metrics.pairs_mut(),
         );
         assert_eq!(
             rg.value(&Metric::new(Group::Gpu, Kind::Usage, gpu_dev)),
@@ -3732,7 +3846,7 @@ mod process_tests {
 
         let make_rec = |time: u64| Record {
             time,
-            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 1.0)],
+            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 1.0)].into(),
             ..Default::default()
         };
 
@@ -3777,7 +3891,7 @@ mod process_tests {
         let (loaded_tx, initial_rx) = mpsc::channel();
         let make_rec = |time: u64| Record {
             time,
-            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 12.0)],
+            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 12.0)].into(),
             ..Default::default()
         };
         loaded_tx.send(vec![make_rec(10 * SECOND)]).unwrap();
@@ -3865,7 +3979,7 @@ mod process_tests {
         let records = vec![
             Record {
                 time: 60_000,
-                metrics: vec![(cpu.clone(), 20.0)],
+                metrics: vec![(cpu.clone(), 20.0)].into(),
                 processes: vec![
                     process(1, 1, Some(10.0)),
                     process(2, 2, Some(50.0)),
@@ -3875,13 +3989,13 @@ mod process_tests {
             },
             Record {
                 time: 65_000,
-                metrics: vec![(cpu.clone(), 80.0)],
+                metrics: vec![(cpu.clone(), 80.0)].into(),
                 processes: vec![process(1, 1, Some(40.0)), process(2, 2, Some(30.0))],
                 ..Default::default()
             },
             Record {
                 time: 120_000,
-                metrics: vec![(cpu.clone(), 10.0)],
+                metrics: vec![(cpu.clone(), 10.0)].into(),
                 processes: vec![process(1, 1, Some(15.0))],
                 ..Default::default()
             },
@@ -3915,7 +4029,7 @@ mod process_tests {
         for h in [10u64, 20, 30, 40] {
             let rec = Record {
                 time: h * HOUR + 1000,
-                metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 50.0)],
+                metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 50.0)].into(),
                 processes: vec![process(1, 1, Some(25.0))],
                 ..Default::default()
             };
@@ -3954,7 +4068,7 @@ mod process_tests {
             &dir,
             &Record {
                 time: 5 * HOUR + 10_000,
-                metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 12.0)],
+                metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 12.0)].into(),
                 processes: vec![process(1, 1, Some(10.0))],
                 ..Default::default()
             },
@@ -3964,7 +4078,7 @@ mod process_tests {
             &dir,
             &Record {
                 time: 6 * HOUR + 20_000,
-                metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 18.0)],
+                metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 18.0)].into(),
                 processes: Vec::new(),
                 ..Default::default()
             },
