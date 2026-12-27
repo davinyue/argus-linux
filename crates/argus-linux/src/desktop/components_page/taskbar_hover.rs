@@ -1,7 +1,9 @@
 use super::surface::glyph_colored;
 use super::taskbar::{adaptive_group_color, default_group_color};
 use super::*;
-use crate::components::{self as c, Metric, tr};
+#[cfg(test)]
+use crate::components as c;
+use crate::components::{Metric, tr};
 use crate::history::Group as HistoryGroup;
 use crate::icons::Icons;
 use crate::sample::Row;
@@ -159,27 +161,15 @@ impl HoverCard {
 }
 
 fn format_kib_size(kib: u64) -> String {
-    let mib = kib as f64 / 1024.;
-    if mib >= 1024. {
-        let gib = mib / 1024.;
-        if gib >= 10. {
-            format!("{gib:.1} GiB")
-        } else {
-            format!("{gib:.2} GiB")
-        }
-    } else if mib >= 1. {
-        format!("{mib:.1} MiB")
-    } else {
-        format!("{kib} KiB")
-    }
+    crate::units::format_kib_detailed(kib)
 }
 
 fn format_kib_gib(kib: u64) -> String {
-    format!("{:.1} GiB", kib as f64 / 1_048_576.)
+    crate::units::format_kib_gb(kib)
 }
 
 fn format_bytes_gib(bytes: u64) -> String {
-    format!("{:.1}", bytes as f64 / 1_073_741_824.)
+    format!("{:.1}", crate::units::bytes_to_gb(bytes as f64))
 }
 
 fn split_number_unit(text: &str) -> (String, String) {
@@ -505,15 +495,16 @@ pub(super) fn build_hover_card(m: &Monitor, target: &HoverTarget) -> HoverCard {
                 .map(|t| format!("{t:.0} °C"))
                 .unwrap_or_else(|| hw.gpu_temp.clone());
             let vram_str = if let Some(g) = gpu {
+                let gb_unit = crate::units::byte_unit().gb_symbol();
                 if g.dedicated_total > 0 {
                     let used = g.point.dedicated_used.unwrap_or(0);
                     format!(
-                        "{} / {} GiB",
+                        "{} / {} {gb_unit}",
                         format_bytes_gib(used),
                         format_bytes_gib(g.dedicated_total)
                     )
                 } else if let Some(used) = g.point.dedicated_used {
-                    format!("{} GiB", format_bytes_gib(used))
+                    format!("{} {gb_unit}", format_bytes_gib(used))
                 } else {
                     "—".into()
                 }
@@ -624,7 +615,8 @@ pub(super) fn build_hover_card(m: &Monitor, target: &HoverTarget) -> HoverCard {
             let apps = aggregate_apps(&s.rows, self_pid, |r| {
                 (r.io[0].unwrap_or(0.), r.io[1].unwrap_or(0.))
             });
-            let (rows, others) = build_dual_col_usage_rows(apps, &m.icons, &m.logo, c::super_rate);
+            let (rows, others) =
+                build_dual_col_usage_rows(apps, &m.icons, &m.logo, crate::units::format_byte_rate);
             let empty_hint = rows.is_empty().then(|| tr("hoverNoActiveDisk").into());
             HoverCard {
                 target: target.clone(),
@@ -642,11 +634,12 @@ pub(super) fn build_hover_card(m: &Monitor, target: &HoverTarget) -> HoverCard {
                 stats: vec![
                     StatCell {
                         label: tr("hoverRead").into(),
-                        value: read_rate.map_or_else(|| "—".into(), c::super_rate),
+                        value: read_rate.map_or_else(|| "—".into(), crate::units::format_byte_rate),
                     },
                     StatCell {
                         label: tr("hoverWrite").into(),
-                        value: write_rate.map_or_else(|| "—".into(), c::super_rate),
+                        value: write_rate
+                            .map_or_else(|| "—".into(), crate::units::format_byte_rate),
                     },
                     third_stat,
                 ],
@@ -678,8 +671,8 @@ pub(super) fn build_hover_card(m: &Monitor, target: &HoverTarget) -> HoverCard {
             } else {
                 (s.rates[2].unwrap_or(0.), s.rates[3].unwrap_or(0.))
             };
-            let (rx_num, rx_unit) = split_number_unit(&c::super_rate(rx));
-            let tx_text = c::super_rate(tx);
+            let (rx_num, rx_unit) = split_number_unit(&crate::units::format_network_rate(rx));
+            let tx_text = crate::units::format_network_rate(tx);
             let (series, secondary_series): (Vec<f64>, Option<Vec<f64>>) =
                 if let Some(nic) = specific {
                     if let Some((_, pts)) = m.nics.get(&nic.name) {
@@ -759,8 +752,8 @@ pub(super) fn build_hover_card(m: &Monitor, target: &HoverTarget) -> HoverCard {
                             n.name.clone()
                         },
                         count: 1,
-                        primary: c::super_rate(nr),
-                        secondary: Some(c::super_rate(nt)),
+                        primary: crate::units::format_network_rate(nr),
+                        secondary: Some(crate::units::format_network_rate(nt)),
                         ratio: ratio.clamp(0.03, 1.0),
                     }
                 })

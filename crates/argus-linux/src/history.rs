@@ -1,16 +1,18 @@
 //! Unprivileged system and process history, stored in hourly files.
 use crate::sample::{Row, Sample};
+use crate::settings::HistorySettings;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{
-        Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver, Sender},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -18,9 +20,12 @@ use std::{
 pub const SECOND: u64 = 1000;
 pub const DETAIL: u64 = 600 * SECOND;
 pub const RETENTION: u64 = 86400 * SECOND;
+const DAY: u64 = 86400 * SECOND;
 const PERIOD: u64 = 5 * SECOND;
 pub const PROCESS_PERIOD: u64 = PERIOD;
 const HOUR: u64 = 3600 * SECOND;
+const MINUTE: u64 = 60 * SECOND;
+const IN_MEMORY_MAX_RETENTION: u64 = 24 * HOUR;
 const INTERNER_LIMIT: usize = 8192;
 
 mod arc_str_serde {
@@ -108,6 +113,10 @@ fn is_empty_io(io: &[Option<f32>; 3]) -> bool {
 
 fn is_zero_u16(v: &u16) -> bool {
     *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 fn finite_f32(value: Option<f64>) -> Option<f32> {
@@ -212,7 +221,13 @@ impl Kind {
             Self::Voltage => Unit::Volt,
             Self::Fan => Unit::Rpm,
             Self::Response => Unit::Ms,
-            Self::Read | Self::Write | Self::Traffic => Unit::BytesPerSecond,
+            Self::Read | Self::Write | Self::Traffic => {
+                if group == Group::Network {
+                    Unit::NetworkRate
+                } else {
+                    Unit::BytesPerSecond
+                }
+            }
             Self::Used
             | Self::Committed
             | Self::Cached
@@ -220,10 +235,7 @@ impl Kind {
             | Self::Unreclaim
             | Self::Dedicated
             | Self::Shared => Unit::Bytes,
-            Self::Processes | Self::Threads | Self::Handles => {
-                let _ = group;
-                Unit::Count
-            }
+            Self::Processes | Self::Threads | Self::Handles => Unit::Count,
         }
     }
 }
@@ -239,6 +251,7 @@ pub enum Unit {
     Ms,
     Bytes,
     BytesPerSecond,
+    NetworkRate,
     Count,
 }
 
@@ -252,8 +265,9 @@ impl Unit {
             Self::Volt => format!("{n:.2} V"),
             Self::Rpm => format!("{n:.0} RPM"),
             Self::Ms => format!("{n:.1} ms"),
-            Self::Bytes => bytes(n),
-            Self::BytesPerSecond => format!("{}/s", bytes(n)),
+            Self::Bytes => crate::units::format_bytes(n),
+            Self::BytesPerSecond => crate::units::format_byte_rate(n),
+            Self::NetworkRate => crate::units::format_network_rate(n),
             Self::Count => format!("{n:.0}"),
         }
     }
@@ -262,19 +276,10 @@ impl Unit {
             Self::Percent => 100.,
             Self::Celsius => 100.,
             Self::Bytes => 1_048_576.,
-            Self::BytesPerSecond => 1024.,
+            Self::BytesPerSecond | Self::NetworkRate => 1024.,
             _ => 1.,
         }
     }
-}
-
-fn bytes(n: f64) -> String {
-    for (scale, unit) in [(1073741824., "GiB"), (1048576., "MiB"), (1024., "KiB")] {
-        if n >= scale {
-            return format!("{:.1} {unit}", n / scale);
-        }
-    }
-    format!("{n:.0} B")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -330,18 +335,26 @@ impl Process {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Record {
     pub time: u64,
     pub metrics: Vec<(Metric, f64)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peak_metrics: Vec<(Metric, f64)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<Process>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rolled_up: bool,
 }
 
 #[derive(Deserialize)]
 struct MetricsOnlyRecord {
     time: u64,
     metrics: Vec<(Metric, f64)>,
+    #[serde(default)]
+    peak_metrics: Vec<(Metric, f64)>,
+    #[serde(default)]
+    rolled_up: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -360,6 +373,8 @@ pub struct HistoryRecordConfig {
     pub max_processes_per_frame: Option<usize>,
     pub hot_detail_ms: u64,
     pub retention_ms: u64,
+    pub retention_max_bytes: Option<u64>,
+    pub rollup_after_ms: Option<u64>,
 }
 
 impl Default for HistoryRecordConfig {
@@ -379,7 +394,40 @@ impl Default for HistoryRecordConfig {
             max_processes_per_frame: Some(20),
             hot_detail_ms: 300 * SECOND,
             retention_ms: RETENTION,
+            retention_max_bytes: Some(500 * 1024 * 1024),
+            rollup_after_ms: Some(7 * DAY),
         }
+    }
+}
+
+impl HistoryRecordConfig {
+    pub fn from_settings(s: &HistorySettings) -> Self {
+        Self {
+            enabled: s.enabled,
+            processor_details: s.processor_details,
+            sensors: s.sensors,
+            memory_details: s.memory_details,
+            system_counts: s.system_counts,
+            per_disk: s.per_disk,
+            per_nic: s.per_nic,
+            per_gpu: s.per_gpu,
+            battery_details: s.battery_details,
+            process_disk_io: s.process_disk_io,
+            process_gpu_and_counts: s.process_gpu_and_counts,
+            max_processes_per_frame: s.max_processes_per_frame,
+            hot_detail_ms: 300 * SECOND,
+            retention_ms: s
+                .retention_days
+                .map_or(u64::MAX, |days| u64::from(days).saturating_mul(DAY)),
+            retention_max_bytes: s.retention_max_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
+            rollup_after_ms: s
+                .rollup_after_days
+                .map(|days| u64::from(days).saturating_mul(DAY)),
+        }
+    }
+
+    pub fn in_memory_retention_ms(&self) -> u64 {
+        self.retention_ms.min(IN_MEMORY_MAX_RETENTION)
     }
 }
 
@@ -598,7 +646,9 @@ impl Record {
             return Self {
                 time,
                 metrics: Vec::new(),
+                peak_metrics: Vec::new(),
                 processes: Vec::new(),
+                rolled_up: false,
             };
         }
 
@@ -799,7 +849,9 @@ impl Record {
         Self {
             time,
             metrics,
+            peak_metrics: Vec::new(),
             processes,
+            rolled_up: false,
         }
     }
 
@@ -847,7 +899,7 @@ pub fn now() -> u64 {
         .as_millis() as u64
 }
 
-fn directory() -> Option<PathBuf> {
+pub fn default_directory() -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -855,8 +907,24 @@ fn directory() -> Option<PathBuf> {
     Some(state.join("argus-linux/history"))
 }
 
+pub fn resolve_directory(custom: Option<&str>) -> Option<PathBuf> {
+    custom
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(default_directory)
+}
+
 fn hour_path(dir: &Path, time: u64) -> PathBuf {
     dir.join(format!("{}.jsonl", time / HOUR))
+}
+
+fn parse_hour_filename(path: &Path) -> Option<u64> {
+    if !path.extension().is_some_and(|v| v == "jsonl") {
+        return None;
+    }
+    path.file_stem()?.to_str()?.parse::<u64>().ok()
 }
 
 /// Extracts the leading `"time": <u64>` field from a JSONL record without allocating.
@@ -904,10 +972,15 @@ fn load_with(dir: &Path, time: u64, hot_detail_ms: u64, retention_ms: u64) -> Ve
                     for (metric, _) in &mut parsed.metrics {
                         interner.intern_arc(&mut metric.device);
                     }
+                    for (metric, _) in &mut parsed.peak_metrics {
+                        interner.intern_arc(&mut metric.device);
+                    }
                     records.push_back(Record {
                         time: parsed.time,
                         metrics: parsed.metrics,
+                        peak_metrics: parsed.peak_metrics,
                         processes: Vec::new(),
+                        rolled_up: parsed.rolled_up,
                     });
                     since_compact += 1;
                     if since_compact >= 2048 {
@@ -939,20 +1012,327 @@ fn load_with(dir: &Path, time: u64, hot_detail_ms: u64, retention_ms: u64) -> Ve
     records
 }
 
-fn cleanup_with(dir: &Path, time: u64, retention_ms: u64) {
-    let oldest = time.saturating_sub(retention_ms) / HOUR;
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|v| v == "jsonl")
-            && path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.parse::<u64>().ok())
-                .is_some_and(|hour| hour < oldest)
-        {
-            let _ = fs::remove_file(path);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiskPolicy {
+    retention_ms: u64,
+    retention_max_bytes: Option<u64>,
+    rollup_after_ms: Option<u64>,
+    max_processes_per_frame: Option<usize>,
+}
+
+impl From<&HistoryRecordConfig> for DiskPolicy {
+    fn from(cfg: &HistoryRecordConfig) -> Self {
+        Self {
+            retention_ms: cfg.retention_ms,
+            retention_max_bytes: cfg.retention_max_bytes,
+            rollup_after_ms: cfg.rollup_after_ms,
+            max_processes_per_frame: cfg.max_processes_per_frame,
         }
     }
+}
+
+fn list_hour_files(dir: &Path) -> Vec<(u64, PathBuf, u64)> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if let Some(hour) = parse_hour_filename(&path) {
+            let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            files.push((hour, path, len));
+        }
+    }
+    files.sort_by_key(|(hour, _, _)| *hour);
+    files
+}
+
+fn cleanup_policy(dir: &Path, time: u64, policy: DiskPolicy) {
+    let current_hour = time / HOUR;
+    let oldest = if policy.retention_ms == u64::MAX {
+        0
+    } else {
+        time.saturating_sub(policy.retention_ms) / HOUR
+    };
+    let mut files = list_hour_files(dir);
+    if oldest > 0 {
+        files.retain(|(hour, path, _)| {
+            if *hour < oldest {
+                let _ = fs::remove_file(path);
+                false
+            } else {
+                true
+            }
+        });
+    }
+    if let Some(max_bytes) = policy.retention_max_bytes {
+        let mut total: u64 = files.iter().map(|(_, _, len)| *len).sum();
+        for (hour, path, len) in &files {
+            if total <= max_bytes {
+                break;
+            }
+            if *hour >= current_hour {
+                break;
+            }
+            if fs::remove_file(path).is_ok() {
+                total = total.saturating_sub(*len);
+            }
+        }
+    }
+}
+
+fn max_opt_f32(a: Option<f32>, b: Option<f32>) -> Option<f32> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (x, y) => x.or(y),
+    }
+}
+
+fn max_opt_u64(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (x, y) => x.or(y),
+    }
+}
+
+fn max_opt_u32(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (x, y) => x.or(y),
+    }
+}
+
+fn process_io_sum(p: &Process) -> f64 {
+    p.io.iter()
+        .flatten()
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(f64::from)
+        .sum()
+}
+
+/// Aggregates fine-grained records into 1-minute buckets preserving per-minute averages,
+/// per-minute peaks, and the highest-usage processes per minute.
+fn rollup_records_to_minute(records: Vec<Record>, max_procs: Option<usize>) -> Vec<Record> {
+    struct MetricAgg {
+        sum: f64,
+        count: u64,
+        max: f64,
+    }
+    struct MinuteBucket {
+        time: u64,
+        metrics: BTreeMap<Metric, MetricAgg>,
+        processes: BTreeMap<(u32, u64), Process>,
+    }
+
+    let mut buckets: BTreeMap<u64, MinuteBucket> = BTreeMap::new();
+    for rec in records {
+        let minute = rec.time / MINUTE;
+        let bucket = buckets.entry(minute).or_insert_with(|| MinuteBucket {
+            time: rec.time,
+            metrics: BTreeMap::new(),
+            processes: BTreeMap::new(),
+        });
+        bucket.time = bucket.time.min(rec.time);
+
+        for (metric, val) in rec.metrics {
+            if !val.is_finite() {
+                continue;
+            }
+            bucket
+                .metrics
+                .entry(metric)
+                .and_modify(|agg| {
+                    agg.sum += val;
+                    agg.count += 1;
+                    if val > agg.max {
+                        agg.max = val;
+                    }
+                })
+                .or_insert(MetricAgg {
+                    sum: val,
+                    count: 1,
+                    max: val,
+                });
+        }
+        for (metric, peak) in rec.peak_metrics {
+            if !peak.is_finite() {
+                continue;
+            }
+            if let Some(agg) = bucket.metrics.get_mut(&metric)
+                && peak > agg.max
+            {
+                agg.max = peak;
+            }
+        }
+        for proc_item in rec.processes {
+            let id = proc_item.identity();
+            bucket
+                .processes
+                .entry(id)
+                .and_modify(|existing| {
+                    existing.name = Arc::clone(&proc_item.name);
+                    existing.cpu = max_opt_f32(existing.cpu, proc_item.cpu);
+                    existing.gpu = max_opt_f32(existing.gpu, proc_item.gpu);
+                    existing.rss = max_opt_u64(existing.rss, proc_item.rss);
+                    for i in 0..3 {
+                        existing.io[i] = max_opt_f32(existing.io[i], proc_item.io[i]);
+                    }
+                    existing.threads = max_opt_u32(existing.threads, proc_item.threads);
+                    existing.handles = max_opt_u32(existing.handles, proc_item.handles);
+                    existing.badges |= proc_item.badges;
+                })
+                .or_insert(proc_item);
+        }
+    }
+
+    buckets
+        .into_values()
+        .map(|bucket| {
+            let mut metrics = Vec::with_capacity(bucket.metrics.len());
+            let mut peak_metrics = Vec::with_capacity(bucket.metrics.len());
+            for (metric, agg) in bucket.metrics {
+                let avg = agg.sum / agg.count as f64;
+                metrics.push((metric.clone(), avg));
+                peak_metrics.push((metric, agg.max));
+            }
+            let mut processes: Vec<Process> = bucket.processes.into_values().collect();
+            if let Some(limit) = max_procs {
+                if limit == 0 {
+                    processes.clear();
+                } else if processes.len() > limit {
+                    processes.sort_by(|a, b| {
+                        let ca = a.cpu.unwrap_or(-1.0);
+                        let cb = b.cpu.unwrap_or(-1.0);
+                        cb.total_cmp(&ca)
+                            .then_with(|| b.rss.unwrap_or(0).cmp(&a.rss.unwrap_or(0)))
+                            .then_with(|| b.gpu.unwrap_or(-1.0).total_cmp(&a.gpu.unwrap_or(-1.0)))
+                            .then_with(|| process_io_sum(b).total_cmp(&process_io_sum(a)))
+                            .then_with(|| a.pid.cmp(&b.pid))
+                    });
+                    processes.truncate(limit);
+                }
+            }
+            Record {
+                time: bucket.time,
+                metrics,
+                peak_metrics,
+                processes,
+                rolled_up: true,
+            }
+        })
+        .collect()
+}
+
+fn rollup_hour_file(dir: &Path, hour: u64, max_procs: Option<usize>) -> std::io::Result<()> {
+    let path = dir.join(format!("{hour}.jsonl"));
+    let Ok(file) = File::open(&path) else {
+        return Ok(());
+    };
+    let mut reader = BufReader::new(file);
+    let mut first_line = String::new();
+    let read_bytes = reader.read_line(&mut first_line)?;
+    if read_bytes == 0 {
+        return Ok(());
+    }
+    if first_line.contains("\"rolled_up\":true") {
+        return Ok(());
+    }
+
+    let mut records = Vec::new();
+    if let Ok(rec) = serde_json::from_str::<Record>(&first_line) {
+        records.push(rec);
+    }
+    for line in reader.lines().map_while(Result::ok) {
+        if let Ok(rec) = serde_json::from_str::<Record>(&line) {
+            records.push(rec);
+        }
+    }
+    if records.is_empty() {
+        return Ok(());
+    }
+    let rolled = rollup_records_to_minute(records, max_procs);
+    let tmp = dir.join(format!(".{hour}.rollup.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut out = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        for record in &rolled {
+            serde_json::to_writer(&mut out, record)?;
+            out.write_all(b"\n")?;
+        }
+        out.flush()?;
+        drop(out);
+        fs::rename(&tmp, &path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    drop(rolled);
+    crate::memory_tuning::trim_throttled(Duration::from_secs(5));
+    result
+}
+
+fn maintain_disk(dir: &Path, time: u64, policy: DiskPolicy) {
+    if let Some(rollup_ms) = policy.rollup_after_ms {
+        let current_hour = time / HOUR;
+        let rollup_before_hour = time.saturating_sub(rollup_ms) / HOUR;
+        for (hour, _, _) in list_hour_files(dir) {
+            if hour < rollup_before_hour
+                && hour < current_hour
+                && let Err(err) = rollup_hour_file(dir, hour, policy.max_processes_per_frame)
+            {
+                eprintln!("Unable to roll up history hour {hour}: {err}");
+            }
+        }
+    }
+    cleanup_policy(dir, time, policy);
+}
+
+fn migrate_history_files(from: &Path, to: &Path) -> Result<(), String> {
+    if from == to {
+        return Ok(());
+    }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(to)
+        .map_err(|e| format!("Failed to create target directory: {e}"))?;
+    if !from.exists() {
+        return Ok(());
+    }
+    if let (Ok(from_canon), Ok(to_canon)) = (fs::canonicalize(from), fs::canonicalize(to))
+        && from_canon == to_canon
+    {
+        return Ok(());
+    }
+    for (hour, src, _) in list_hour_files(from) {
+        let dst = to.join(format!("{hour}.jsonl"));
+        if dst.exists() {
+            continue;
+        }
+        if fs::rename(&src, &dst).is_err() {
+            let tmp = to.join(format!(".{hour}.move.{}.tmp", std::process::id()));
+            if let Err(err) = fs::copy(&src, &tmp).and_then(|_| fs::rename(&tmp, &dst)) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!(
+                    "Failed to migrate history file {hour}.jsonl: {err}"
+                ));
+            }
+            let _ = fs::remove_file(&src);
+        }
+    }
+    Ok(())
+}
+
+fn clear_directory_history(dir: &Path) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    for (_, path, _) in list_hour_files(dir) {
+        fs::remove_file(&path).map_err(|e| format!("Failed to remove {}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 fn append(dir: &Path, record: &Record) -> std::io::Result<()> {
@@ -1021,6 +1401,7 @@ fn compact_memory_with(
 
 /// Compacts on-disk history: keeps every sample within `detail_ms`, and older than `detail_ms`
 /// keeps one system point per 30s and one process snapshot per 60s up to `retention_ms`.
+#[cfg(test)]
 fn compact_disk_with(records: &mut VecDeque<Record>, time: u64, detail_ms: u64, retention_ms: u64) {
     let cutoff = time.saturating_sub(retention_ms);
     while records.front().is_some_and(|r| r.time < cutoff) {
@@ -1057,6 +1438,7 @@ fn compact_hour(dir: &Path, hour: u64, time: u64) -> std::io::Result<()> {
     compact_hour_with(dir, hour, time, RETENTION)
 }
 
+#[cfg(test)]
 fn compact_hour_with(dir: &Path, hour: u64, time: u64, retention_ms: u64) -> std::io::Result<()> {
     let path = dir.join(format!("{hour}.jsonl"));
     let Ok(file) = File::open(&path) else {
@@ -1403,70 +1785,122 @@ pub fn query_processes_with_disk(
     result
 }
 
+enum HistoryCommand {
+    Append(Record),
+    ApplyPolicy,
+    ChangeDir {
+        new_dir: Option<PathBuf>,
+        reply: Sender<Result<Vec<Record>, String>>,
+    },
+    Clear {
+        reply: Sender<Result<(), String>>,
+    },
+}
+
+const MAX_PENDING_APPENDS: usize = 32;
+
 pub struct History {
     pub records: VecDeque<Record>,
     pub catalog: BTreeSet<Metric>,
     config: HistoryRecordConfig,
-    retention_ms: Arc<AtomicU64>,
+    policy: Arc<RwLock<DiskPolicy>>,
     dir: Option<PathBuf>,
     interner: NameInterner,
-    writer: Option<SyncSender<Record>>,
+    writer: Option<Sender<HistoryCommand>>,
+    pending_appends: Arc<AtomicUsize>,
     initial: Receiver<Vec<Record>>,
+    initial_discarded: bool,
     last_saved: Option<u64>,
     last_compact: u64,
 }
 
 impl History {
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn new() -> Self {
-        let config = HistoryRecordConfig::default();
+        Self::new_with_settings(&HistorySettings::default())
+    }
+
+    pub fn new_with_settings(settings: &HistorySettings) -> Self {
+        let config = HistoryRecordConfig::from_settings(settings);
         let hot_detail_ms = config.hot_detail_ms;
-        let retention_ms = Arc::new(AtomicU64::new(config.retention_ms));
-        let bg_retention_ms = Arc::clone(&retention_ms);
-        let (send, receive) = mpsc::sync_channel::<Record>(32);
+        let policy = Arc::new(RwLock::new(DiskPolicy::from(&config)));
+        let bg_policy = Arc::clone(&policy);
+        let pending_appends = Arc::new(AtomicUsize::new(0));
+        let bg_pending_appends = Arc::clone(&pending_appends);
+        let (send, receive) = mpsc::channel::<HistoryCommand>();
         let (loaded, initial) = mpsc::channel();
-        let dir = directory();
-        let bg_dir = dir.clone();
+        let dir = resolve_directory(settings.storage_dir.as_deref());
+        let mut bg_dir = dir.clone();
         std::thread::spawn(move || {
             let time = now();
-            let initial_retention = bg_retention_ms.load(Ordering::Relaxed);
+            let current_policy = *bg_policy.read().unwrap_or_else(|e| e.into_inner());
+            let mem_retention = current_policy.retention_ms.min(IN_MEMORY_MAX_RETENTION);
             let records = bg_dir.as_ref().map_or_else(Vec::new, |d| {
-                load_with(d, time, hot_detail_ms, initial_retention)
+                load_with(d, time, hot_detail_ms, mem_retention)
             });
             let _ = loaded.send(records);
             crate::memory_tuning::trim_now();
             if let Some(dir) = &bg_dir {
-                let current_retention = bg_retention_ms.load(Ordering::Relaxed);
-                cleanup_with(dir, time, current_retention);
-                let oldest_hour = time.saturating_sub(current_retention) / HOUR;
-                let current_hour = time / HOUR;
-                for h in oldest_hour..current_hour {
-                    let path = dir.join(format!("{h}.jsonl"));
-                    if let Ok(file) = File::open(&path)
-                        && BufReader::new(file).lines().take(141).count() > 140
-                        && let Err(err) = compact_hour_with(dir, h, time, current_retention)
-                    {
-                        eprintln!("Unable to compact history: {err}");
-                    }
-                }
+                let current_policy = *bg_policy.read().unwrap_or_else(|e| e.into_inner());
+                maintain_disk(dir, time, current_policy);
             }
             let mut hour = time / HOUR;
-            while let Ok(record) = receive.recv() {
-                if let Some(dir) = &bg_dir {
-                    let current_retention = bg_retention_ms.load(Ordering::Relaxed);
-                    if record.time / HOUR != hour {
-                        hour = record.time / HOUR;
-                        if let Err(err) = compact_hour_with(
-                            dir,
-                            hour.saturating_sub(1),
-                            record.time,
-                            current_retention,
-                        ) {
-                            eprintln!("Unable to compact history: {err}");
+            while let Ok(cmd) = receive.recv() {
+                match cmd {
+                    HistoryCommand::Append(record) => {
+                        bg_pending_appends.fetch_sub(1, Ordering::AcqRel);
+                        if let Some(dir) = &bg_dir {
+                            let current_policy =
+                                *bg_policy.read().unwrap_or_else(|e| e.into_inner());
+                            if record.time / HOUR != hour {
+                                hour = record.time / HOUR;
+                                maintain_disk(dir, record.time, current_policy);
+                            }
+                            if let Err(err) = append(dir, &record) {
+                                eprintln!("Unable to save history: {err}");
+                            }
                         }
-                        cleanup_with(dir, record.time, current_retention);
                     }
-                    if let Err(err) = append(dir, &record) {
-                        eprintln!("Unable to save history: {err}");
+                    HistoryCommand::ApplyPolicy => {
+                        if let Some(dir) = &bg_dir {
+                            let current_policy =
+                                *bg_policy.read().unwrap_or_else(|e| e.into_inner());
+                            maintain_disk(dir, now(), current_policy);
+                        }
+                    }
+                    HistoryCommand::ChangeDir { new_dir, reply } => {
+                        let migrate_res = match (&bg_dir, &new_dir) {
+                            (Some(old), Some(new)) => migrate_history_files(old, new),
+                            _ => Ok(()),
+                        };
+                        match migrate_res {
+                            Ok(()) => {
+                                bg_dir = new_dir;
+                                let current_policy =
+                                    *bg_policy.read().unwrap_or_else(|e| e.into_inner());
+                                let now_t = now();
+                                if let Some(dir) = &bg_dir {
+                                    maintain_disk(dir, now_t, current_policy);
+                                }
+                                let mem_retention =
+                                    current_policy.retention_ms.min(IN_MEMORY_MAX_RETENTION);
+                                let reloaded = bg_dir.as_ref().map_or_else(Vec::new, |d| {
+                                    load_with(d, now_t, hot_detail_ms, mem_retention)
+                                });
+                                let _ = reply.send(Ok(reloaded));
+                            }
+                            Err(err) => {
+                                let _ = reply.send(Err(err));
+                            }
+                        }
+                    }
+                    HistoryCommand::Clear { reply } => {
+                        let res = match &bg_dir {
+                            Some(dir) => clear_directory_history(dir),
+                            None => Ok(()),
+                        };
+                        let _ = reply.send(res);
                     }
                 }
             }
@@ -1475,11 +1909,13 @@ impl History {
             records: VecDeque::new(),
             catalog: BTreeSet::new(),
             config,
-            retention_ms,
+            policy,
             dir,
             interner: NameInterner::default(),
             writer: Some(send),
+            pending_appends,
             initial,
+            initial_discarded: false,
             last_saved: None,
             last_compact: 0,
         }
@@ -1489,16 +1925,18 @@ impl History {
     fn new_in_memory() -> Self {
         let (_loaded, initial) = mpsc::channel();
         let config = HistoryRecordConfig::default();
-        let retention_ms = Arc::new(AtomicU64::new(config.retention_ms));
+        let policy = Arc::new(RwLock::new(DiskPolicy::from(&config)));
         Self {
             records: VecDeque::new(),
             catalog: BTreeSet::new(),
             config,
-            retention_ms,
+            policy,
             dir: None,
             interner: NameInterner::default(),
             writer: None,
+            pending_appends: Arc::new(AtomicUsize::new(0)),
             initial,
+            initial_discarded: false,
             last_saved: None,
             last_compact: 0,
         }
@@ -1508,19 +1946,86 @@ impl History {
         &self.config
     }
 
-    // Kept for the upcoming configurable History settings ("数据与历史") UI.
-    #[allow(dead_code)]
     pub fn set_config(&mut self, cfg: HistoryRecordConfig) {
-        self.retention_ms.store(cfg.retention_ms, Ordering::Relaxed);
+        let new_policy = DiskPolicy::from(&cfg);
+        let policy_changed = {
+            let mut guard = self.policy.write().unwrap_or_else(|e| e.into_inner());
+            let changed = *guard != new_policy;
+            *guard = new_policy;
+            changed
+        };
         self.config = cfg;
         if let Some(last_time) = self.records.back().map(|r| r.time) {
             compact_memory_with(
                 &mut self.records,
                 last_time,
                 self.config.hot_detail_ms,
-                self.config.retention_ms,
+                self.config.in_memory_retention_ms(),
             );
         }
+        if policy_changed && let Some(writer) = &self.writer {
+            let _ = writer.send(HistoryCommand::ApplyPolicy);
+        }
+    }
+
+    pub fn request_change_dir(
+        &mut self,
+        new_dir: Option<PathBuf>,
+    ) -> Option<Receiver<Result<Vec<Record>, String>>> {
+        let (tx, rx) = mpsc::channel();
+        if let Some(writer) = &self.writer {
+            if writer
+                .send(HistoryCommand::ChangeDir { new_dir, reply: tx })
+                .is_ok()
+            {
+                return Some(rx);
+            }
+        }
+        None
+    }
+
+    pub fn commit_changed_dir(&mut self, new_dir: Option<PathBuf>, loaded: Vec<Record>) {
+        self.initial_discarded = true;
+        let _ = self.initial.try_recv();
+        self.dir = new_dir;
+        self.records.clear();
+        self.catalog.clear();
+        self.last_saved = None;
+        let mut merged = loaded;
+        merged.sort_by_key(|r| r.time);
+        merged.dedup_by_key(|r| r.time);
+        for r in &mut merged {
+            self.interner.intern_record(r);
+        }
+        self.catalog.extend(
+            merged
+                .iter()
+                .flat_map(|r| r.metrics.iter().map(|(k, _)| k.clone())),
+        );
+        self.records = merged.into();
+        if let Some(last_time) = self.records.back().map(|r| r.time) {
+            compact_memory_with(
+                &mut self.records,
+                last_time,
+                self.config.hot_detail_ms,
+                self.config.in_memory_retention_ms(),
+            );
+        }
+    }
+
+    pub fn request_clear(&mut self) -> Option<Receiver<Result<(), String>>> {
+        self.initial_discarded = true;
+        let _ = self.initial.try_recv();
+        self.records.clear();
+        self.catalog.clear();
+        self.last_saved = None;
+        let (tx, rx) = mpsc::channel();
+        if let Some(writer) = &self.writer {
+            if writer.send(HistoryCommand::Clear { reply: tx }).is_ok() {
+                return Some(rx);
+            }
+        }
+        None
     }
 
     pub fn dir(&self) -> Option<&Path> {
@@ -1548,7 +2053,9 @@ impl History {
     }
 
     pub fn record(&mut self, mut record: Record) {
-        if let Ok(loaded) = self.initial.try_recv() {
+        if let Ok(loaded) = self.initial.try_recv()
+            && !self.initial_discarded
+        {
             let mut merged: Vec<_> = loaded.into_iter().chain(self.records.drain(..)).collect();
             merged.sort_by_key(|r| r.time);
             merged.dedup_by_key(|r| r.time);
@@ -1565,7 +2072,7 @@ impl History {
                 &mut self.records,
                 record.time,
                 self.config.hot_detail_ms,
-                self.config.retention_ms,
+                self.config.in_memory_retention_ms(),
             );
         }
         if !self.config.enabled {
@@ -1581,9 +2088,14 @@ impl History {
         if due
             && (!record.processes.is_empty() || overdue)
             && let Some(writer) = &self.writer
-            && writer.try_send(record.clone()).is_ok()
+            && self.pending_appends.load(Ordering::Acquire) < MAX_PENDING_APPENDS
         {
-            self.last_saved = Some(record.time);
+            self.pending_appends.fetch_add(1, Ordering::AcqRel);
+            if writer.send(HistoryCommand::Append(record.clone())).is_ok() {
+                self.last_saved = Some(record.time);
+            } else {
+                self.pending_appends.fetch_sub(1, Ordering::AcqRel);
+            }
         }
         self.catalog
             .extend(record.metrics.iter().map(|(k, _)| k.clone()));
@@ -1596,10 +2108,478 @@ impl History {
                 &mut self.records,
                 time,
                 self.config.hot_detail_ms,
-                self.config.retention_ms,
+                self.config.in_memory_retention_ms(),
             );
             self.last_compact = time;
         }
+    }
+}
+
+/// On-disk storage statistics for the saved history directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryStorageStats {
+    pub total_bytes: u64,
+    pub system_bytes: u64,
+    pub process_bytes: u64,
+    pub observation_count: u64,
+    pub observation_bytes: u64,
+    pub earliest_ms: Option<u64>,
+    pub file_count: usize,
+}
+
+/// Splits a serialized JSONL record line's byte size into `(system_bytes, process_bytes)`
+/// without deserializing JSON objects.
+fn classify_record_line_bytes(line: &[u8]) -> (u64, u64) {
+    let total = line.len() as u64;
+    const NEEDLE: &[u8] = b"\"processes\":[";
+    let Some(start) = line.windows(NEEDLE.len()).position(|w| w == NEEDLE) else {
+        return (total, 0);
+    };
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut end = line.len();
+    for (offset, &b) in line[start + NEEDLE.len() - 1..].iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'[' => depth += 1,
+            b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    end = start + NEEDLE.len() + offset;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let proc_bytes = (end.saturating_sub(start)) as u64;
+    let sys_bytes = total.saturating_sub(proc_bytes);
+    (sys_bytes, proc_bytes)
+}
+
+/// Scans a history directory and computes exact byte usage, breakdown, and earliest timestamp.
+pub fn scan_storage_stats(dir: &Path) -> HistoryStorageStats {
+    let files = list_hour_files(dir);
+    let mut stats = HistoryStorageStats {
+        file_count: files.len(),
+        ..Default::default()
+    };
+    for (_, path, len) in files {
+        stats.total_bytes = stats.total_bytes.saturating_add(len);
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        let mut reader = BufReader::new(file);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if stats.earliest_ms.is_none()
+                        && let Ok(text) = std::str::from_utf8(&buf)
+                    {
+                        stats.earliest_ms = extract_json_time(text);
+                    }
+                    let (sys, proc_b) = classify_record_line_bytes(&buf);
+                    stats.system_bytes = stats.system_bytes.saturating_add(sys);
+                    stats.process_bytes = stats.process_bytes.saturating_add(proc_b);
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    // Keep breakdown aligned with exact file metadata bytes if trailing bytes differed.
+    let classified = stats.system_bytes.saturating_add(stats.process_bytes);
+    if classified > 0 && classified != stats.total_bytes {
+        stats.total_bytes = classified;
+    }
+    stats
+}
+
+/// Formats an earliest history timestamp (`MM-DD HH:MM`, or `YYYY-MM-DD HH:MM` across years).
+pub fn format_earliest_time(ms: u64) -> String {
+    let now_year = local_time(now(), c"%Y");
+    let rec_year = local_time(ms, c"%Y");
+    if now_year == rec_year {
+        local_time(ms, c"%m-%d %H:%M")
+    } else {
+        local_time(ms, c"%Y-%m-%d %H:%M")
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct HardwareCounts {
+    pub disks: usize,
+    pub nics: usize,
+    pub gpus: usize,
+    pub batteries: usize,
+}
+
+impl Default for HardwareCounts {
+    fn default() -> Self {
+        Self {
+            disks: 1,
+            nics: 1,
+            gpus: 1,
+            batteries: 0,
+        }
+    }
+}
+
+/// Estimates continuous 24-hour disk usage in bytes for the current JSONL history configuration.
+pub fn estimate_daily_bytes(settings: &HistorySettings, hw: HardwareCounts) -> u64 {
+    const FRAMES_PER_DAY: u64 = DAY / PERIOD; // 17,280 frames at 5s interval
+    let disks = hw.disks.max(1) as u64;
+    let nics = hw.nics.max(1) as u64;
+    let gpus = hw.gpus as u64;
+    let batteries = hw.batteries as u64;
+
+    let mut per_frame: u64 = 320; // Always-recorded system totals + timestamp framing
+    if settings.processor_details {
+        per_frame += 170;
+    }
+    if settings.sensors {
+        per_frame += 65 * (1 + disks + gpus * 5);
+    }
+    if settings.memory_details {
+        per_frame += 235;
+    }
+    if settings.system_counts {
+        per_frame += 180;
+    }
+    if settings.per_disk {
+        per_frame += 250 * disks;
+    }
+    if settings.per_nic {
+        per_frame += 190 * nics;
+    }
+    if settings.per_gpu {
+        per_frame += 200 * gpus;
+    }
+    if settings.battery_details {
+        per_frame += 180 * batteries;
+    }
+
+    let proc_count: u64 = match settings.max_processes_per_frame {
+        Some(n) => n as u64,
+        None => 60,
+    };
+    if proc_count > 0 {
+        let mut per_proc: u64 = 82;
+        if settings.process_disk_io {
+            per_proc += 34;
+        }
+        if settings.process_gpu_and_counts {
+            per_proc += 36;
+        }
+        per_frame += 16 + proc_count * per_proc;
+    }
+
+    per_frame.saturating_mul(FRAMES_PER_DAY)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetentionEstimate {
+    TimeLimited { days: u32, estimated_bytes: u64 },
+    SpaceLimited { days: u32, max_bytes: u64 },
+    Unlimited { daily_bytes: u64 },
+}
+
+fn estimated_bytes_for_days(days: u64, daily_bytes: u64, rollup_after_days: Option<u32>) -> u64 {
+    if days == 0 || daily_bytes == 0 {
+        return 0;
+    }
+    let rolled_daily = (daily_bytes / 8).max(1);
+    match rollup_after_days {
+        Some(r) => {
+            let full_days = days.min(u64::from(r));
+            let rolled_days = days.saturating_sub(full_days);
+            full_days
+                .saturating_mul(daily_bytes)
+                .saturating_add(rolled_days.saturating_mul(rolled_daily))
+        }
+        None => days.saturating_mul(daily_bytes),
+    }
+}
+
+fn estimated_days_for_space(
+    max_bytes: u64,
+    daily_bytes: u64,
+    rollup_after_days: Option<u32>,
+) -> u32 {
+    if daily_bytes == 0 {
+        return 0;
+    }
+    let rolled_daily = (daily_bytes / 8).max(1);
+    let days = match rollup_after_days {
+        Some(r) => {
+            let full_cap = u64::from(r).saturating_mul(daily_bytes);
+            if max_bytes <= full_cap {
+                max_bytes / daily_bytes
+            } else {
+                u64::from(r).saturating_add(max_bytes.saturating_sub(full_cap) / rolled_daily)
+            }
+        }
+        None => max_bytes / daily_bytes,
+    };
+    u32::try_from(days.max(1)).unwrap_or(u32::MAX)
+}
+
+/// Computes effective retention duration and limiting factor (time vs space).
+pub fn estimate_retention(settings: &HistorySettings, daily_bytes: u64) -> RetentionEstimate {
+    let space_bytes = settings
+        .retention_max_mb
+        .map(|mb| mb.saturating_mul(1024 * 1024));
+    match (settings.retention_days, space_bytes) {
+        (None, None) => RetentionEstimate::Unlimited { daily_bytes },
+        (Some(days), None) => RetentionEstimate::TimeLimited {
+            days,
+            estimated_bytes: estimated_bytes_for_days(
+                u64::from(days),
+                daily_bytes,
+                settings.rollup_after_days,
+            ),
+        },
+        (None, Some(max_bytes)) => RetentionEstimate::SpaceLimited {
+            days: estimated_days_for_space(max_bytes, daily_bytes, settings.rollup_after_days),
+            max_bytes,
+        },
+        (Some(days), Some(max_bytes)) => {
+            let projected =
+                estimated_bytes_for_days(u64::from(days), daily_bytes, settings.rollup_after_days);
+            if projected <= max_bytes {
+                RetentionEstimate::TimeLimited {
+                    days,
+                    estimated_bytes: projected,
+                }
+            } else {
+                RetentionEstimate::SpaceLimited {
+                    days: estimated_days_for_space(
+                        max_bytes,
+                        daily_bytes,
+                        settings.rollup_after_days,
+                    )
+                    .min(days),
+                    max_bytes,
+                }
+            }
+        }
+    }
+}
+
+/// Opens the history storage directory in the user's file manager.
+pub fn open_directory(dir: &Path) -> Result<(), String> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("Failed to create directory: {e}"))?;
+    Command::new("xdg-open")
+        .arg(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to launch xdg-open: {e}"))?;
+    Ok(())
+}
+
+fn decode_file_uri(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !path_part.starts_with('/') {
+        return None;
+    }
+    let bytes = path_part.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            let val = u8::from_str_radix(hex, 16).ok()?;
+            decoded.push(val);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    use std::os::unix::ffi::OsStringExt;
+    let path = PathBuf::from(std::ffi::OsString::from_vec(decoded));
+    path.is_absolute().then_some(path)
+}
+
+fn pick_directory_portal(initial: Option<&Path>, title: &str) -> Result<Option<PathBuf>, String> {
+    use zbus::export::futures_core::Stream;
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+    use zbus::{MatchRule, MessageStream};
+
+    let initial_buf = initial.map(Path::to_path_buf);
+    let title_owned = title.to_owned();
+
+    zbus::block_on(async move {
+        let conn = crate::taskmgr_shortcut::connect_session_bus().await?;
+        let unique = conn
+            .unique_name()
+            .ok_or_else(|| "Missing D-Bus unique name".to_owned())?
+            .as_str()
+            .trim_start_matches(':')
+            .replace('.', "_");
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let token = format!("argus_dir_{}_{nonce}", std::process::id());
+        let expected_path = format!("/org/freedesktop/portal/desktop/request/{unique}/{token}");
+
+        let rule = MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.freedesktop.portal.Request")
+            .map_err(|e| e.to_string())?
+            .member("Response")
+            .map_err(|e| e.to_string())?
+            .path(expected_path.as_str())
+            .map_err(|e| e.to_string())?
+            .build();
+        let mut stream = MessageStream::for_match_rule(rule, &conn, Some(8))
+            .await
+            .map_err(|e| format!("Portal signal subscription failed: {e}"))?;
+
+        let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+        options.insert("handle_token", Value::from(token.as_str()));
+        options.insert("directory", Value::from(true));
+        options.insert("modal", Value::from(true));
+        let folder_bytes: Option<Vec<u8>> =
+            initial_buf.as_ref().filter(|p| p.is_absolute()).map(|p| {
+                use std::os::unix::ffi::OsStrExt;
+                let mut b = p.as_os_str().as_bytes().to_vec();
+                b.push(0);
+                b
+            });
+        if let Some(ref bytes) = folder_bytes {
+            options.insert("current_folder", Value::from(bytes.as_slice()));
+        }
+
+        let reply = conn
+            .call_method(
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                Some("org.freedesktop.portal.FileChooser"),
+                "OpenFile",
+                &("", title_owned.as_str(), options),
+            )
+            .await
+            .map_err(|e| format!("Portal FileChooser failed: {e}"))?;
+
+        let actual_path: OwnedObjectPath = reply
+            .body()
+            .deserialize()
+            .map_err(|e| format!("Portal reply parse failed: {e}"))?;
+
+        if actual_path.as_str() != expected_path {
+            let fallback_rule = MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .interface("org.freedesktop.portal.Request")
+                .map_err(|e| e.to_string())?
+                .member("Response")
+                .map_err(|e| e.to_string())?
+                .path(actual_path.as_str())
+                .map_err(|e| e.to_string())?
+                .build();
+            stream = MessageStream::for_match_rule(fallback_rule, &conn, Some(8))
+                .await
+                .map_err(|e| format!("Portal fallback signal subscription failed: {e}"))?;
+        }
+
+        let next_msg = std::future::poll_fn(|cx| {
+            let pinned = std::pin::Pin::new(&mut stream);
+            pinned.poll_next(cx)
+        })
+        .await;
+
+        let msg = next_msg
+            .ok_or_else(|| "Portal request stream closed unexpectedly".to_owned())?
+            .map_err(|e| format!("Portal response error: {e}"))?;
+
+        let (code, results): (u32, HashMap<String, OwnedValue>) = msg
+            .body()
+            .deserialize()
+            .map_err(|e| format!("Portal response parse failed: {e}"))?;
+
+        if code != 0 {
+            return Ok(None);
+        }
+        let uris: Vec<String> = results
+            .get("uris")
+            .and_then(|v| v.clone().try_into().ok())
+            .unwrap_or_default();
+        Ok(uris.first().and_then(|u| decode_file_uri(u)))
+    })
+}
+
+fn pick_directory_cli(initial: Option<&Path>, title: &str) -> Result<Option<PathBuf>, String> {
+    let mut zenity = Command::new("zenity");
+    zenity
+        .arg("--file-selection")
+        .arg("--directory")
+        .arg(format!("--title={title}"));
+    if let Some(dir) = initial {
+        let mut s = dir.to_string_lossy().into_owned();
+        if !s.ends_with('/') {
+            s.push('/');
+        }
+        zenity.arg(format!("--filename={s}"));
+    }
+    if let Ok(output) = zenity.stdin(Stdio::null()).output() {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            let path = PathBuf::from(text);
+            return Ok(path.is_absolute().then_some(path));
+        }
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+    }
+
+    let mut kdialog = Command::new("kdialog");
+    kdialog.arg("--getexistingdirectory");
+    if let Some(dir) = initial {
+        kdialog.arg(dir);
+    } else {
+        kdialog.arg(".");
+    }
+    kdialog.arg("--title").arg(title);
+    if let Ok(output) = kdialog.stdin(Stdio::null()).output() {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            let path = PathBuf::from(text);
+            return Ok(path.is_absolute().then_some(path));
+        }
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+    }
+
+    Err("No desktop folder chooser is available (xdg-desktop-portal, zenity, or kdialog)".into())
+}
+
+/// Opens a native Linux folder chooser dialog (XDG Desktop Portal first, then zenity/kdialog).
+pub fn pick_directory(initial: Option<&Path>, title: &str) -> Result<Option<PathBuf>, String> {
+    match pick_directory_portal(initial, title) {
+        Ok(selected) => Ok(selected),
+        Err(_) => pick_directory_cli(initial, title),
     }
 }
 
@@ -1758,7 +2738,7 @@ mod tests {
         Record {
             time,
             metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 42.)],
-            processes: vec![],
+            ..Default::default()
         }
     }
 
@@ -1808,8 +2788,7 @@ mod axis_tests {
             .into_iter()
             .map(|time| Record {
                 time,
-                metrics: vec![],
-                processes: vec![],
+                ..Default::default()
             })
             .collect();
         assert_eq!(nearest(&records, 149).unwrap().time, 100);
@@ -1883,8 +2862,8 @@ mod process_tests {
         .into_iter()
         .map(|(time, processes)| Record {
             time,
-            metrics: vec![],
             processes,
+            ..Default::default()
         })
         .collect();
         let average = process_average(&records, 1000, 2000);
@@ -1906,8 +2885,8 @@ mod process_tests {
         for i in 0..60 {
             let record = Record {
                 time: i * SECOND,
-                metrics: vec![],
                 processes: vec![process(1, 10, Some(1.))],
+                ..Default::default()
             };
             append(&dir, &record).unwrap();
         }
@@ -1942,15 +2921,15 @@ mod process_tests {
         // Old record with non-empty processes vec (capacity > 0)
         records.push_back(Record {
             time: 10 * SECOND,
-            metrics: vec![],
             processes: vec![process(1, 1, Some(5.0))],
+            ..Default::default()
         });
         // Recent records inside DETAIL at 1s intervals
         for s in 0..15 {
             records.push_back(Record {
                 time: now_t - 14 * SECOND + s * SECOND,
-                metrics: vec![],
                 processes: vec![process(2, 2, Some(s as f32))],
+                ..Default::default()
             });
         }
         compact_memory(&mut records, now_t);
@@ -1993,7 +2972,7 @@ mod process_tests {
         let empty_proc_record = Record {
             time: 3000,
             metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 5.0)],
-            processes: Vec::new(),
+            ..Default::default()
         };
         let serialized = serde_json::to_string(&empty_proc_record).unwrap();
         assert!(!serialized.contains("processes"));
@@ -2002,7 +2981,6 @@ mod process_tests {
 
         let compact_proc = Record {
             time: 4000,
-            metrics: vec![],
             processes: vec![Process {
                 pid: 9,
                 start: 10,
@@ -2015,6 +2993,7 @@ mod process_tests {
                 handles: None,
                 badges: 0,
             }],
+            ..Default::default()
         };
         let serialized_proc = serde_json::to_string(&compact_proc).unwrap();
         assert!(!serialized_proc.contains("\"gpu\""));
@@ -2029,7 +3008,6 @@ mod process_tests {
 
         let badged_record = Record {
             time: 5000,
-            metrics: vec![],
             processes: vec![Process {
                 pid: 10,
                 start: 20,
@@ -2042,6 +3020,7 @@ mod process_tests {
                 handles: None,
                 badges: ProcessBadges::ELEVATED | ProcessBadges::SERVICE,
             }],
+            ..Default::default()
         };
         let serialized_badged = serde_json::to_string(&badged_record).unwrap();
         assert!(serialized_badged.contains("\"badges\":129"));
@@ -2083,11 +3062,13 @@ mod process_tests {
             time: 100 * SECOND,
             metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 11.)],
             processes: vec![process(1, 1, Some(5.))],
+            ..Default::default()
         };
         let recent_record = Record {
             time: now_t - 10 * SECOND,
             metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 22.)],
             processes: vec![process(2, 2, Some(9.))],
+            ..Default::default()
         };
         append(&dir, &old_record).unwrap();
         append(&dir, &recent_record).unwrap();
@@ -2111,16 +3092,16 @@ mod process_tests {
         // Disk records at t=60s and t=120s (process 1 exits after t=60s, process 2 runs both)
         let d1 = Record {
             time: 60 * SECOND,
-            metrics: vec![],
             processes: vec![
                 process_with_gpu(1, 1, Some(20.), Some(10.)),
                 process_with_gpu(2, 2, Some(40.), Some(30.)),
             ],
+            ..Default::default()
         };
         let d2 = Record {
             time: 120 * SECOND,
-            metrics: vec![],
             processes: vec![process_with_gpu(2, 2, Some(60.), Some(50.))],
+            ..Default::default()
         };
         append(&dir, &d1).unwrap();
         append(&dir, &d2).unwrap();
@@ -2129,21 +3110,21 @@ mod process_tests {
         let in_mem = vec![
             Record {
                 time: 120 * SECOND,
-                metrics: vec![],
                 processes: vec![process_with_gpu(2, 2, Some(60.), Some(50.))],
+                ..Default::default()
             },
             Record {
                 time: 180 * SECOND,
-                metrics: vec![],
                 processes: vec![
                     process_with_gpu(2, 2, Some(20.), Some(10.)),
                     process_with_gpu(3, 3, Some(80.), Some(70.)),
                 ],
+                ..Default::default()
             },
             Record {
                 time: 240 * SECOND,
-                metrics: vec![],
                 processes: vec![process_with_gpu(3, 3, Some(40.), Some(30.))],
+                ..Default::default()
             },
         ];
 
@@ -2241,7 +3222,7 @@ mod process_tests {
             let record = Record {
                 time: t,
                 metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 25.0)],
-                processes: Vec::new(),
+                ..Default::default()
             };
             let w = writer.as_mut().unwrap();
             serde_json::to_writer(&mut *w, &record).unwrap();
@@ -2271,11 +3252,11 @@ mod process_tests {
 
         let d1 = Record {
             time: 60 * SECOND,
-            metrics: vec![],
             processes: vec![
                 process_with_gpu(1, 1, Some(90.), Some(10.)),
                 process_with_gpu(2, 2, Some(20.), Some(80.)),
             ],
+            ..Default::default()
         };
         append(&dir, &d1).unwrap();
 
@@ -2324,8 +3305,8 @@ mod process_tests {
             &dir,
             &Record {
                 time: 60 * SECOND,
-                metrics: vec![],
                 processes: vec![process_with_gpu(1, 1, Some(10.), None)],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2334,8 +3315,8 @@ mod process_tests {
             &dir,
             &Record {
                 time: 120 * SECOND,
-                metrics: vec![],
                 processes: vec![process_with_gpu(1, 1, Some(999.), None)],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2343,18 +3324,18 @@ mod process_tests {
         let in_mem = vec![
             Record {
                 time: 240 * SECOND,
-                metrics: vec![],
                 processes: vec![process_with_gpu(1, 1, Some(40.), None)],
+                ..Default::default()
             },
             Record {
                 time: 120 * SECOND,
-                metrics: vec![],
                 processes: vec![process_with_gpu(1, 1, Some(20.), None)],
+                ..Default::default()
             },
             Record {
                 time: 180 * SECOND,
-                metrics: vec![],
                 processes: vec![process_with_gpu(1, 1, Some(30.), None)],
+                ..Default::default()
             },
         ];
 
@@ -2480,6 +3461,8 @@ mod process_tests {
             max_processes_per_frame: Some(20),
             hot_detail_ms: 300 * SECOND,
             retention_ms: RETENTION,
+            retention_max_bytes: None,
+            rollup_after_ms: None,
         };
         let mut r = Record::from_sample_with_config(&s, 1000, true, &totals_only);
         record_gpu_metrics(
@@ -2750,7 +3733,7 @@ mod process_tests {
         let make_rec = |time: u64| Record {
             time,
             metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 1.0)],
-            processes: Vec::new(),
+            ..Default::default()
         };
 
         for sec in 0..=420u64 {
@@ -2795,7 +3778,7 @@ mod process_tests {
         let make_rec = |time: u64| Record {
             time,
             metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 12.0)],
-            processes: Vec::new(),
+            ..Default::default()
         };
         loaded_tx.send(vec![make_rec(10 * SECOND)]).unwrap();
 
@@ -2804,16 +3787,18 @@ mod process_tests {
             retention_ms: 48 * HOUR,
             ..HistoryRecordConfig::default()
         };
-        let retention_ms = Arc::new(AtomicU64::new(config.retention_ms));
+        let policy = Arc::new(RwLock::new(DiskPolicy::from(&config)));
         let mut history = History {
             records: VecDeque::new(),
             catalog: BTreeSet::new(),
             config,
-            retention_ms,
+            policy,
             dir: None,
             interner: NameInterner::default(),
             writer: None,
+            pending_appends: Arc::new(AtomicUsize::new(0)),
             initial: initial_rx,
+            initial_discarded: false,
             last_saved: None,
             last_compact: 0,
         };
@@ -2823,13 +3808,13 @@ mod process_tests {
         history.record(make_rec(20 * SECOND));
         assert_eq!(history.records.len(), 1);
         assert_eq!(history.records[0].time, 10 * SECOND);
-        assert_eq!(history.retention_ms.load(Ordering::Relaxed), 48 * HOUR);
+        assert_eq!(history.policy.read().unwrap().retention_ms, 48 * HOUR);
 
         history.set_config(HistoryRecordConfig {
             retention_ms: 72 * HOUR,
             ..history.config().clone()
         });
-        assert_eq!(history.retention_ms.load(Ordering::Relaxed), 72 * HOUR);
+        assert_eq!(history.policy.read().unwrap().retention_ms, 72 * HOUR);
     }
 
     #[test]
@@ -2872,5 +3857,192 @@ mod process_tests {
         let pids_enabled: HashSet<u32> = rec_with_io_gpu.processes.iter().map(|p| p.pid).collect();
         assert!(pids_enabled.contains(&201));
         assert!(pids_enabled.contains(&202));
+    }
+
+    #[test]
+    fn rollup_to_minute_preserves_average_peak_and_top_processes() {
+        let cpu = Metric::new(Group::Cpu, Kind::Usage, "");
+        let records = vec![
+            Record {
+                time: 60_000,
+                metrics: vec![(cpu.clone(), 20.0)],
+                processes: vec![
+                    process(1, 1, Some(10.0)),
+                    process(2, 2, Some(50.0)),
+                    process(3, 3, Some(5.0)),
+                ],
+                ..Default::default()
+            },
+            Record {
+                time: 65_000,
+                metrics: vec![(cpu.clone(), 80.0)],
+                processes: vec![process(1, 1, Some(40.0)), process(2, 2, Some(30.0))],
+                ..Default::default()
+            },
+            Record {
+                time: 120_000,
+                metrics: vec![(cpu.clone(), 10.0)],
+                processes: vec![process(1, 1, Some(15.0))],
+                ..Default::default()
+            },
+        ];
+
+        let rolled = rollup_records_to_minute(records, Some(2));
+        assert_eq!(rolled.len(), 2);
+        assert!(rolled[0].rolled_up);
+        assert_eq!(rolled[0].time, 60_000);
+        assert_eq!(rolled[0].value(&cpu), Some(50.0));
+        assert_eq!(rolled[0].peak_metrics[0].1, 80.0);
+        assert_eq!(rolled[0].processes.len(), 2);
+        // Top 2 processes kept with per-minute peak CPU: pid 2 (50%), pid 1 (40%).
+        assert_eq!(rolled[0].processes[0].pid, 2);
+        assert_eq!(rolled[0].processes[0].cpu, Some(50.0));
+        assert_eq!(rolled[0].processes[1].pid, 1);
+        assert_eq!(rolled[0].processes[1].cpu, Some(40.0));
+        assert_eq!(rolled[1].time, 120_000);
+        assert_eq!(rolled[1].value(&cpu), Some(10.0));
+    }
+
+    #[test]
+    fn cleanup_policy_enforces_time_and_space_limits_oldest_first() {
+        let dir = std::env::temp_dir().join(format!(
+            "argus-history-dual-limit-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        for h in [10u64, 20, 30, 40] {
+            let rec = Record {
+                time: h * HOUR + 1000,
+                metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 50.0)],
+                processes: vec![process(1, 1, Some(25.0))],
+                ..Default::default()
+            };
+            append(&dir, &rec).unwrap();
+        }
+        let one_size = fs::metadata(dir.join("30.jsonl")).unwrap().len();
+        let now_t = 40 * HOUR + 5000;
+
+        // Time limit removes hour 10 (older than 25h before hour 40);
+        // Space limit fits ~2 files so hour 20 is also removed, preserving hours 30 & 40.
+        cleanup_policy(
+            &dir,
+            now_t,
+            DiskPolicy {
+                retention_ms: 25 * HOUR,
+                retention_max_bytes: Some(one_size * 2 + 4),
+                rollup_after_ms: None,
+                max_processes_per_frame: Some(20),
+            },
+        );
+        let remaining: Vec<u64> = list_hour_files(&dir)
+            .into_iter()
+            .map(|(h, _, _)| h)
+            .collect();
+        assert_eq!(remaining, vec![30, 40]);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn storage_stats_and_estimates_and_file_uri_decoding() {
+        let dir =
+            std::env::temp_dir().join(format!("argus-history-stats-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        append(
+            &dir,
+            &Record {
+                time: 5 * HOUR + 10_000,
+                metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 12.0)],
+                processes: vec![process(1, 1, Some(10.0))],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        append(
+            &dir,
+            &Record {
+                time: 6 * HOUR + 20_000,
+                metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 18.0)],
+                processes: Vec::new(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let stats = scan_storage_stats(&dir);
+        assert_eq!(stats.file_count, 2);
+        assert_eq!(stats.earliest_ms, Some(5 * HOUR + 10_000));
+        assert!(stats.system_bytes > 0);
+        assert!(stats.process_bytes > 0);
+        assert_eq!(stats.system_bytes + stats.process_bytes, stats.total_bytes);
+
+        // Migrate to another dir and clear.
+        let dst =
+            std::env::temp_dir().join(format!("argus-history-stats-dst-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dst);
+        migrate_history_files(&dir, &dst).unwrap();
+        assert_eq!(list_hour_files(&dir).len(), 0);
+        assert_eq!(list_hour_files(&dst).len(), 2);
+        clear_directory_history(&dst).unwrap();
+        assert_eq!(list_hour_files(&dst).len(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&dst).unwrap();
+
+        // Capacity & retention estimates.
+        let defaults = HistorySettings::default();
+        let daily_all = estimate_daily_bytes(&defaults, HardwareCounts::default());
+        let minimal = HistorySettings {
+            processor_details: false,
+            sensors: false,
+            memory_details: false,
+            system_counts: false,
+            per_disk: false,
+            per_nic: false,
+            per_gpu: false,
+            battery_details: false,
+            process_disk_io: false,
+            process_gpu_and_counts: false,
+            max_processes_per_frame: Some(0),
+            ..defaults.clone()
+        };
+        let daily_min = estimate_daily_bytes(&minimal, HardwareCounts::default());
+        assert!(daily_all > daily_min);
+
+        let est_time = estimate_retention(&minimal, daily_min);
+        assert!(matches!(
+            est_time,
+            RetentionEstimate::TimeLimited { days: 7, .. }
+        ));
+
+        let tight_space = HistorySettings {
+            retention_days: Some(365),
+            retention_max_mb: Some(100),
+            ..defaults
+        };
+        let est_space = estimate_retention(&tight_space, daily_all);
+        assert!(matches!(est_space, RetentionEstimate::SpaceLimited { .. }));
+
+        let unlimited = HistorySettings {
+            retention_days: None,
+            retention_max_mb: None,
+            ..minimal
+        };
+        assert!(matches!(
+            estimate_retention(&unlimited, daily_min),
+            RetentionEstimate::Unlimited { .. }
+        ));
+
+        // URI decoding with percent-encoded UTF-8 & spaces.
+        assert_eq!(
+            decode_file_uri("file:///tmp/argus%20history/%E6%95%B0%E6%8D%AE"),
+            Some(PathBuf::from("/tmp/argus history/数据"))
+        );
+        assert_eq!(
+            decode_file_uri("file://localhost/var/tmp/hist"),
+            Some(PathBuf::from("/var/tmp/hist"))
+        );
+        assert_eq!(decode_file_uri("https://example.com/a"), None);
     }
 }

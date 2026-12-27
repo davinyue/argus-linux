@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     chart::chart_line,
     network::{
-        Adapter, Point, bit_rate, byte_rate, link_speed, link_speed_per_direction, scale_ceiling,
+        Adapter, Point, byte_rate, link_speed, link_speed_per_direction, rate_pair, scale_ceiling,
     },
 };
 use gpui::{Bounds, ClipboardItem, Pixels, relative};
@@ -62,9 +62,9 @@ fn split_rate(value: Option<f64>) -> (String, String, Option<String>) {
     let Some(bytes) = value else {
         return ("—".into(), String::new(), None);
     };
-    let primary = byte_rate(bytes);
+    let (primary, secondary) = rate_pair(bytes);
     let (number, unit) = primary.split_once(' ').unwrap_or((&primary, ""));
-    (number.to_owned(), unit.to_owned(), Some(bit_rate(bytes)))
+    (number.to_owned(), unit.to_owned(), Some(secondary))
 }
 
 fn rate_stat(name: String, value: Option<f64>) -> gpui::Div {
@@ -172,9 +172,10 @@ impl Monitor {
         let Some(bytes) = value else {
             return "—".into();
         };
+        let (primary, secondary) = rate_pair(bytes);
         label(&self.perf["withAlt"])
-            .replace("{value}", &byte_rate(bytes))
-            .replace("{alt}", &bit_rate(bytes))
+            .replace("{value}", &primary)
+            .replace("{alt}", &secondary)
     }
 
     fn copyable_address(
@@ -369,7 +370,7 @@ impl Monitor {
             } else {
                 label(&self.perf["chart"]["ago"]).replace(
                     "{seconds}",
-                    &((59 - slot) as u64 * self.interval).to_string(),
+                    &crate::units::format_interval_seconds((59 - slot) as u64 * self.interval_ms),
                 )
             };
             graph = graph.child(

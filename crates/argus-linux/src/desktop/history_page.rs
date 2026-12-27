@@ -3216,8 +3216,7 @@ mod tests {
             .iter()
             .map(|&time| h::Record {
                 time,
-                metrics: Vec::new(),
-                processes: Vec::new(),
+                ..Default::default()
             })
             .collect()
     }

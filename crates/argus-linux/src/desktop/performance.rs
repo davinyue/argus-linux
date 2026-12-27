@@ -106,17 +106,21 @@ impl Monitor {
                     .join("   ");
             }
             1 => {
-                m.model = format!("{:.1} GiB", s.capacity as f64 / 1048576.);
+                let style = crate::units::byte_unit();
+                let base = style.base();
+                let cap_gb = (s.capacity as f64 * 1024.0) / (base * base * base);
+                let used_gb = (s.memory_kib as f64 * 1024.0) / (base * base * base);
+                m.model = format!("{cap_gb:.1} {}", style.gb_symbol());
                 m.sub = format!("{}%", m.value);
-                m.value = format!("{:.1}", s.memory_kib as f64 / 1048576.);
+                m.value = format!("{used_gb:.1}");
                 m.unit = format!("/ {}", m.model);
             }
             2 | 3 => {
                 let j = (i - 2) * 2;
                 let (a, b) = if i == 3 {
                     (
-                        s.rates[j].map_or_else(|| "—".into(), crate::network::byte_rate),
-                        s.rates[j + 1].map_or_else(|| "—".into(), crate::network::byte_rate),
+                        s.rates[j].map_or_else(|| "—".into(), crate::network::primary_rate),
+                        s.rates[j + 1].map_or_else(|| "—".into(), crate::network::primary_rate),
                     )
                 } else {
                     (rate(s.rates[j]), rate(s.rates[j + 1]))
@@ -390,11 +394,11 @@ impl Monitor {
                 let rx_text = nic
                     .point
                     .rx
-                    .map_or_else(|| "—".into(), crate::network::byte_rate);
+                    .map_or_else(|| "—".into(), crate::network::primary_rate);
                 let tx_text = nic
                     .point
                     .tx
-                    .map_or_else(|| "—".into(), crate::network::byte_rate);
+                    .map_or_else(|| "—".into(), crate::network::primary_rate);
                 let sub = label(&self.perf["network"]["sub"])
                     .replace("{rx}", &rx_text)
                     .replace("{tx}", &tx_text);
@@ -832,7 +836,7 @@ impl Metric {
                 .last()
                 .copied()
                 .flatten()
-                .map_or_else(|| "—".into(), crate::network::byte_rate);
+                .map_or_else(|| "—".into(), crate::network::primary_rate);
             let (n, u) = rate_now.split_once(' ').unwrap_or(("—", ""));
             self.value = n.to_owned();
             self.unit = u.to_owned();

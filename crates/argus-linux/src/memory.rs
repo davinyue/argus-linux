@@ -135,9 +135,12 @@ impl Inventory {
     }
     pub fn title(&self, total: u64) -> String {
         if self.installed > 0 {
-            format!("{:.0} GiB {}", self.installed as f64 / 1048576., self.kind)
+            let style = crate::units::byte_unit();
+            let base = style.base();
+            let gb = (self.installed as f64 * 1024.0) / (base * base * base);
+            format!("{gb:.0} {} {}", style.gb_symbol(), self.kind)
         } else {
-            format!("{:.1} GiB", total as f64 / 1048576.)
+            crate::units::format_kib_gb(total)
         }
     }
 }

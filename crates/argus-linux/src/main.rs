@@ -60,6 +60,8 @@ mod taskmgr_shortcut;
 mod thresholds;
 #[cfg(target_os = "linux")]
 mod tray;
+#[cfg(target_os = "linux")]
+mod units;
 
 #[cfg(target_os = "linux")]
 fn main() {

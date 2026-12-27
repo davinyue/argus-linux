@@ -28,6 +28,8 @@ pub struct Hardware {
     pub uptime: String,
     pub cached: String,
     pub slab: String,
+    pub cached_kib: Option<u64>,
+    pub slab_kib: Option<u64>,
     pub handles: String,
 }
 fn read(path: impl AsRef<Path>) -> String {
@@ -271,17 +273,19 @@ impl Hardware {
             seconds / 60 % 60,
             seconds % 60
         );
-        let size = |key: &str| {
-            unit(
-                mem.lines()
-                    .find_map(|l| l.strip_prefix(key))
-                    .and_then(|v| v.split_whitespace().next()?.parse::<f64>().ok())
-                    .map(|v| v / 1048576.),
-                "GiB",
-            )
+        let kib = |key: &str| {
+            mem.lines()
+                .find_map(|l| l.strip_prefix(key))
+                .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
         };
-        h.cached = size("Cached:");
-        h.slab = size("Slab:");
+        h.cached_kib = kib("Cached:");
+        h.slab_kib = kib("Slab:");
+        h.cached = h
+            .cached_kib
+            .map_or_else(|| "—".into(), crate::units::format_kib_gb);
+        h.slab = h
+            .slab_kib
+            .map_or_else(|| "—".into(), crate::units::format_kib_gb);
         h.handles = read("/proc/sys/fs/file-nr")
             .split_whitespace()
             .next()

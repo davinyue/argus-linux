@@ -130,7 +130,7 @@ struct Monitor {
     gpus: std::collections::BTreeMap<String, Vec<crate::gpu::Point>>,
     gpu_details: bool,
     gpu_ui: gpu_page::GpuPage,
-    interval: u64,
+    interval_ms: u64,
     config: &'static serde_json::Value,
     selected: Option<(u32, u64)>,
     trace: Vec<[Option<f64>; 2]>,
@@ -191,6 +191,10 @@ struct Monitor {
     component_history:
         std::collections::VecDeque<std::collections::BTreeMap<crate::components::Metric, f64>>,
     window_open: bool,
+    window_minimized: bool,
+    hidden_since: Option<Instant>,
+    memory_released_while_hidden: bool,
+    sample_wake_gen: u64,
     window_size: Size<gpui::Pixels>,
 }
 
@@ -328,6 +332,9 @@ impl Monitor {
             app_settings.mono_font.as_deref(),
         );
         crate::settings::sync_kernel_sensors_enabled(app_settings.kernel_sensors_enabled);
+        crate::units::sync(app_settings.byte_unit, app_settings.network_speed_unit);
+        let initial_interval_ms = app_settings.refresh_interval_ms;
+        let history_store = crate::history::History::new_with_settings(&app_settings.history);
         let shell = crate::i18n::value(LocaleFile::Shell);
         let common = crate::i18n::value(LocaleFile::Common);
         let sample = Arc::new(Sample::default());
@@ -452,20 +459,31 @@ impl Monitor {
                         break;
                     }
                 }
-                let Ok(delay) = view.update(cx, |this, _| {
-                    if this.component_settings.desktop || this.component_settings.taskbar.enabled {
-                        1
-                    } else if this.window_open {
-                        this.interval
-                    } else {
-                        this.component_settings.background_seconds
-                    }
+                let Ok((delay_ms, start_gen)) = view.update(cx, |this, cx| {
+                    this.check_hidden_memory_release(cx);
+                    (this.effective_sample_interval_ms(), this.sample_wake_gen)
                 }) else {
                     break;
                 };
-                cx.background_executor()
-                    .timer(Duration::from_secs(delay))
-                    .await;
+                let deadline = Instant::now() + Duration::from_millis(delay_ms);
+                loop {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let slice = remaining.min(Duration::from_millis(500));
+                    cx.background_executor().timer(slice).await;
+                    let Ok(wake_early) = view.update(cx, |this, cx| {
+                        this.check_hidden_memory_release(cx);
+                        this.sample_wake_gen != start_gen
+                            || this.effective_sample_interval_ms() < delay_ms
+                    }) else {
+                        return;
+                    };
+                    if wake_early {
+                        break;
+                    }
+                }
             }
         })
         .detach();
@@ -711,7 +729,7 @@ impl Monitor {
             page: Page::from(app_settings.default_page),
             is_root: crate::services::is_root(),
             history: Vec::new(),
-            history_store: crate::history::History::new(),
+            history_store,
             history_ui: Default::default(),
             disks: Default::default(),
             nics: Default::default(),
@@ -730,7 +748,7 @@ impl Monitor {
             gpus: Default::default(),
             gpu_details: false,
             gpu_ui: Default::default(),
-            interval: 1,
+            interval_ms: initial_interval_ms,
             config,
             columns,
             services_l10n,
@@ -789,12 +807,70 @@ impl Monitor {
             taskbar_fallback_panel_height: None,
             component_history: Default::default(),
             window_open: false,
+            window_minimized: false,
+            hidden_since: None,
+            memory_released_while_hidden: false,
+            sample_wake_gen: 0,
             window_size: size(px(1000.), px(678.)),
+        }
+    }
+
+    pub(super) fn effective_sample_interval_ms(&self) -> u64 {
+        if self.component_settings.desktop || self.component_settings.taskbar.enabled {
+            1000
+        } else if !self.window_open {
+            self.component_settings
+                .background_seconds
+                .saturating_mul(1000)
+                .max(500)
+        } else if self.window_minimized {
+            self.app_settings
+                .minimized_refresh_seconds
+                .saturating_mul(1000)
+                .max(500)
+        } else {
+            self.interval_ms.max(500)
+        }
+    }
+
+    pub(super) fn set_refresh_interval_ms(
+        &mut self,
+        ms: u64,
+        persist: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !crate::settings::REFRESH_INTERVAL_MS_OPTIONS.contains(&ms) {
+            return;
+        }
+        let changed = self.interval_ms != ms;
+        if changed {
+            self.interval_ms = ms;
+            self.sample_wake_gen = self.sample_wake_gen.wrapping_add(1);
+            self.history.clear();
+            self.cpu_ui.clear();
+            self.disks.clear();
+            self.nics.clear();
+            self.gpus.clear();
+            self.network_hover = None;
+            self.gpu_ui.clear_transient();
+            self.trace.clear();
+        }
+        if persist && self.app_settings.refresh_interval_ms != ms {
+            let mut next = self.app_settings.clone();
+            next.refresh_interval_ms = ms;
+            self.save_app_settings(next);
+        }
+        if changed || persist {
+            cx.notify();
         }
     }
 
     fn on_window_shown(&mut self, cx: &mut Context<Self>) {
         self.window_open = true;
+        self.window_minimized = false;
+        self.hidden_since = None;
+        self.memory_released_while_hidden = false;
+        self.sample_wake_gen = self.sample_wake_gen.wrapping_add(1);
         if self.health.is_empty() && !self.sample.hw.disks.is_empty() && !self.paused {
             self.refresh_health(cx);
         }
@@ -826,6 +902,7 @@ impl Monitor {
             Page::Settings => {
                 self.refresh_settings_autostart();
                 self.refresh_permissions_status(cx);
+                self.refresh_history_storage_stats(cx);
             }
             Page::Connections
                 if !self.connections_ui.snapshot.loaded
@@ -963,28 +1040,7 @@ impl Monitor {
         }
     }
 
-    fn on_window_hidden(&mut self, cx: &mut Context<Self>) {
-        if self.page == Page::Settings {
-            self.commit_settings_number_input(cx);
-        }
-        self.window_open = false;
-        self.held_modifiers = Modifiers::default();
-        self.release_ctrl_pause();
-        self.pending_sample = None;
-        self.run_task_modal = None;
-        self.global_hotkey.set_suspended(false);
-        self.blur_search();
-        self.held = false;
-        self.scrollbar_held.set(false);
-        self.menu = false;
-        self.process_context_menu = None;
-        self.cpu_ui.menu = None;
-        self.gpu_ui.clear_transient();
-        self.services_ui.clear_transient();
-        self.startup_ui.clear_transient();
-        self.connections_ui.clear_transient();
-        self.components_ui.clear_transient();
-        self.settings_ui.clear_transient();
+    fn release_hidden_memory_caches(&mut self, cx: &mut Context<Self>) {
         self.services_ui.release_caches();
         self.startup_ui.release_caches();
         self.connections_ui.release_caches();
@@ -1006,6 +1062,82 @@ impl Monitor {
         self.icon_cache
             .update(cx, |cache, cx| cache.trim_to(keep, cx));
         crate::memory_tuning::trim_now();
+        self.memory_released_while_hidden = true;
+    }
+
+    fn check_hidden_memory_release(&mut self, cx: &mut Context<Self>) {
+        if self.window_open && !self.window_minimized {
+            return;
+        }
+        if self.memory_released_while_hidden {
+            return;
+        }
+        let Some(minutes) = self.app_settings.hide_release_memory_minutes else {
+            return;
+        };
+        let Some(since) = self.hidden_since else {
+            return;
+        };
+        if since.elapsed() >= Duration::from_secs(u64::from(minutes).saturating_mul(60)) {
+            self.release_hidden_memory_caches(cx);
+        }
+    }
+
+    fn on_window_minimized(&mut self, cx: &mut Context<Self>) {
+        if !self.window_open || self.window_minimized {
+            return;
+        }
+        self.window_minimized = true;
+        if self.hidden_since.is_none() {
+            self.hidden_since = Some(Instant::now());
+            self.memory_released_while_hidden = false;
+        }
+        if self.app_settings.hide_release_memory_minutes == Some(0) {
+            self.release_hidden_memory_caches(cx);
+        }
+    }
+
+    fn on_window_restored(&mut self, cx: &mut Context<Self>) {
+        if !self.window_minimized {
+            return;
+        }
+        self.window_minimized = false;
+        self.hidden_since = None;
+        self.memory_released_while_hidden = false;
+        self.sample_wake_gen = self.sample_wake_gen.wrapping_add(1);
+        cx.notify();
+    }
+
+    fn on_window_hidden(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Settings {
+            self.commit_settings_number_input(cx);
+        }
+        self.window_open = false;
+        self.window_minimized = false;
+        if self.hidden_since.is_none() {
+            self.hidden_since = Some(Instant::now());
+            self.memory_released_while_hidden = false;
+        }
+        self.held_modifiers = Modifiers::default();
+        self.release_ctrl_pause();
+        self.pending_sample = None;
+        self.run_task_modal = None;
+        self.global_hotkey.set_suspended(false);
+        self.blur_search();
+        self.held = false;
+        self.scrollbar_held.set(false);
+        self.menu = false;
+        self.process_context_menu = None;
+        self.cpu_ui.menu = None;
+        self.gpu_ui.clear_transient();
+        self.services_ui.clear_transient();
+        self.startup_ui.clear_transient();
+        self.connections_ui.clear_transient();
+        self.components_ui.clear_transient();
+        self.settings_ui.clear_transient();
+        if self.app_settings.hide_release_memory_minutes == Some(0) {
+            self.release_hidden_memory_caches(cx);
+        }
     }
 
     pub(super) fn remember_window_size(&mut self, window: &Window) {
@@ -1099,18 +1231,14 @@ impl SearchCaret {
 }
 
 fn rate(n: Option<f64>) -> String {
-    match n {
-        None => "—".into(),
-        Some(v) if v >= 1_000_000. => format!("{:.1} MB/s", v / 1e6).replace(".0 MB", " MB"),
-        Some(v) => format!("{:.0} KB/s", v / 1000.),
-    }
+    n.map_or_else(|| "—".into(), crate::units::format_byte_rate)
 }
 fn number(n: Option<u64>) -> String {
     n.map_or_else(|| "—".into(), |v| v.to_string())
 }
 fn memory(row: &Row) -> String {
     row.rss_kib
-        .map_or_else(|| "—".into(), |v| format!("{:.1} MiB", v as f64 / 1024.))
+        .map_or_else(|| "—".into(), crate::units::format_kib_mb)
 }
 fn horizontal() -> gpui::Div {
     div().flex().items_center()
@@ -2582,6 +2710,7 @@ impl Monitor {
         } else if page == Page::Settings {
             self.refresh_settings_autostart();
             self.refresh_permissions_status(cx);
+            self.refresh_history_storage_stats(cx);
         }
         cx.notify();
     }
@@ -5366,6 +5495,17 @@ fn show_or_open_main_window(
                     }
                 })
                 .detach();
+                let monitor_for_vis = cx.entity().downgrade();
+                window
+                    .observe_window_visibility(move |visibility, _window, cx| {
+                        if let Some(view) = monitor_for_vis.upgrade() {
+                            view.update(cx, |this, cx| match visibility {
+                                gpui::WindowVisibility::Hidden => this.on_window_minimized(cx),
+                                gpui::WindowVisibility::Visible => this.on_window_restored(cx),
+                            });
+                        }
+                    })
+                    .detach();
                 m.on_window_shown(cx);
                 m.focus.clone().focus(window, cx);
             });

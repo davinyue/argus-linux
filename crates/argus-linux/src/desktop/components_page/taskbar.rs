@@ -2162,6 +2162,7 @@ fn format_rate_values(
     reading: &c::Reading,
     recent: &[c::Reading],
     settings: &TaskbarSettings,
+    is_network: bool,
 ) -> Option<(String, String)> {
     let (a, b) = reading.rates?;
     let format = settings.format;
@@ -2193,28 +2194,81 @@ fn format_rate_values(
     } else {
         (a, b)
     };
+    let use_bits = is_network
+        && crate::units::network_speed_unit() == crate::units::NetworkSpeedUnit::BitsPerSecond;
+    let byte_style = crate::units::byte_unit();
     let rate = |v: f64| {
         let v = if v.is_finite() && v >= 0. { v } else { 0. };
-        if format == TaskFormat::Custom {
-            let (value, unit) = if v >= 1e9 {
-                (v / 1e9, if compact { "G" } else { " GB/s" })
-            } else if v >= 1e6 {
-                (v / 1e6, if compact { "M" } else { " MB/s" })
+        if use_bits {
+            let bits = v * 8.0;
+            if format == TaskFormat::Custom {
+                let (value, unit) = if bits >= 1e9 {
+                    (bits / 1e9, if compact { "Gb" } else { " Gbps" })
+                } else if bits >= 1e6 {
+                    (bits / 1e6, if compact { "Mb" } else { " Mbps" })
+                } else {
+                    (bits / 1e3, if compact { "Kb" } else { " Kbps" })
+                };
+                return format!("{value:.decimals$}{unit}");
+            }
+            if compact {
+                if bits >= 1e9 {
+                    format!("{:.2}Gb", bits / 1e9)
+                } else if bits >= 1e6 {
+                    format!("{:.1}Mb", bits / 1e6)
+                } else {
+                    format!("{:.0}Kb", bits / 1e3)
+                }
             } else {
-                (v / 1e3, if compact { "K" } else { " KB/s" })
-            };
-            return format!("{value:.decimals$}{unit}");
-        }
-        if compact {
-            if v >= 1_000_000_000. {
-                format!("{:.2}G", v / 1e9)
-            } else if v >= 1_000_000. {
-                format!("{:.1}M", v / 1e6)
-            } else {
-                format!("{:.0}K", v / 1e3)
+                crate::units::format_bit_rate(v)
             }
         } else {
-            c::super_rate(v)
+            let base = byte_style.base();
+            let k = base;
+            let m = k * base;
+            let g = m * base;
+            if format == TaskFormat::Custom {
+                let (value, unit) = if v >= g {
+                    (
+                        v / g,
+                        if compact {
+                            byte_style.compact_symbol(3).to_owned()
+                        } else {
+                            format!(" {}", byte_style.rate_symbol(3))
+                        },
+                    )
+                } else if v >= m {
+                    (
+                        v / m,
+                        if compact {
+                            byte_style.compact_symbol(2).to_owned()
+                        } else {
+                            format!(" {}", byte_style.rate_symbol(2))
+                        },
+                    )
+                } else {
+                    (
+                        v / k,
+                        if compact {
+                            byte_style.compact_symbol(1).to_owned()
+                        } else {
+                            format!(" {}", byte_style.rate_symbol(1))
+                        },
+                    )
+                };
+                return format!("{value:.decimals$}{unit}");
+            }
+            if compact {
+                if v >= g {
+                    format!("{:.2}{}", v / g, byte_style.compact_symbol(3))
+                } else if v >= m {
+                    format!("{:.1}{}", v / m, byte_style.compact_symbol(2))
+                } else {
+                    format!("{:.0}{}", v / k, byte_style.compact_symbol(1))
+                }
+            } else {
+                crate::units::format_byte_rate_with(v, byte_style)
+            }
         }
     };
     Some((rate(a), rate(b)))
@@ -2324,7 +2378,9 @@ fn format_reading(
     let Some(r) = reading else {
         return "—".into();
     };
-    if let Some((top_val, bot_val)) = format_rate_values(r, recent, settings) {
+    if let Some((top_val, bot_val)) =
+        format_rate_values(r, recent, settings, metric.group() == "network")
+    {
         let (first, second) = if metric.group() == "disk" {
             ("R", "W")
         } else {
@@ -2385,6 +2441,7 @@ fn compact_suffix(text: &str) -> String {
     text.replace(" °C", "°C")
         .replace(" MHz", "M")
         .replace(" GiB", "G")
+        .replace(" GB", "G")
         .replace(" W", "W")
         .replace(" RPM", "R")
 }
@@ -2417,7 +2474,7 @@ fn task_items(m: &Monitor) -> Vec<TaskItem> {
             let rate_pair = if metric.kind.ends_with(".rate") {
                 let (top_val, bottom_val) = reading
                     .as_ref()
-                    .and_then(|r| format_rate_values(r, &recent, s))
+                    .and_then(|r| format_rate_values(r, &recent, s, metric.group() == "network"))
                     .unwrap_or_else(|| ("—".into(), "—".into()));
                 let (first, second) = if metric.group() == "disk" {
                     ("R", "W")
@@ -5732,13 +5789,13 @@ plugin=org.kde.plasma.digitalclock
             device: String::new(),
         };
         let reading = c::Reading {
-            value: 3000.,
+            value: 3072.,
             text: "↓ 1 KB/s  ↑ 2 KB/s".into(),
             fraction: None,
-            rates: Some((1000., 2000.)),
+            rates: Some((1024., 2048.)),
         };
         let mut next = reading.clone();
-        next.rates = Some((3000., 4000.));
+        next.rates = Some((3072., 4096.));
         assert_eq!(
             format_reading(
                 &metric,
@@ -5778,11 +5835,12 @@ plugin=org.kde.plasma.digitalclock
             "↓ 1.00K ↑ 2.00K"
         );
 
+        let gib = 1024.0 * 1024.0 * 1024.0;
         let gbps = c::Reading {
-            value: 3_500_000_000.,
+            value: 3.5 * gib,
             text: String::new(),
             fraction: None,
-            rates: Some((1_500_000_000., 2_000_000_000.)),
+            rates: Some((1.5 * gib, 2.0 * gib)),
         };
         assert_eq!(
             format_reading(&metric, Some(&gbps), &[], &TaskbarSettings::default()),

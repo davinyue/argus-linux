@@ -432,7 +432,7 @@ pub fn groups(s: &Sample) -> Vec<Group> {
             "memory",
             "",
             tr("memory").into(),
-            format!("{:.1} GiB", s.capacity as f64 / 1048576.),
+            crate::units::format_kib_gb(s.capacity),
             &["usage", "used"],
         ),
     ];
@@ -543,16 +543,24 @@ pub fn metric_label(m: &Metric) -> &'static str {
 pub fn reading(m: &Metric, s: &Sample) -> Option<Reading> {
     let gpu = || s.hw.gpus.iter().find(|g| g.id == m.device);
     let disk = || s.hw.disks.get(&m.device);
-    let rate_pair = |a: Option<f64>, b: Option<f64>, first: &str, second: &str| {
-        let a = a.filter(|v| v.is_finite() && *v >= 0.)?;
-        let b = b.filter(|v| v.is_finite() && *v >= 0.)?;
-        Some(Reading {
-            value: a + b,
-            text: format!("{first} {}  {second} {}", super_rate(a), super_rate(b)),
-            fraction: None,
-            rates: Some((a, b)),
-        })
-    };
+    let rate_pair =
+        |a: Option<f64>, b: Option<f64>, first: &str, second: &str, is_network: bool| {
+            let a = a.filter(|v| v.is_finite() && *v >= 0.)?;
+            let b = b.filter(|v| v.is_finite() && *v >= 0.)?;
+            let fmt = |v| {
+                if is_network {
+                    crate::units::format_network_rate(v)
+                } else {
+                    crate::units::format_byte_rate(v)
+                }
+            };
+            Some(Reading {
+                value: a + b,
+                text: format!("{first} {}  {second} {}", fmt(a), fmt(b)),
+                fraction: None,
+                rates: Some((a, b)),
+            })
+        };
     match m.kind.as_str() {
         "cpu.usage" => numeric(s.cpu, "%", true),
         "cpu.temperature" => numeric(
@@ -584,12 +592,18 @@ pub fn reading(m: &Metric, s: &Sample) -> Option<Reading> {
             "%",
             true,
         ),
-        "memory.used" => numeric_decimals(
-            (s.capacity > 0).then(|| s.memory_kib as f64 / 1048576.),
-            1,
-            " GiB",
-            false,
-        ),
+        "memory.used" => {
+            let style = crate::units::byte_unit();
+            let gb_suffix = format!(" {}", style.gb_symbol());
+            let base = style.base();
+            let div = base * base * base;
+            numeric_decimals(
+                (s.capacity > 0).then(|| (s.memory_kib as f64 * 1024.0) / div),
+                1,
+                &gb_suffix,
+                false,
+            )
+        }
         "gpu.usage" => numeric(gpu()?.point.util, "%", true),
         "gpu.temperature" => numeric(gpu()?.temperature, " °C", false),
         "gpu.frequency" => numeric(gpu()?.clock_mhz, " MHz", false),
@@ -598,21 +612,25 @@ pub fn reading(m: &Metric, s: &Sample) -> Option<Reading> {
         "gpu.vram" => {
             let g = gpu()?;
             let used = g.point.dedicated_used?;
-            let mut r = numeric_decimals(Some(used as f64 / 1073741824.), 1, " GiB", false)?;
+            let style = crate::units::byte_unit();
+            let gb_suffix = format!(" {}", style.gb_symbol());
+            let base = style.base();
+            let div = base * base * base;
+            let mut r = numeric_decimals(Some(used as f64 / div), 1, &gb_suffix, false)?;
             r.fraction = (g.dedicated_total > 0)
                 .then(|| (used as f64 / g.dedicated_total as f64).clamp(0., 1.));
             Some(r)
         }
         "disk.rate" => {
             let p = disk()?.point;
-            rate_pair(p.read, p.write, "R", "W")
+            rate_pair(p.read, p.write, "R", "W", false)
         }
         "disk.active" => numeric(disk()?.point.active, "%", true),
         "disk.temperature" => numeric(disk()?.temp, " °C", false),
-        "network.rate" if m.device.is_empty() => rate_pair(s.rates[2], s.rates[3], "↓", "↑"),
+        "network.rate" if m.device.is_empty() => rate_pair(s.rates[2], s.rates[3], "↓", "↑", true),
         "network.rate" => {
             let p = s.hw.nics.iter().find(|n| n.name == m.device)?.point;
-            rate_pair(p.rx, p.tx, "↓", "↑")
+            rate_pair(p.rx, p.tx, "↓", "↑", true)
         }
         "battery.charge" => numeric(s.hw.battery, "%", true),
         "other.uptime" => Some(Reading {

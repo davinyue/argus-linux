@@ -41,15 +41,7 @@ fn text(p: impl AsRef<Path>) -> String {
 fn size(p: &Path) -> String {
     text(p.join("size"))
         .parse::<u64>()
-        .map(|n| {
-            if n < 2048 {
-                format!("{} B", n * 512)
-            } else if n < 2097152 {
-                format!("{:.1} MiB", n as f64 / 2048.)
-            } else {
-                format!("{:.1} GiB", n as f64 / 2097152.)
-            }
-        })
+        .map(|n| crate::units::format_bytes(n as f64 * 512.0))
         .unwrap_or("—".into())
 }
 fn prop(data: &str, k: &str) -> String {

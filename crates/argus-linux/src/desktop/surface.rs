@@ -86,6 +86,20 @@ pub(super) fn glyph_colored(id: &str, size: f32, color: u32) -> gpui::Svg {
         "components_nav" => "M4 4H10V10H4ZM14 4H20V10H14ZM4 14H10V20H4ZM14 17H20M17 14V20",
         "settings_nav" => "M4 6H20M4 12H20M4 18H20M9 4V8M15 10V14M10 16V20",
         "about_nav" => "M12 21A9 9 0 1 0 12 3A9 9 0 1 0 12 21ZM12 11V16M12 8H12.01",
+        "stopwatch" => "M10 2H14M12 14L15 11M12 21A8 8 0 1 0 12 5A8 8 0 1 0 12 21Z",
+        "minimize_arrows" => "M4 14H10V20M20 10H14V4M14 10L21 3M3 21L10 14",
+        "binary_bytes" => {
+            "M6 4A2 3 0 1 0 6 10A2 3 0 1 0 6 4ZM14 4H16V10M14 10H18M5 14H7V20M5 20H9M16 14A2 3 0 1 0 16 20A2 3 0 1 0 16 14Z"
+        }
+        "arrows_up_down" => "M7 20V4M7 4L3 8M7 4L11 8M17 4V20M17 20L13 16M17 20L21 16",
+        "layers" => "M12 3L2 8.5L12 14L22 8.5L12 3ZM2 13.5L12 19L22 13.5M2 17.5L12 23L22 17.5",
+        "calendar" => {
+            "M4 5H20Q21 5 21 6V20Q21 21 20 21H4Q3 21 3 20V6Q3 5 4 5ZM16 2V6M8 2V6M3 10H21"
+        }
+        "chart_line" => "M3 3V20H21M7 15L11 10L15 13L20 7",
+        "database" => {
+            "M4 6A8 3 0 1 0 20 6A8 3 0 1 0 4 6ZM4 6V18A8 3 0 0 0 20 18V6M4 12A8 3 0 0 0 20 12"
+        }
         _ => "M3 3H21V21H3ZM3 8H21M7 12H13M7 16H17",
     };
     gpui::svg()
@@ -330,11 +344,11 @@ impl Monitor {
             ),
             (
                 label(&self.common["resource"]["memory"]),
-                format!("{:.1} GiB", self.sample.capacity as f64 / 1048576.),
+                crate::units::format_kib_gb(self.sample.capacity),
                 format!(
-                    "{:.1} GiB  /  {:.1} GiB",
-                    self.sample.memory_kib as f64 / 1048576.,
-                    self.sample.capacity as f64 / 1048576.
+                    "{}  /  {}",
+                    crate::units::format_kib_gb(self.sample.memory_kib),
+                    crate::units::format_kib_gb(self.sample.capacity)
                 ),
                 1,
             ),
@@ -1274,6 +1288,12 @@ impl Monitor {
         let p = theme::palette();
         let t = &self.shell["status"];
         let h = &self.sample.hw;
+        let cached_text = h
+            .cached_kib
+            .map_or_else(|| h.cached.clone(), crate::units::format_kib);
+        let slab_text = h
+            .slab_kib
+            .map_or_else(|| h.slab.clone(), crate::units::format_kib);
         horizontal()
             .h(theme::spx(31.))
             .flex_shrink_0()
@@ -1295,8 +1315,8 @@ impl Monitor {
                 self.threads(),
                 h.handles,
                 label(&t["cached"]),
-                h.cached,
-                h.slab,
+                cached_text,
+                slab_text,
                 label(&t["uptime"]),
                 h.uptime
             )))
@@ -1318,23 +1338,19 @@ impl Monitor {
                     .px_2()
                     .child(format!(
                         "●  {}  ⌄",
-                        label(&t["interval"]).replace("{seconds}", &self.interval.to_string())
+                        label(&t["interval"]).replace(
+                            "{seconds}",
+                            &crate::units::format_interval_seconds(self.interval_ms)
+                        )
                     ))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.interval = match this.interval {
-                            1 => 2,
-                            2 => 5,
-                            _ => 1,
+                        let next = match this.interval_ms {
+                            500 => 1000,
+                            1000 => 2000,
+                            2000 => 5000,
+                            _ => 500,
                         };
-                        this.history.clear();
-                        this.cpu_ui.clear();
-                        this.disks.clear();
-                        this.nics.clear();
-                        this.gpus.clear();
-                        this.network_hover = None;
-                        this.gpu_ui.clear_transient();
-                        this.trace.clear();
-                        cx.notify();
+                        this.set_refresh_interval_ms(next, true, cx);
                     })),
             )
             .child(
@@ -1628,34 +1644,27 @@ impl Render for Monitor {
                         this.menu = false;
                         cx.notify();
                     }))
-                    .children([1u64, 2, 5].into_iter().map(|seconds| {
-                        div()
-                            .id(("seconds", seconds as usize))
-                            .p_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(move |d| d.bg(rgb(p.menu_hover)))
-                            .when(seconds == self.interval, |d| d.text_color(rgb(p.blue)))
-                            .child(
-                                label(&self.shell["status"]["interval"])
-                                    .replace("{seconds}", &seconds.to_string()),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.menu = false;
-                                if this.interval != seconds {
-                                    this.interval = seconds;
-                                    this.history.clear();
-                                    this.cpu_ui.clear();
-                                    this.trace.clear();
-                                    this.disks.clear();
-                                    this.nics.clear();
-                                    this.gpus.clear();
-                                    this.network_hover = None;
-                                    this.gpu_ui.clear_transient();
-                                }
-                                cx.notify();
-                            }))
-                    })),
+                    .children(
+                        crate::settings::REFRESH_INTERVAL_MS_OPTIONS
+                            .into_iter()
+                            .map(|ms| {
+                                div()
+                                    .id(("seconds", ms as usize))
+                                    .p_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(move |d| d.bg(rgb(p.menu_hover)))
+                                    .when(ms == self.interval_ms, |d| d.text_color(rgb(p.blue)))
+                                    .child(label(&self.shell["status"]["interval"]).replace(
+                                        "{seconds}",
+                                        &crate::units::format_interval_seconds(ms),
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.menu = false;
+                                        this.set_refresh_interval_ms(ms, true, cx);
+                                    }))
+                            }),
+                    ),
             );
         }
         if let Some(modal) = self.run_task_modal.clone() {

@@ -26,12 +26,7 @@ impl gpui::Render for CrcTip {
 }
 
 fn size(kib: u64) -> String {
-    match kib {
-        0 => "0 MiB".into(),
-        1..1024 => format!("{kib} KiB"),
-        1024..1048576 => format!("{:.1} MiB", kib as f64 / 1024.),
-        _ => format!("{:.1} GiB", kib as f64 / 1048576.),
-    }
+    crate::units::format_kib(kib)
 }
 fn nonempty(v: &str) -> String {
     if v.is_empty() {
@@ -159,7 +154,7 @@ impl Monitor {
             let used = (self.sample.capacity as f64 * value / 100.).round() as u64;
             let ago = label(&self.perf["chart"]["ago"]).replace(
                 "{seconds}",
-                &((59 - slot) as u64 * self.interval).to_string(),
+                &crate::units::format_interval_seconds((59 - slot) as u64 * self.interval_ms),
             );
             graph = graph
                 .child(
@@ -290,10 +285,14 @@ impl Monitor {
             .committed
             .zip(m.limit)
             .map(|(a, b)| {
+                let style = crate::units::byte_unit();
+                let base = style.base();
+                let div = base * base * base;
                 format!(
-                    "{:.1} / {:.1} GiB",
-                    a as f64 / 1048576.,
-                    b as f64 / 1048576.
+                    "{:.1} / {:.1} {}",
+                    (a as f64 * 1024.0) / div,
+                    (b as f64 * 1024.0) / div,
+                    style.gb_symbol()
                 )
             })
             .unwrap_or("—".into());

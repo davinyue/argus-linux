@@ -574,38 +574,25 @@ fn parse_iw_bitrate(rest: &str) -> Option<u64> {
     Some((value * scale).round() as u64)
 }
 
-/// Byte rate in binary 1024-based traditional symbols: "0 KB/s", "25 KB/s", "119.2 MB/s".
+/// Byte rate formatted using the active byte unit style (default: binary 1024-based traditional symbols).
 pub fn byte_rate(bytes: f64) -> String {
-    const KIB: f64 = 1024.;
-    const MIB: f64 = 1024. * 1024.;
-    const GIB: f64 = 1024. * 1024. * 1024.;
-    const TIB: f64 = 1024. * 1024. * 1024. * 1024.;
-    if !bytes.is_finite() || bytes < 1. {
-        return "0 KB/s".into();
-    }
-    if bytes < MIB && (bytes / KIB).round() < 1024. {
-        format!("{} KB/s", (bytes / KIB).round().max(1.))
-    } else if bytes < GIB && ((bytes / MIB) * 10.).round() / 10. < 1024. {
-        format!("{:.1} MB/s", bytes / MIB)
-    } else if bytes < TIB && ((bytes / GIB) * 100.).round() / 100. < 1024. {
-        format!("{:.2} GB/s", bytes / GIB)
-    } else {
-        format!("{:.2} TB/s", bytes / TIB)
-    }
+    crate::units::format_byte_rate(bytes)
 }
 
 /// Bit rate in decimal symbols: "0 Kbps", "202 Kbps", "4.97 Mbps", "1.25 Gbps".
+#[cfg(test)]
 pub fn bit_rate(bytes: f64) -> String {
-    let bits = bytes * 8.;
-    if !bits.is_finite() || bits < 1. {
-        "0 Kbps".into()
-    } else if bits < 1e6 {
-        format!("{:.*} Kbps", if bits < 1e4 { 1 } else { 0 }, bits / 1e3)
-    } else if bits < 1e9 {
-        format!("{:.*} Mbps", if bits < 1e7 { 2 } else { 1 }, bits / 1e6)
-    } else {
-        format!("{:.2} Gbps", bits / 1e9)
-    }
+    crate::units::format_bit_rate(bytes)
+}
+
+/// Primary network rate respecting the configured network speed unit (`MB/s` or `Mbps`).
+pub fn primary_rate(bytes: f64) -> String {
+    crate::units::format_network_rate(bytes)
+}
+
+/// Returns `(primary, secondary)` formatted network rate strings.
+pub fn rate_pair(bytes: f64) -> (String, String) {
+    crate::units::format_network_rate_pair(bytes)
 }
 
 /// Negotiated link speed: "1 Gbps", "2.5 Gbps", "866 Mbps", "1 Tbps".
@@ -628,32 +615,9 @@ pub fn link_speed_per_direction(kind: &str, receive: u64, transmit: u64) -> bool
     kind == "wifi" || receive != transmit
 }
 
-/// Network throughput chart scale ceiling matching `RateScale::Network(false)`:
-/// 100 KB/s, 500 KB/s, 1 MB/s, 5 MB/s, 10 MB/s, 50 MB/s, 100 MB/s, 500 MB/s, 1 GB/s...
+/// Network throughput chart scale ceiling respecting active byte and network speed units.
 pub fn scale_ceiling(peak: f64) -> (f64, String) {
-    const UNITS: [(f64, &str); 6] = [
-        (1024., "KB/s"),
-        (1024. * 1024., "MB/s"),
-        (1024. * 1024. * 1024., "GB/s"),
-        (1024. * 1024. * 1024. * 1024., "TB/s"),
-        (1024. * 1024. * 1024. * 1024. * 1024., "PB/s"),
-        (1024. * 1024. * 1024. * 1024. * 1024. * 1024., "EB/s"),
-    ];
-    let peak = if peak.is_finite() { peak.max(0.) } else { 0. };
-    for (index, (size, symbol)) in UNITS.into_iter().enumerate() {
-        let steps: &[f64] = if index == 0 {
-            &[100., 500.]
-        } else {
-            &[1., 5., 10., 50., 100., 500.]
-        };
-        for &step in steps {
-            let top = step * size;
-            if top >= peak {
-                return (top, format!("{step:.0} {symbol}"));
-            }
-        }
-    }
-    (peak, byte_rate(peak))
+    crate::units::network_scale_ceiling(peak)
 }
 
 #[cfg(test)]

@@ -76,7 +76,10 @@ fn field(k: String, v: String) -> gpui::Div {
 }
 impl Monitor {
     pub(super) fn span(&self) -> String {
-        label(&self.perf["span"]["seconds"]).replace("{count}", &(60 * self.interval).to_string())
+        label(&self.perf["span"]["seconds"]).replace(
+            "{count}",
+            &crate::units::format_interval_seconds(60 * self.interval_ms),
+        )
     }
     pub(super) fn cpu_menu(&self, pos: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
         let p = super::theme::palette();
@@ -253,7 +256,7 @@ impl Monitor {
                 .border_color(rgb(p.edge))
                 .child(label(&self.perf["chart"]["ago"]).replace(
                     "{seconds}",
-                    &((59 - slot) as u64 * self.interval).to_string(),
+                    &crate::units::format_interval_seconds((59 - slot) as u64 * self.interval_ms),
                 ));
             for i in 0..if self.cpu_ui.hide_kernel { 1 } else { 2 } {
                 if let Some(value) = pair[i] {
@@ -440,11 +443,7 @@ impl Monitor {
         for (i, v) in h.cache.iter().enumerate() {
             spec = spec.child(field(
                 label(&c["cache"]).replace("{level}", &(i + 1).to_string()),
-                if *v >= 1024 {
-                    format!("{:.1} MiB", *v as f64 / 1024.)
-                } else {
-                    format!("{v} KiB")
-                },
+                crate::units::format_kib(*v),
             ));
         }
         column().gap_4().flex_shrink_0().child(plots).child(

@@ -9,8 +9,30 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub use crate::units::{ByteUnitStyle, NetworkSpeedUnit};
+
 pub const AUTOSTART_FILENAME: &str = "dev.argus.taskmanager.desktop";
 const MAX_DESKTOP_ENTRY_BYTES: u64 = 256 * 1024;
+
+pub const REFRESH_INTERVAL_MS_OPTIONS: [u64; 4] = [500, 1000, 2000, 5000];
+pub const MINIMIZED_REFRESH_SECONDS_OPTIONS: [u64; 6] = [1, 2, 5, 10, 30, 60];
+pub const HIDE_RELEASE_MEMORY_MINUTES_OPTIONS: [Option<u32>; 6] =
+    [None, Some(0), Some(1), Some(5), Some(10), Some(30)];
+pub const HISTORY_MAX_PROCESSES_OPTIONS: [Option<usize>; 5] =
+    [Some(0), Some(10), Some(20), Some(50), None];
+pub const HISTORY_RETENTION_DAYS_OPTIONS: [Option<u32>; 6] =
+    [Some(1), Some(7), Some(30), Some(90), Some(365), None];
+pub const HISTORY_RETENTION_MAX_MB_OPTIONS: [Option<u64>; 7] = [
+    Some(100),
+    Some(500),
+    Some(1024),
+    Some(2048),
+    Some(5120),
+    Some(10240),
+    None,
+];
+pub const HISTORY_ROLLUP_DAYS_OPTIONS: [Option<u32>; 6] =
+    [Some(1), Some(3), Some(7), Some(14), Some(30), None];
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -499,6 +521,259 @@ where
     })
 }
 
+fn default_refresh_interval_ms() -> u64 {
+    1000
+}
+
+fn default_minimized_refresh_seconds() -> u64 {
+    5
+}
+
+fn default_hide_release_memory_minutes() -> Option<u32> {
+    Some(10)
+}
+
+fn default_history_max_processes() -> Option<usize> {
+    Some(20)
+}
+
+fn default_history_retention_days() -> Option<u32> {
+    Some(7)
+}
+
+fn default_history_retention_max_mb() -> Option<u64> {
+    Some(500)
+}
+
+fn default_history_rollup_days() -> Option<u32> {
+    Some(7)
+}
+
+fn deserialize_refresh_interval_ms<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .filter(|v| REFRESH_INTERVAL_MS_OPTIONS.contains(v))
+        .unwrap_or_else(default_refresh_interval_ms))
+}
+
+fn deserialize_minimized_refresh_seconds<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .filter(|v| MINIMIZED_REFRESH_SECONDS_OPTIONS.contains(v))
+        .unwrap_or_else(default_minimized_refresh_seconds))
+}
+
+fn deserialize_hide_release_memory_minutes<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .map(Some)
+            .filter(|opt| HIDE_RELEASE_MEMORY_MINUTES_OPTIONS.contains(opt))
+            .unwrap_or_else(default_hide_release_memory_minutes),
+        _ => default_hide_release_memory_minutes(),
+    })
+}
+
+fn deserialize_byte_unit_style<'de, D>(deserializer: D) -> Result<ByteUnitStyle, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some("traditional") => ByteUnitStyle::Traditional,
+        Some("binary") | Some("iec") => ByteUnitStyle::Binary,
+        Some("decimal") | Some("si") => ByteUnitStyle::Decimal,
+        _ => ByteUnitStyle::Traditional,
+    })
+}
+
+fn deserialize_network_speed_unit<'de, D>(deserializer: D) -> Result<NetworkSpeedUnit, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some("bytes_per_second") | Some("bytes") => NetworkSpeedUnit::BytesPerSecond,
+        Some("bits_per_second") | Some("bits") => NetworkSpeedUnit::BitsPerSecond,
+        _ => NetworkSpeedUnit::BytesPerSecond,
+    })
+}
+
+fn deserialize_history_max_processes<'de, D>(deserializer: D) -> Result<Option<usize>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .map(Some)
+            .filter(|opt| HISTORY_MAX_PROCESSES_OPTIONS.contains(opt))
+            .unwrap_or_else(default_history_max_processes),
+        _ => default_history_max_processes(),
+    })
+}
+
+fn deserialize_history_retention_days<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .map(Some)
+            .filter(|opt| HISTORY_RETENTION_DAYS_OPTIONS.contains(opt))
+            .unwrap_or_else(default_history_retention_days),
+        _ => default_history_retention_days(),
+    })
+}
+
+fn deserialize_history_retention_max_mb<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .map(Some)
+            .filter(|opt| HISTORY_RETENTION_MAX_MB_OPTIONS.contains(opt))
+            .unwrap_or_else(default_history_retention_max_mb),
+        _ => default_history_retention_max_mb(),
+    })
+}
+
+fn deserialize_history_rollup_days<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .map(Some)
+            .filter(|opt| HISTORY_ROLLUP_DAYS_OPTIONS.contains(opt))
+            .unwrap_or_else(default_history_rollup_days),
+        _ => default_history_rollup_days(),
+    })
+}
+
+fn deserialize_optional_abs_dir<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().and_then(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().any(char::is_control)
+            || !Path::new(trimmed).is_absolute()
+        {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistorySettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub processor_details: bool,
+    #[serde(default = "default_true")]
+    pub sensors: bool,
+    #[serde(default = "default_true")]
+    pub memory_details: bool,
+    #[serde(default = "default_true")]
+    pub system_counts: bool,
+    #[serde(default = "default_true")]
+    pub per_disk: bool,
+    #[serde(default = "default_true")]
+    pub per_nic: bool,
+    #[serde(default = "default_true")]
+    pub per_gpu: bool,
+    #[serde(default = "default_true")]
+    pub battery_details: bool,
+    #[serde(default = "default_true")]
+    pub process_disk_io: bool,
+    #[serde(default = "default_true")]
+    pub process_gpu_and_counts: bool,
+    #[serde(
+        default = "default_history_max_processes",
+        deserialize_with = "deserialize_history_max_processes"
+    )]
+    pub max_processes_per_frame: Option<usize>,
+    #[serde(
+        default = "default_history_retention_days",
+        deserialize_with = "deserialize_history_retention_days"
+    )]
+    pub retention_days: Option<u32>,
+    #[serde(
+        default = "default_history_retention_max_mb",
+        deserialize_with = "deserialize_history_retention_max_mb"
+    )]
+    pub retention_max_mb: Option<u64>,
+    #[serde(
+        default = "default_history_rollup_days",
+        deserialize_with = "deserialize_history_rollup_days"
+    )]
+    pub rollup_after_days: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_abs_dir"
+    )]
+    pub storage_dir: Option<String>,
+}
+
+impl Default for HistorySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            processor_details: true,
+            sensors: true,
+            memory_details: true,
+            system_counts: true,
+            per_disk: true,
+            per_nic: true,
+            per_gpu: true,
+            battery_details: true,
+            process_disk_io: true,
+            process_gpu_and_counts: true,
+            max_processes_per_frame: default_history_max_processes(),
+            retention_days: default_history_retention_days(),
+            retention_max_mb: default_history_retention_max_mb(),
+            rollup_after_days: default_history_rollup_days(),
+            storage_dir: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -559,6 +834,27 @@ pub struct AppSettings {
     pub resource_leak_alert: bool,
     #[serde(default)]
     pub name_badges: NameBadgesSettings,
+    #[serde(
+        default = "default_refresh_interval_ms",
+        deserialize_with = "deserialize_refresh_interval_ms"
+    )]
+    pub refresh_interval_ms: u64,
+    #[serde(
+        default = "default_minimized_refresh_seconds",
+        deserialize_with = "deserialize_minimized_refresh_seconds"
+    )]
+    pub minimized_refresh_seconds: u64,
+    #[serde(
+        default = "default_hide_release_memory_minutes",
+        deserialize_with = "deserialize_hide_release_memory_minutes"
+    )]
+    pub hide_release_memory_minutes: Option<u32>,
+    #[serde(default, deserialize_with = "deserialize_byte_unit_style")]
+    pub byte_unit: ByteUnitStyle,
+    #[serde(default, deserialize_with = "deserialize_network_speed_unit")]
+    pub network_speed_unit: NetworkSpeedUnit,
+    #[serde(default)]
+    pub history: HistorySettings,
 }
 
 impl Default for AppSettings {
@@ -584,6 +880,12 @@ impl Default for AppSettings {
             confirm_end_process: true,
             resource_leak_alert: true,
             name_badges: NameBadgesSettings::default(),
+            refresh_interval_ms: default_refresh_interval_ms(),
+            minimized_refresh_seconds: default_minimized_refresh_seconds(),
+            hide_release_memory_minutes: default_hide_release_memory_minutes(),
+            byte_unit: ByteUnitStyle::Traditional,
+            network_speed_unit: NetworkSpeedUnit::BytesPerSecond,
+            history: HistorySettings::default(),
         }
     }
 }
@@ -653,6 +955,7 @@ impl AppSettings {
             .unwrap_or_default();
         sync_kernel_sensors_enabled(settings.kernel_sensors_enabled);
         crate::i18n::set_language(settings.language);
+        crate::units::sync(settings.byte_unit, settings.network_speed_unit);
         settings
     }
 
@@ -1468,6 +1771,7 @@ mod tests {
                 sandbox: true,
                 service: false,
             },
+            ..AppSettings::default()
         };
         custom.save_to(&path).unwrap();
         assert_eq!(AppSettings::load_from(&path), custom);
@@ -1677,5 +1981,80 @@ mod tests {
         fs::write(&path, br#"{"global_hotkey":12345}"#).unwrap();
         let healed_type = AppSettings::load_from(&path);
         assert_eq!(healed_type.global_hotkey.as_deref(), Some("Ctrl+Alt+Esc"));
+    }
+
+    #[test]
+    fn data_and_history_settings_round_trip_and_fallback() {
+        let tmp = TempDir::new("data-history-settings");
+        let path = tmp.path().join("settings.json");
+
+        let custom = AppSettings {
+            refresh_interval_ms: 500,
+            minimized_refresh_seconds: 30,
+            hide_release_memory_minutes: None,
+            byte_unit: ByteUnitStyle::Binary,
+            network_speed_unit: NetworkSpeedUnit::BitsPerSecond,
+            history: HistorySettings {
+                enabled: false,
+                processor_details: false,
+                sensors: false,
+                memory_details: false,
+                system_counts: false,
+                per_disk: false,
+                per_nic: false,
+                per_gpu: false,
+                battery_details: false,
+                process_disk_io: false,
+                process_gpu_and_counts: false,
+                max_processes_per_frame: None,
+                retention_days: None,
+                retention_max_mb: Some(5120),
+                rollup_after_days: None,
+                storage_dir: Some("/var/tmp/argus-history".into()),
+            },
+            ..AppSettings::default()
+        };
+        custom.save_to(&path).unwrap();
+        let loaded = AppSettings::load_from(&path);
+        assert_eq!(loaded, custom);
+
+        let defaults = AppSettings::default();
+        assert_eq!(defaults.history.retention_days, Some(7));
+        assert_eq!(defaults.history.retention_max_mb, Some(500));
+
+        // Invalid values fall back safely per field while explicit nulls remain unlimited.
+        fs::write(
+            &path,
+            br#"{
+                "refresh_interval_ms": 9999,
+                "minimized_refresh_seconds": 999,
+                "hide_release_memory_minutes": 42,
+                "byte_unit": "unknown",
+                "network_speed_unit": "invalid",
+                "history": {
+                    "max_processes_per_frame": 999,
+                    "retention_days": 123,
+                    "retention_max_mb": 999999,
+                    "rollup_after_days": 999,
+                    "storage_dir": "relative/not-allowed"
+                }
+            }"#,
+        )
+        .unwrap();
+        let healed = AppSettings::load_from(&path);
+        assert_eq!(healed.refresh_interval_ms, 1000);
+        assert_eq!(healed.minimized_refresh_seconds, 5);
+        assert_eq!(healed.hide_release_memory_minutes, Some(10));
+        assert_eq!(healed.byte_unit, ByteUnitStyle::Traditional);
+        assert_eq!(healed.network_speed_unit, NetworkSpeedUnit::BytesPerSecond);
+        assert_eq!(healed.history.max_processes_per_frame, Some(20));
+        assert_eq!(healed.history.retention_days, Some(7));
+        assert_eq!(healed.history.retention_max_mb, Some(500));
+        assert_eq!(healed.history.rollup_after_days, Some(7));
+        assert_eq!(healed.history.storage_dir, None);
+
+        // Explicit null keeps space limit unlimited.
+        fs::write(&path, br#"{"history":{"retention_max_mb":null}}"#).unwrap();
+        assert_eq!(AppSettings::load_from(&path).history.retention_max_mb, None);
     }
 }

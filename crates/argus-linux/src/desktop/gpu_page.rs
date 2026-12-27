@@ -546,10 +546,18 @@ fn clamped_tip_left(x: f32, plot_w: f32, tip_w: f32) -> f32 {
 }
 
 fn memory_kpi_text(used: Option<u64>, total: u64) -> (String, &'static str) {
+    let gb_unit = crate::units::byte_unit().gb_symbol();
     match used {
         None => ("—".into(), ""),
-        Some(u) if total == 0 => (gigabytes(u), "GB"),
-        Some(u) => (format!("{} / {}", gigabytes(u), gigabytes(total)), "GB"),
+        Some(u) if total == 0 => (crate::units::format_bytes_gb_number(u), gb_unit),
+        Some(u) => (
+            format!(
+                "{} / {}",
+                crate::units::format_bytes_gb_number(u),
+                crate::units::format_bytes_gb_number(total)
+            ),
+            gb_unit,
+        ),
     }
 }
 
@@ -597,7 +605,7 @@ impl Monitor {
         } else {
             label(&self.perf["chart"]["ago"]).replace(
                 "{seconds}",
-                &((59 - slot) as u64 * self.interval).to_string(),
+                &crate::units::format_interval_seconds((59 - slot) as u64 * self.interval_ms),
             )
         }
     }

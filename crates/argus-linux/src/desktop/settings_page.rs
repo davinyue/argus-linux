@@ -1,3 +1,5 @@
+mod data_history;
+
 use super::surface::glyph_colored;
 use super::theme::{self, fpx, palette, row_height, spx, ui_scale};
 use super::*;
@@ -41,6 +43,38 @@ pub(super) enum SettingsOverlay {
         bounds: Bounds<Pixels>,
         viewport: gpui::Size<Pixels>,
     },
+    RefreshIntervalMenu {
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+    },
+    MinimizedRefreshMenu {
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+    },
+    HideReleaseMemoryMenu {
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+    },
+    ByteUnitMenu {
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+    },
+    HistoryMaxProcessesMenu {
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+    },
+    HistoryRetentionDaysMenu {
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+    },
+    HistoryRetentionSpaceMenu {
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+    },
+    HistoryRollupMenu {
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+    },
 }
 
 impl SettingsOverlay {
@@ -50,7 +84,15 @@ impl SettingsOverlay {
             | Self::OverviewStripMenu { viewport, .. }
             | Self::GroupByUserMenu { viewport, .. }
             | Self::DefaultPageMenu { viewport, .. }
-            | Self::FontPicker { viewport, .. } => viewport,
+            | Self::FontPicker { viewport, .. }
+            | Self::RefreshIntervalMenu { viewport, .. }
+            | Self::MinimizedRefreshMenu { viewport, .. }
+            | Self::HideReleaseMemoryMenu { viewport, .. }
+            | Self::ByteUnitMenu { viewport, .. }
+            | Self::HistoryMaxProcessesMenu { viewport, .. }
+            | Self::HistoryRetentionDaysMenu { viewport, .. }
+            | Self::HistoryRetentionSpaceMenu { viewport, .. }
+            | Self::HistoryRollupMenu { viewport, .. } => viewport,
         }
     }
 }
@@ -152,6 +194,12 @@ pub(super) struct SettingsUi {
     pub(super) hotkey_busy: bool,
     pub(super) hotkey_error: Option<String>,
     pub(super) shortcuts_modal: Option<ShortcutsModalState>,
+    pub(super) history_stats: Option<crate::history::HistoryStorageStats>,
+    pub(super) history_stats_loading: bool,
+    pub(super) history_stats_gen: u64,
+    pub(super) history_busy: bool,
+    pub(super) history_notice: Option<(String, bool)>,
+    pub(super) clear_history_modal: bool,
 }
 
 impl SettingsUi {
@@ -182,6 +230,12 @@ impl SettingsUi {
             hotkey_busy: false,
             hotkey_error: None,
             shortcuts_modal: None,
+            history_stats: None,
+            history_stats_loading: false,
+            history_stats_gen: 0,
+            history_busy: false,
+            history_notice: None,
+            clear_history_modal: false,
         }
     }
 
@@ -194,11 +248,13 @@ impl SettingsUi {
         self.overlay = None;
         self.hide_rules_modal = None;
         self.shortcuts_modal = None;
+        self.clear_history_modal = false;
         self.hotkey_recording = None;
         self.number_edit = None;
         self.font_search.clear();
         self.font_search_focused = false;
         self.error = None;
+        self.history_notice = None;
     }
 
     pub(super) fn release_caches(&mut self) {
@@ -206,13 +262,20 @@ impl SettingsUi {
     }
 
     pub(super) fn has_overlay(&self) -> bool {
-        self.overlay.is_some() || self.hide_rules_modal.is_some() || self.shortcuts_modal.is_some()
+        self.overlay.is_some()
+            || self.hide_rules_modal.is_some()
+            || self.shortcuts_modal.is_some()
+            || self.clear_history_modal
     }
 
     pub(super) fn close_overlays(&mut self) -> bool {
         let mut closed = self.overlay.take().is_some();
         closed |= self.hide_rules_modal.take().is_some();
         closed |= self.shortcuts_modal.take().is_some();
+        if self.clear_history_modal {
+            self.clear_history_modal = false;
+            closed = true;
+        }
         closed |= self.hotkey_recording.take().is_some();
         closed |= self.number_edit.take().is_some();
         if self.font_search_focused {
@@ -3287,6 +3350,7 @@ impl Monitor {
             (1usize, "power", tr("startupAndBackground")),
             (2usize, "keyboard", tr("shortcuts")),
             (3usize, "shield", tr("permissions")),
+            (4usize, "history_clock", tr("dataAndHistory")),
         ];
         let mut sidebar = column()
             .w(spx(208.))
@@ -3362,6 +3426,9 @@ impl Monitor {
                         {
                             this.refresh_permissions_status(cx);
                         }
+                        if i == 4 && !this.settings_ui.history_stats_loading {
+                            this.refresh_history_storage_stats(cx);
+                        }
                         cx.notify();
                     })),
             );
@@ -3371,6 +3438,7 @@ impl Monitor {
         let startup_cards = self.startup_cards(&query, cx);
         let shortcut_cards = self.shortcuts_cards(&query, cx);
         let perm_cards = self.permission_cards(&query, cx);
+        let data_history_cards = self.data_history_cards(&query, cx);
 
         let build_section = |title: &'static str, cards: Vec<gpui::AnyElement>| -> gpui::Div {
             column()
@@ -3404,11 +3472,13 @@ impl Monitor {
                 .child(build_section("languageAndAppearance", lang_cards))
                 .child(build_section("startupAndBackground", startup_cards))
                 .child(build_section("shortcuts", shortcut_cards))
-                .child(build_section("permissions", perm_cards));
+                .child(build_section("permissions", perm_cards))
+                .child(build_section("dataAndHistory", data_history_cards));
         } else if lang_cards.is_empty()
             && startup_cards.is_empty()
             && shortcut_cards.is_empty()
             && perm_cards.is_empty()
+            && data_history_cards.is_empty()
         {
             scroll_col = scroll_col.child(
                 div()
@@ -3433,6 +3503,9 @@ impl Monitor {
             }
             if !perm_cards.is_empty() {
                 scroll_col = scroll_col.child(build_section("permissions", perm_cards));
+            }
+            if !data_history_cards.is_empty() {
+                scroll_col = scroll_col.child(build_section("dataAndHistory", data_history_cards));
             }
         }
 
@@ -3613,6 +3686,11 @@ impl Monitor {
                     SettingsOverlay::FontPicker { kind, bounds, .. } => {
                         out.push(self.font_picker_overlay(kind, bounds, viewport, cx));
                     }
+                    other => {
+                        if let Some(el) = self.data_history_overlay(&other, viewport, cx) {
+                            out.push(el);
+                        }
+                    }
                 }
             }
         }
@@ -3621,6 +3699,9 @@ impl Monitor {
         }
         if let Some(modal) = self.settings_ui.shortcuts_modal.clone() {
             out.push(self.shortcuts_modal_overlay(modal, window, cx));
+        }
+        if self.settings_ui.clear_history_modal {
+            out.push(self.clear_history_modal_overlay(cx));
         }
         out
     }
@@ -4960,9 +5041,48 @@ mod tests {
 
         ui.shortcuts_modal = Some(ShortcutsModalState::new());
         ui.hotkey_recording = Some(HotkeyRecordingState::default());
+        ui.clear_history_modal = true;
+        assert!(ui.has_overlay());
         ui.clear_transient();
         assert_eq!(ui.pending_scroll_section, None);
         assert!(!ui.has_overlay());
         assert!(!ui.is_recording_hotkey());
+        assert!(!ui.clear_history_modal);
+    }
+
+    #[test]
+    fn data_history_option_formatters_cover_all_variants() {
+        crate::i18n::set_language(Language::ZhCn);
+        assert_eq!(data_history::format_every_seconds(500), "每 0.5 秒");
+        assert_eq!(data_history::format_every_seconds(1000), "每 1 秒");
+        assert_eq!(data_history::format_release_memory_option(None), "从不");
+        assert_eq!(data_history::format_release_memory_option(Some(0)), "立即");
+        assert_eq!(
+            data_history::format_release_memory_option(Some(10)),
+            "10 分钟后"
+        );
+        assert_eq!(
+            data_history::format_max_processes_option(Some(0)),
+            "不记录进程"
+        );
+        assert_eq!(
+            data_history::format_max_processes_option(Some(20)),
+            "约 20 个（默认）"
+        );
+        assert_eq!(data_history::format_max_processes_option(None), "全部进程");
+        assert_eq!(
+            data_history::format_retention_days_option(Some(30)),
+            "30 天"
+        );
+        assert_eq!(
+            data_history::format_retention_days_option(Some(365)),
+            "1 年"
+        );
+        assert_eq!(data_history::format_retention_days_option(None), "不限制");
+        assert_eq!(
+            data_history::format_rollup_option(Some(7)),
+            "7 天后合并为每分钟"
+        );
+        assert_eq!(data_history::format_rollup_option(None), "不合并");
     }
 }

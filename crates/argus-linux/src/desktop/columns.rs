@@ -429,13 +429,7 @@ pub(super) fn count(v: u64) -> String {
     result
 }
 fn speed(value: Option<f64>) -> String {
-    match value {
-        None => "—".into(),
-        Some(0.) => "0".into(),
-        Some(v) if v >= 1_000_000. => format!("{:.1} MB/s", v / 1e6),
-        Some(v) if v < 1000. => format!("{v:.0} B/s"),
-        Some(v) => format!("{:.0} KB/s", v / 1000.),
-    }
+    crate::units::format_table_byte_rate(value)
 }
 pub(super) fn reading(r: &Row, i: usize) -> gpui::Div {
     let p = super::theme::palette();
@@ -451,7 +445,7 @@ pub(super) fn reading(r: &Row, i: usize) -> gpui::Div {
         }
         4 => r
             .rss_kib
-            .map_or_else(|| "—".into(), |n| format!("{:.1} MB", n as f64 * 0.001024)),
+            .map_or_else(|| "—".into(), crate::units::format_kib_mb),
         5..=7 => speed(r.io[i - 5]),
         8 => {
             if r.gpu == Some(0.) {
