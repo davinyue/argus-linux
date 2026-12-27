@@ -132,6 +132,10 @@ pub(super) fn glyph(id: &str, size: f32) -> gpui::Svg {
     glyph_colored(id, size, color)
 }
 fn button(id: &'static str, text: &str) -> gpui::Stateful<gpui::Div> {
+    toolbar_button(id, text, true)
+}
+
+fn toolbar_button(id: &'static str, text: &str, enabled: bool) -> gpui::Stateful<gpui::Div> {
     let p = theme::palette();
     let scale = theme::ui_scale();
     horizontal()
@@ -142,8 +146,10 @@ fn button(id: &'static str, text: &str) -> gpui::Stateful<gpui::Div> {
         .border_1()
         .border_color(rgb(p.edge))
         .bg(rgba(p.button_bg_rgba))
-        .cursor_pointer()
-        .hover(move |d| d.bg(rgb(p.button_hover)))
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(move |d| d.bg(rgb(p.button_hover)))
+        })
+        .when(!enabled, |d| d.text_color(rgb(p.muted)).opacity(0.45))
         .text_size(theme::fpx(17.))
         .child(if matches!(id, "favorite" | "more") || text == "▶" {
             div().child(text.to_owned()).into_any_element()
@@ -726,7 +732,11 @@ impl Monitor {
         )
     }
 
-    fn page_toolbar(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn page_toolbar(
+        &mut self,
+        favorite_target: Option<crate::process_view::Identity>,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         let p = theme::palette();
         let scale = theme::ui_scale();
         let mut items: Vec<gpui::AnyElement> = Vec::new();
@@ -745,22 +755,42 @@ impl Monitor {
                         .into_any_element(),
                 );
             }
-            let favorite = self
-                .selected
-                .is_some_and(|id| self.view.favorites.contains(&id));
+            let favorite = favorite_target.is_some_and(|id| self.view.favorites.contains(&id));
+            let tip = label(
+                &self.processes_l10n["favorite"][match favorite_target {
+                    None => "select",
+                    Some(_) if favorite => "remove",
+                    Some(_) => "add",
+                }],
+            );
             items.push(
-                button("favorite", if favorite { "★" } else { "☆" })
-                    .when(self.selected.is_none(), |d| d.text_color(rgb(p.muted)))
-                    .when(favorite, |d| d.text_color(rgb(p.blue)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(id) = this.selected
-                            && !this.view.favorites.insert(id)
-                        {
+                toolbar_button(
+                    "favorite",
+                    if favorite { "★" } else { "☆" },
+                    favorite_target.is_some(),
+                )
+                .when(favorite, |d| d.text_color(rgb(p.blue)))
+                .tooltip(move |_, cx| cx.new(|_| services_page::ServiceTip(tip.clone())).into())
+                .when_some(favorite_target, |d, id| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        if this.selected != Some(id) {
+                            return;
+                        }
+                        if !this.view.favorites.insert(id) {
                             this.view.favorites.remove(&id);
+                        }
+                        if let Some(index) = this.visible_process_entries().iter().position(|e| {
+                            matches!(e, GroupedEntry::Process(entry) if {
+                                let r = &this.sample.rows[entry.index];
+                                (r.pid, r.start) == id
+                            })
+                        }) {
+                            this.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
                         }
                         cx.notify();
                     }))
-                    .into_any_element(),
+                })
+                .into_any_element(),
             );
 
             let hide_sys = self.view.hide_system;
@@ -1023,7 +1053,11 @@ impl Monitor {
         items
     }
 
-    fn top_nav(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    fn top_nav(
+        &mut self,
+        favorite_target: Option<crate::process_view::Identity>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let p = theme::palette();
         let active_index = self.active_page_index();
         let mut tabs = horizontal()
@@ -1101,7 +1135,7 @@ impl Monitor {
                 horizontal()
                     .flex_shrink_0()
                     .gap_2()
-                    .children(self.page_toolbar(cx)),
+                    .children(self.page_toolbar(favorite_target, cx)),
             )
     }
 
@@ -1251,7 +1285,11 @@ impl Monitor {
             )
     }
 
-    fn side_subheader(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    fn side_subheader(
+        &mut self,
+        favorite_target: Option<crate::process_view::Identity>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let p = theme::palette();
         let active_key = [
             "processes",
@@ -1282,7 +1320,7 @@ impl Monitor {
                     .h_full()
                     .on_mouse_down(MouseButton::Left, Self::drag_window),
             )
-            .children(self.page_toolbar(cx))
+            .children(self.page_toolbar(favorite_target, cx))
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -1425,6 +1463,13 @@ impl Render for Monitor {
             }
         };
 
+        // Reuse the table's filtered selection for both toolbar layouts.
+        let (process_table, favorite_target) = if self.page == Page::Processes {
+            let (table, target) = self.table(cx, wide, content_width);
+            (Some(table), target)
+        } else {
+            (None, None)
+        };
         let render_page = |this: &mut Self, cx: &mut Context<Self>| -> gpui::AnyElement {
             match this.page {
                 Page::Performance => this.performance_page(cx, w).into_any_element(),
@@ -1432,7 +1477,7 @@ impl Render for Monitor {
                     .flex_1()
                     .min_h_0()
                     .when(show_cards, |d| d.child(this.cards(cx)))
-                    .child(this.table(cx, wide, content_width))
+                    .children(process_table)
                     .into_any_element(),
                 Page::Services => this.services_page(cx, content_width).into_any_element(),
                 Page::Startup => this.startup_page(cx, content_width).into_any_element(),
@@ -1464,7 +1509,7 @@ impl Render for Monitor {
 
         if side_nav {
             let rail = self.side_rail(cx);
-            let subheader = self.side_subheader(cx);
+            let subheader = self.side_subheader(favorite_target, cx);
             let setup = (self.memory_setup != crate::memory_setup::Setup::Hidden)
                 .then(|| self.setup_banner(cx));
             let page_el = render_page(self, cx);
@@ -1484,7 +1529,7 @@ impl Render for Monitor {
                     .child(content_col),
             );
         } else {
-            let nav = self.top_nav(cx);
+            let nav = self.top_nav(favorite_target, cx);
             let setup = (self.memory_setup != crate::memory_setup::Setup::Hidden)
                 .then(|| self.setup_banner(cx));
             let page_el = render_page(self, cx);

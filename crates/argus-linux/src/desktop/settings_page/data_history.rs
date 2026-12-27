@@ -659,12 +659,8 @@ impl Monitor {
                 "settings-net-speed-unit",
                 s.network_speed_unit,
                 vec![
-                    (
-                        NetworkSpeedUnit::BytesPerSecond,
-                        None,
-                        tr("networkUnitBytes"),
-                    ),
-                    (NetworkSpeedUnit::BitsPerSecond, None, tr("networkUnitBits")),
+                    (NetworkSpeedUnit::BytesPerSecond, None, "networkUnitBytes"),
+                    (NetworkSpeedUnit::BitsPerSecond, None, "networkUnitBits"),
                 ],
                 cx,
                 |this, unit, _, cx| {

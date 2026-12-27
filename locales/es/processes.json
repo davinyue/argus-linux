@@ -1,4 +1,9 @@
 {
+  "favorite": {
+    "select": "Selecciona primero un proceso",
+    "add": "Añadir a favoritos y mostrar primero",
+    "remove": "Quitar de favoritos"
+  },
   "visibility": {
     "show": "Mostrar procesos del sistema",
     "hide": "Ocultar procesos del sistema",

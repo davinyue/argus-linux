@@ -1796,7 +1796,12 @@ impl Monitor {
         }
     }
 
-    fn table(&mut self, cx: &mut Context<Self>, wide: bool, width: f32) -> gpui::Div {
+    fn table(
+        &mut self,
+        cx: &mut Context<Self>,
+        wide: bool,
+        width: f32,
+    ) -> (gpui::Div, Option<crate::process_view::Identity>) {
         let p = theme::palette();
         let scale = theme::ui_scale();
         let s = self.sample.clone();
@@ -2036,16 +2041,19 @@ impl Monitor {
                     .child(self.empty.replace("{query}", &self.view.query))
                     .into_any_element()
             };
-            return content
-                .child(
-                    column()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(head)
-                        .child(empty_body),
-                )
-                .when(wide, |d| d.child(detail));
+            return (
+                content
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(head)
+                            .child(empty_body),
+                    )
+                    .when(wide, |d| d.child(detail)),
+                None,
+            );
         }
 
         let view = cx.entity().downgrade();
@@ -2090,6 +2098,7 @@ impl Monitor {
             };
         let ids_tail: Vec<usize> = ids.iter().skip(1).copied().collect();
 
+        let favorites = self.view.favorites.clone();
         let list = uniform_list("processes", entries.len(), move |range, _, _| {
             range
                 .map(|i| match &entries[i] {
@@ -2425,6 +2434,15 @@ impl Monitor {
                                             .truncate()
                                             .child(r.name.clone()),
                                     )
+                                    .when(favorites.contains(&id), |d| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(theme::fpx(13.))
+                                                .text_color(rgb(p.blue))
+                                                .child("★"),
+                                        )
+                                    })
                                     .when(apps && branch, |d| {
                                         d.child(
                                             div()
@@ -2523,7 +2541,7 @@ impl Monitor {
                         ),
                 ),
         );
-        content.when(wide, |d| d.child(detail))
+        (content.when(wide, |d| d.child(detail)), selected)
     }
 
     fn process_context_menu_view(

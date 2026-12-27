@@ -1,4 +1,9 @@
 {
+  "favorite": {
+    "select": "请先选择要收藏的进程",
+    "add": "收藏进程并优先显示",
+    "remove": "取消收藏"
+  },
   "visibility": {
     "show": "显示系统进程",
     "hide": "隐藏系统进程",

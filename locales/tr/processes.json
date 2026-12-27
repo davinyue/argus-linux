@@ -1,4 +1,9 @@
 {
+  "favorite": {
+    "select": "Önce bir işlem seçin",
+    "add": "Favorilere ekle ve önce göster",
+    "remove": "Favorilerden kaldır"
+  },
   "visibility": {
     "show": "Sistem işlemlerini göster",
     "hide": "Sistem işlemlerini gizle",
