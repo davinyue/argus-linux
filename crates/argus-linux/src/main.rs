@@ -3,6 +3,8 @@ mod chart;
 #[cfg(target_os = "linux")]
 mod components;
 #[cfg(target_os = "linux")]
+mod config_io;
+#[cfg(target_os = "linux")]
 mod connections;
 #[cfg(target_os = "linux")]
 mod cpu;
@@ -45,6 +47,8 @@ mod rapl;
 #[cfg(target_os = "linux")]
 mod rapl_proto;
 #[cfg(target_os = "linux")]
+mod rules;
+#[cfg(target_os = "linux")]
 mod sample;
 #[cfg(target_os = "linux")]
 mod services;
@@ -62,6 +66,8 @@ mod thresholds;
 mod tray;
 #[cfg(target_os = "linux")]
 mod units;
+#[cfg(target_os = "linux")]
+mod updater;
 
 #[cfg(target_os = "linux")]
 fn main() {

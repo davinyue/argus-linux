@@ -1,4 +1,7 @@
 mod data_history;
+mod rules_update_io;
+
+pub(super) use rules_update_io::ReleaseNotesModalState;
 
 use super::surface::glyph_colored;
 use super::theme::{self, fpx, palette, row_height, spx, ui_scale};
@@ -75,6 +78,23 @@ pub(super) enum SettingsOverlay {
         bounds: Bounds<Pixels>,
         viewport: gpui::Size<Pixels>,
     },
+    RulePriorityMenu {
+        index: usize,
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+    },
+    UpdateChannelMenu {
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+    },
+    DownloadRouteMenu {
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+    },
+    MirrorProxyMenu {
+        bounds: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+    },
 }
 
 impl SettingsOverlay {
@@ -92,7 +112,11 @@ impl SettingsOverlay {
             | Self::HistoryMaxProcessesMenu { viewport, .. }
             | Self::HistoryRetentionDaysMenu { viewport, .. }
             | Self::HistoryRetentionSpaceMenu { viewport, .. }
-            | Self::HistoryRollupMenu { viewport, .. } => viewport,
+            | Self::HistoryRollupMenu { viewport, .. }
+            | Self::RulePriorityMenu { viewport, .. }
+            | Self::UpdateChannelMenu { viewport, .. }
+            | Self::DownloadRouteMenu { viewport, .. }
+            | Self::MirrorProxyMenu { viewport, .. } => viewport,
         }
     }
 }
@@ -200,6 +224,13 @@ pub(super) struct SettingsUi {
     pub(super) history_busy: bool,
     pub(super) history_notice: Option<(String, bool)>,
     pub(super) clear_history_modal: bool,
+    pub(super) rule_draft: String,
+    pub(super) rule_input_focused: bool,
+    pub(super) update_state: rules_update_io::UpdateRuntimeState,
+    pub(super) release_notes_modal: Option<ReleaseNotesModalState>,
+    pub(super) config_io_busy: bool,
+    pub(super) config_io_notice: Option<(String, bool)>,
+    pub(super) import_confirm_modal: Option<rules_update_io::ImportConfirmModalState>,
 }
 
 impl SettingsUi {
@@ -236,6 +267,13 @@ impl SettingsUi {
             history_busy: false,
             history_notice: None,
             clear_history_modal: false,
+            rule_draft: String::new(),
+            rule_input_focused: false,
+            update_state: rules_update_io::UpdateRuntimeState::default(),
+            release_notes_modal: None,
+            config_io_busy: false,
+            config_io_notice: None,
+            import_confirm_modal: None,
         }
     }
 
@@ -249,12 +287,16 @@ impl SettingsUi {
         self.hide_rules_modal = None;
         self.shortcuts_modal = None;
         self.clear_history_modal = false;
+        self.release_notes_modal = None;
+        self.import_confirm_modal = None;
         self.hotkey_recording = None;
         self.number_edit = None;
         self.font_search.clear();
         self.font_search_focused = false;
+        self.rule_input_focused = false;
         self.error = None;
         self.history_notice = None;
+        self.config_io_notice = None;
     }
 
     pub(super) fn release_caches(&mut self) {
@@ -266,6 +308,8 @@ impl SettingsUi {
             || self.hide_rules_modal.is_some()
             || self.shortcuts_modal.is_some()
             || self.clear_history_modal
+            || self.release_notes_modal.is_some()
+            || self.import_confirm_modal.is_some()
     }
 
     pub(super) fn close_overlays(&mut self) -> bool {
@@ -276,10 +320,16 @@ impl SettingsUi {
             self.clear_history_modal = false;
             closed = true;
         }
+        closed |= self.release_notes_modal.take().is_some();
+        closed |= self.import_confirm_modal.take().is_some();
         closed |= self.hotkey_recording.take().is_some();
         closed |= self.number_edit.take().is_some();
         if self.font_search_focused {
             self.font_search_focused = false;
+            closed = true;
+        }
+        if self.rule_input_focused {
+            self.rule_input_focused = false;
             closed = true;
         }
         self.font_search.clear();
@@ -303,6 +353,9 @@ impl SettingsUi {
                 SettingsNumberKind::UiScale => text_input::Target::SettingsUiScale,
                 SettingsNumberKind::FontSize => text_input::Target::SettingsFontSize,
             });
+        }
+        if search_focused && self.rule_input_focused {
+            return Some(text_input::Target::SettingsRuleName);
         }
         None
     }
@@ -3333,6 +3386,7 @@ impl Monitor {
                         this.cancel_hotkey_recording_quiet();
                         this.commit_settings_number_input(cx);
                         this.settings_ui.overlay = None;
+                        this.settings_ui.rule_input_focused = false;
                         this.focus_search(cx);
                         this.focus.clone().focus(window, cx);
                         cx.stop_propagation();
@@ -3351,6 +3405,9 @@ impl Monitor {
             (2usize, "keyboard", tr("shortcuts")),
             (3usize, "shield", tr("permissions")),
             (4usize, "history_clock", tr("dataAndHistory")),
+            (5usize, "bolt", tr("rules")),
+            (6usize, "download", tr("updates")),
+            (7usize, "archive_box", tr("importAndExport")),
         ];
         let mut sidebar = column()
             .w(spx(208.))
@@ -3395,6 +3452,7 @@ impl Monitor {
                         this.commit_settings_number_input(cx);
                         this.close_settings_anchored_overlay();
                         this.cancel_hotkey_recording(cx);
+                        this.settings_ui.rule_input_focused = false;
                         this.blur_search();
                         let was_filtered = !this.settings_ui.search_query.is_empty();
                         this.settings_ui.search_query.clear();
@@ -3439,6 +3497,9 @@ impl Monitor {
         let shortcut_cards = self.shortcuts_cards(&query, cx);
         let perm_cards = self.permission_cards(&query, cx);
         let data_history_cards = self.data_history_cards(&query, cx);
+        let rules_cards = self.rules_cards(&query, cx);
+        let update_cards = self.update_cards(&query, cx);
+        let import_export_cards = self.import_export_cards(&query, cx);
 
         let build_section = |title: &'static str, cards: Vec<gpui::AnyElement>| -> gpui::Div {
             column()
@@ -3473,12 +3534,18 @@ impl Monitor {
                 .child(build_section("startupAndBackground", startup_cards))
                 .child(build_section("shortcuts", shortcut_cards))
                 .child(build_section("permissions", perm_cards))
-                .child(build_section("dataAndHistory", data_history_cards));
+                .child(build_section("dataAndHistory", data_history_cards))
+                .child(build_section("rules", rules_cards))
+                .child(build_section("updates", update_cards))
+                .child(build_section("importAndExport", import_export_cards));
         } else if lang_cards.is_empty()
             && startup_cards.is_empty()
             && shortcut_cards.is_empty()
             && perm_cards.is_empty()
             && data_history_cards.is_empty()
+            && rules_cards.is_empty()
+            && update_cards.is_empty()
+            && import_export_cards.is_empty()
         {
             scroll_col = scroll_col.child(
                 div()
@@ -3506,6 +3573,16 @@ impl Monitor {
             }
             if !data_history_cards.is_empty() {
                 scroll_col = scroll_col.child(build_section("dataAndHistory", data_history_cards));
+            }
+            if !rules_cards.is_empty() {
+                scroll_col = scroll_col.child(build_section("rules", rules_cards));
+            }
+            if !update_cards.is_empty() {
+                scroll_col = scroll_col.child(build_section("updates", update_cards));
+            }
+            if !import_export_cards.is_empty() {
+                scroll_col =
+                    scroll_col.child(build_section("importAndExport", import_export_cards));
             }
         }
 
@@ -3687,7 +3764,10 @@ impl Monitor {
                         out.push(self.font_picker_overlay(kind, bounds, viewport, cx));
                     }
                     other => {
-                        if let Some(el) = self.data_history_overlay(&other, viewport, cx) {
+                        if let Some(el) = self
+                            .data_history_overlay(&other, viewport, cx)
+                            .or_else(|| self.rules_update_overlay(&other, viewport, cx))
+                        {
                             out.push(el);
                         }
                     }
@@ -3702,6 +3782,12 @@ impl Monitor {
         }
         if self.settings_ui.clear_history_modal {
             out.push(self.clear_history_modal_overlay(cx));
+        }
+        if let Some(modal) = self.settings_ui.release_notes_modal.clone() {
+            out.push(self.release_notes_modal_overlay(modal, window, cx));
+        }
+        if let Some(modal) = self.settings_ui.import_confirm_modal.clone() {
+            out.push(self.import_confirm_modal_overlay(modal, cx));
         }
         out
     }
@@ -5042,12 +5128,20 @@ mod tests {
         ui.shortcuts_modal = Some(ShortcutsModalState::new());
         ui.hotkey_recording = Some(HotkeyRecordingState::default());
         ui.clear_history_modal = true;
+        ui.release_notes_modal = Some(ReleaseNotesModalState::current());
+        ui.rule_input_focused = true;
         assert!(ui.has_overlay());
+        assert_eq!(
+            ui.active_text_target(true),
+            Some(text_input::Target::SettingsRuleName)
+        );
         ui.clear_transient();
         assert_eq!(ui.pending_scroll_section, None);
         assert!(!ui.has_overlay());
         assert!(!ui.is_recording_hotkey());
         assert!(!ui.clear_history_modal);
+        assert!(ui.release_notes_modal.is_none());
+        assert!(!ui.rule_input_focused);
     }
 
     #[test]

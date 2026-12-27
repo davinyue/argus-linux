@@ -9,7 +9,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub use crate::rules::ProcessRule;
 pub use crate::units::{ByteUnitStyle, NetworkSpeedUnit};
+pub use crate::updater::UpdateSettings;
 
 pub const AUTOSTART_FILENAME: &str = "dev.argus.taskmanager.desktop";
 const MAX_DESKTOP_ENTRY_BYTES: u64 = 256 * 1024;
@@ -774,6 +776,33 @@ impl Default for HistorySettings {
     }
 }
 
+fn deserialize_process_rules<'de, D>(deserializer: D) -> Result<Vec<ProcessRule>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(arr) = value.as_array() else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<ProcessRule> = Vec::new();
+    for item in arr {
+        let Ok(mut rule) = serde_json::from_value::<ProcessRule>(item.clone()) else {
+            continue;
+        };
+        let Some(norm) = ProcessRule::normalize_pattern(&rule.pattern) else {
+            continue;
+        };
+        rule.pattern = norm;
+        if !out
+            .iter()
+            .any(|existing| existing.pattern.eq_ignore_ascii_case(&rule.pattern))
+        {
+            out.push(rule);
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -855,6 +884,10 @@ pub struct AppSettings {
     pub network_speed_unit: NetworkSpeedUnit,
     #[serde(default)]
     pub history: HistorySettings,
+    #[serde(default, deserialize_with = "deserialize_process_rules")]
+    pub rules: Vec<ProcessRule>,
+    #[serde(default)]
+    pub update: UpdateSettings,
 }
 
 impl Default for AppSettings {
@@ -886,6 +919,8 @@ impl Default for AppSettings {
             byte_unit: ByteUnitStyle::Traditional,
             network_speed_unit: NetworkSpeedUnit::BytesPerSecond,
             history: HistorySettings::default(),
+            rules: Vec::new(),
+            update: UpdateSettings::default(),
         }
     }
 }
@@ -1371,6 +1406,8 @@ fn set_autostart_enabled_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::ProcessPriority;
+    use crate::updater::{DownloadRoute, MirrorProxy, UpdateChannel};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     struct TempDir(PathBuf);
@@ -2056,5 +2093,71 @@ mod tests {
         // Explicit null keeps space limit unlimited.
         fs::write(&path, br#"{"history":{"retention_max_mb":null}}"#).unwrap();
         assert_eq!(AppSettings::load_from(&path).history.retention_max_mb, None);
+    }
+
+    #[test]
+    fn rules_and_update_settings_round_trip_and_fallback() {
+        let tmp = TempDir::new("rules-update-settings");
+        let path = tmp.path().join("settings.json");
+
+        let custom = AppSettings {
+            rules: vec![
+                ProcessRule {
+                    pattern: "firefox".into(),
+                    priority: ProcessPriority::BelowNormal,
+                    efficiency_mode: false,
+                    enabled: true,
+                },
+                ProcessRule {
+                    pattern: "ffmpeg".into(),
+                    priority: ProcessPriority::Low,
+                    efficiency_mode: true,
+                    enabled: true,
+                },
+            ],
+            update: UpdateSettings {
+                auto_check: false,
+                notify_new_version: false,
+                show_release_notes: false,
+                channel: UpdateChannel::Beta,
+                download_route: DownloadRoute::ProxyFirst,
+                mirror: MirrorProxy::GhFast,
+                star_reminder: true,
+                last_checked_at: Some(1_700_000_123),
+                last_checked_source: Some("GitHub".into()),
+                last_seen_version: Some("0.0.3".into()),
+                last_star_prompt_date: Some("2026-12-27".into()),
+            },
+            ..AppSettings::default()
+        };
+        custom.save_to(&path).unwrap();
+        assert_eq!(AppSettings::load_from(&path), custom);
+
+        // Deduplicates case-insensitive rule patterns and skips invalid entries.
+        fs::write(
+            &path,
+            br#"{
+                "rules": [
+                    {"pattern": "  Firefox ", "priority": "low", "efficiency_mode": true, "enabled": true},
+                    {"pattern": "firefox", "priority": "high"},
+                    {"pattern": "   "},
+                    123
+                ],
+                "update": {
+                    "channel": "unknown",
+                    "download_route": "bad",
+                    "mirror": "bad"
+                }
+            }"#,
+        )
+        .unwrap();
+        let healed = AppSettings::load_from(&path);
+        assert_eq!(healed.rules.len(), 1);
+        assert_eq!(healed.rules[0].pattern, "Firefox");
+        assert_eq!(healed.rules[0].priority, ProcessPriority::Low);
+        assert!(healed.rules[0].efficiency_mode);
+        assert_eq!(healed.update.channel, UpdateChannel::Stable);
+        assert_eq!(healed.update.download_route, DownloadRoute::Auto);
+        assert_eq!(healed.update.mirror, MirrorProxy::GhProxy);
     }
 }

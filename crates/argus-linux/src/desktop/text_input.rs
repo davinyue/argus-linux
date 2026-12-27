@@ -18,6 +18,7 @@ pub(super) enum Target {
     SettingsFontSearch,
     SettingsHideRuleShow,
     SettingsHideRuleHide,
+    SettingsRuleName,
     TaskbarLabel,
     ThresholdValue,
     HistoryMetric,
@@ -40,6 +41,7 @@ impl Target {
             | Self::ConnectionNote
             | Self::SettingsHideRuleShow
             | Self::SettingsHideRuleHide => Some(80),
+            Self::SettingsRuleName => Some(128),
             Self::RunTask => Some(512),
             _ => None,
         }
@@ -269,7 +271,11 @@ impl Monitor {
             return Some(Target::ThresholdValue);
         }
         if self.page == Page::Settings {
-            if self.settings_ui.is_recording_hotkey() || self.settings_ui.shortcuts_modal.is_some()
+            if self.settings_ui.is_recording_hotkey()
+                || self.settings_ui.shortcuts_modal.is_some()
+                || self.settings_ui.release_notes_modal.is_some()
+                || self.settings_ui.import_confirm_modal.is_some()
+                || self.settings_ui.clear_history_modal
             {
                 return None;
             }
@@ -317,6 +323,7 @@ impl Monitor {
             Target::SettingsFontSearch => Some(&self.settings_ui.font_search),
             Target::SettingsHideRuleShow => self.settings_ui.hide_rule_draft(true),
             Target::SettingsHideRuleHide => self.settings_ui.hide_rule_draft(false),
+            Target::SettingsRuleName => Some(&self.settings_ui.rule_draft),
             Target::TaskbarLabel => self
                 .components_ui
                 .label_edit
@@ -361,6 +368,7 @@ impl Monitor {
             Target::SettingsFontSearch => Some(&mut self.settings_ui.font_search),
             Target::SettingsHideRuleShow => self.settings_ui.hide_rule_draft_mut(true),
             Target::SettingsHideRuleHide => self.settings_ui.hide_rule_draft_mut(false),
+            Target::SettingsRuleName => Some(&mut self.settings_ui.rule_draft),
             Target::TaskbarLabel => self.components_ui.label_edit.as_mut().map(|(_, s)| s),
             Target::ThresholdValue => self
                 .components_ui
@@ -544,6 +552,16 @@ impl Monitor {
                 self.settings_add_hide_rule(target == Target::SettingsHideRuleShow, cx);
             } else {
                 self.close_settings_hide_rules_modal(cx);
+            }
+            return true;
+        }
+        if target == Target::SettingsRuleName && matches!(k.key.as_str(), "enter" | "escape") {
+            if k.key == "enter" {
+                self.settings_add_process_rule(cx);
+            } else {
+                self.settings_ui.rule_input_focused = false;
+                self.blur_search();
+                cx.notify();
             }
             return true;
         }

@@ -100,6 +100,19 @@ pub(super) fn glyph_colored(id: &str, size: f32, color: u32) -> gpui::Svg {
         "database" => {
             "M4 6A8 3 0 1 0 20 6A8 3 0 1 0 4 6ZM4 6V18A8 3 0 0 0 20 18V6M4 12A8 3 0 0 0 20 12"
         }
+        "download" => "M12 3V15M12 15L7 10M12 15L17 10M4 17V20H20V17",
+        "upload" => "M12 15V3M12 3L7 8M12 3L17 8M4 17V20H20V17",
+        "bell" => "M18 8A6 6 0 0 0 6 8C6 15 3 17 3 17H21C21 17 18 15 18 8ZM10 21A2 2 0 0 0 14 21",
+        "sparkles" => {
+            "M12 3L13.8 8.2L19 10L13.8 11.8L12 17L10.2 11.8L5 10L10.2 8.2L12 3ZM19 15L19.9 17.1L22 18L19.9 18.9L19 21L18.1 18.9L16 18L18.1 17.1L19 15Z"
+        }
+        "star" => {
+            "M12 3L14.9 8.9L21.4 9.8L16.7 14.4L17.8 20.9L12 17.8L6.2 20.9L7.3 14.4L2.6 9.8L9.1 8.9L12 3Z"
+        }
+        "archive_box" => "M3 6H21V10H3ZM5 10V19Q5 20 6 20H18Q19 20 19 19V10M10 14H14",
+        "scroll_text" => {
+            "M6 3H18Q20 3 20 5V17Q20 20 17 20H7Q4 20 4 17V15H16V17M6 3Q4 3 4 5V15M8 7H16M8 11H14"
+        }
         _ => "M3 3H21V21H3ZM3 8H21M7 12H13M7 16H17",
     };
     gpui::svg()
@@ -1572,6 +1585,8 @@ impl Render for Monitor {
         }
         if self.page == Page::Settings {
             root = root.children(self.settings_overlays(w, cx));
+        } else if let Some(modal) = self.settings_ui.release_notes_modal.clone() {
+            root = root.child(self.release_notes_modal_overlay(modal, w, cx));
         }
         if self.page == Page::Services {
             if self.services_ui.filter_menu_open {
@@ -1624,6 +1639,9 @@ impl Render for Monitor {
         }
         if let Some(toast) = &self.services_ui.toast {
             root = root.child(self.service_toast(toast));
+        }
+        if self.star_banner_visible {
+            root = root.child(self.star_reminder_banner(cx));
         }
         if self.menu {
             root = root.child(

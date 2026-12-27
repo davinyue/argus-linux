@@ -166,7 +166,11 @@ struct Monitor {
     settings_ui: settings_page::SettingsUi,
     nav_expanded: bool,
     window_dark: bool,
+    window_active: bool,
     leak_tracker: crate::leak::LeakTracker,
+    rule_engine: crate::rules::RuleEngine,
+    star_banner_visible: bool,
+    update_startup_checked: bool,
     process_context_menu: Option<ProcessContextMenu>,
     component_settings: crate::components::Settings,
     components_ui: components_page::ComponentsUi,
@@ -421,6 +425,7 @@ impl Monitor {
                             })
                             .collect();
                         this.leak_tracker.update(&leak_rows);
+                        this.dispatch_process_rules(&s.rows, cx);
                         this.history_store.record(record);
                         let mem_pct = (s.capacity > 0)
                             .then(|| s.memory_kib as f64 * 100. / s.capacity as f64);
@@ -785,7 +790,11 @@ impl Monitor {
             settings_ui: settings_page::SettingsUi::new(),
             nav_expanded: false,
             window_dark: false,
+            window_active: true,
             leak_tracker: crate::leak::LeakTracker::default(),
+            rule_engine: crate::rules::RuleEngine::default(),
+            star_banner_visible: false,
+            update_startup_checked: false,
             process_context_menu: None,
             component_settings: crate::components::Settings::load(),
             components_ui: Default::default(),
@@ -865,12 +874,64 @@ impl Monitor {
         }
     }
 
+    pub(super) fn dispatch_process_rules(&mut self, rows: &[Row], cx: &mut Context<Self>) {
+        let targets = self
+            .rule_engine
+            .collect_pending(rows, &self.app_settings.rules);
+        if targets.is_empty() {
+            return;
+        }
+        let rev = self.rule_engine.revision();
+        cx.spawn(async move |view, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { crate::rules::apply_rule_targets(&targets) })
+                .await;
+            if outcome.permission_denied > 0 {
+                let _ = view.update(cx, |this, cx| {
+                    if this.rule_engine.revision() == rev {
+                        this.rule_engine.last_permission_denied = this
+                            .rule_engine
+                            .last_permission_denied
+                            .saturating_add(outcome.permission_denied);
+                        if this.page == Page::Settings {
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn relaunch_after_config_import(&mut self, cx: &mut Context<Self>) {
+        match crate::config_io::schedule_relaunch() {
+            Ok(()) => {
+                self.global_hotkey.shutdown();
+                self.tray.shutdown();
+                cx.quit();
+            }
+            Err(_) => {
+                self.show_toast(
+                    crate::settings::tr("importAppliedLive").to_owned(),
+                    false,
+                    cx,
+                );
+            }
+        }
+    }
+
     fn on_window_shown(&mut self, cx: &mut Context<Self>) {
         self.window_open = true;
+        self.window_active = true;
         self.window_minimized = false;
         self.hidden_since = None;
         self.memory_released_while_hidden = false;
         self.sample_wake_gen = self.sample_wake_gen.wrapping_add(1);
+        if !self.update_startup_checked {
+            self.update_startup_checked = true;
+            self.run_startup_update_and_star_checks(cx);
+        }
         if self.health.is_empty() && !self.sample.hw.disks.is_empty() && !self.paused {
             self.refresh_health(cx);
         }
@@ -1023,6 +1084,7 @@ impl Monitor {
     }
 
     fn on_window_deactivated(&mut self, cx: &mut Context<Self>) {
+        self.window_active = false;
         let mut changed = false;
         if self.held_modifiers != Modifiers::default() {
             self.held_modifiers = Modifiers::default();
@@ -1113,6 +1175,7 @@ impl Monitor {
             self.commit_settings_number_input(cx);
         }
         self.window_open = false;
+        self.window_active = false;
         self.window_minimized = false;
         if self.hidden_since.is_none() {
             self.hidden_since = Some(Instant::now());
@@ -2428,7 +2491,7 @@ impl Monitor {
         let vh = f32::from(viewport.height);
         let menu_w = services_page::MENU_WIDTH * scale;
         let has_group = menu.group_targets.len() > 1;
-        let row_count = if has_group { 3 } else { 2 };
+        let row_count = if has_group { 4 } else { 3 };
         let est_h = row_count as f32 * (30. * scale) + 18. * scale;
         let left = f32::from(menu.position.x)
             .min(vw - menu_w - 14. * scale)
@@ -2448,6 +2511,7 @@ impl Monitor {
         let end_all_name = menu.name.clone();
         let group_targets = menu.group_targets.clone();
         let copy_name = menu.name.clone();
+        let rule_name = menu.name.clone();
         let copy_label = label(&self.processes_l10n["menu"]["copyColumn"])
             .replace("{column}", &label(&self.columns["name"]["label"]));
 
@@ -2564,6 +2628,29 @@ impl Monitor {
                         let what = label(&this.actions_l10n["copyWhat"]["name"]);
                         let msg = label(&this.actions_l10n["copied"]).replace("{what}", &what);
                         this.show_toast(msg, false, cx);
+                    })),
+            )
+            .child(
+                horizontal()
+                    .id(("proc-ctx", 3usize))
+                    .h(theme::row_height(30.))
+                    .px_2()
+                    .gap_2()
+                    .rounded_md()
+                    .text_size(theme::fpx(12.5))
+                    .text_color(rgb(p.ink))
+                    .cursor_pointer()
+                    .hover(move |h| h.bg(rgb(p.menu_hover)))
+                    .child(surface::glyph_colored("bolt", 14. * scale, p.ink))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .child(crate::settings::tr("ruleAddFromProcess")),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.process_context_menu = None;
+                        this.open_or_add_rule_for_process(rule_name.clone(), window, cx);
                     })),
             );
 
@@ -3706,6 +3793,10 @@ impl Monitor {
         }
         if k.key == "escape" && self.page == Page::Settings && self.settings_ui.close_overlays() {
             self.global_hotkey.set_suspended(false);
+            cx.notify();
+            return;
+        }
+        if k.key == "escape" && self.settings_ui.release_notes_modal.take().is_some() {
             cx.notify();
             return;
         }
@@ -5490,7 +5581,9 @@ fn show_or_open_main_window(
                 })
                 .detach();
                 cx.observe_window_activation(window, |this, window, cx| {
-                    if !window.is_window_active() {
+                    if window.is_window_active() {
+                        this.window_active = true;
+                    } else {
                         this.on_window_deactivated(cx);
                     }
                 })
