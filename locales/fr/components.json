@@ -46,8 +46,6 @@
   "clickThrough": "Ignorer les clics",
   "clickThroughHelp": "Les clics traversent vers la fenêtre située dessous. Peut être désactivé depuis cette page.",
   "opacity": "Opacité",
-  "position": "Position de la fenêtre",
-  "positionHelp": "Saisissez les coordonnées ou faites glisser directement la fenêtre du moniteur.",
   "cpu": "CPU",
   "memory": "Mémoire",
   "gpu": "GPU",

@@ -46,8 +46,6 @@
   "clickThrough": "Ignorar cliques",
   "clickThroughHelp": "Os cliques do mouse atravessarão para as janelas abaixo. Você pode desativar nesta página.",
   "opacity": "Opacidade",
-  "position": "Posição da janela",
-  "positionHelp": "Digite as coordenadas ou arraste a janela do monitor para ajustar a posição.",
   "cpu": "CPU",
   "memory": "Memória",
   "gpu": "GPU",

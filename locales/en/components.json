@@ -46,8 +46,6 @@
   "clickThrough": "Click-through",
   "clickThroughHelp": "Mouse clicks pass through to windows underneath. Can be turned off on this page.",
   "opacity": "Opacity",
-  "position": "Window position",
-  "positionHelp": "Enter coordinates or drag the monitor window to reposition.",
   "cpu": "CPU",
   "memory": "Memory",
   "gpu": "GPU",

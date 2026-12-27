@@ -46,8 +46,6 @@
   "clickThrough": "鼠标穿透",
   "clickThroughHelp": "鼠标操作将作用于下方窗口。可在此页关闭。",
   "opacity": "不透明度",
-  "position": "窗口位置",
-  "positionHelp": "可输入位置，或拖动监控窗口调整位置。",
   "cpu": "CPU",
   "memory": "内存",
   "gpu": "GPU",

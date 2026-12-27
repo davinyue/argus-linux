@@ -46,8 +46,6 @@
   "clickThrough": "Mausklicks durchlassen",
   "clickThroughHelp": "Mauseingaben wirken auf das darunterliegende Fenster. Kann auf dieser Seite deaktiviert werden.",
   "opacity": "Deckkraft",
-  "position": "Fensterposition",
-  "positionHelp": "Position eingeben oder das Monitor-Fenster direkt verschieben.",
   "cpu": "CPU",
   "memory": "Arbeitsspeicher",
   "gpu": "GPU",

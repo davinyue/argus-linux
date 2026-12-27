@@ -1176,64 +1176,6 @@ impl Monitor {
                         .unwrap_or(7),
                     cx,
                 ),
-            )
-            .child(
-                horizontal()
-                    .bg(rgb(p.panel))
-                    .border_1()
-                    .border_color(rgb(p.edge))
-                    .rounded_lg()
-                    .p_3()
-                    .gap_2()
-                    .child(
-                        column()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_size(theme::fpx(13.))
-                                    .text_color(rgb(p.ink))
-                                    .child(tr("position")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme::fpx(12.))
-                                    .text_color(rgb(p.muted))
-                                    .child(tr("positionHelp")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme::fpx(13.))
-                            .text_color(rgb(p.ink))
-                            .child(format!("{} × {}", s.position[0], s.position[1])),
-                    )
-                    .children(
-                        [("←", -20, 0), ("→", 20, 0), ("↑", 0, -20), ("↓", 0, 20)]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, (text, x, y))| {
-                                div()
-                                    .id(("position", i))
-                                    .p_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(rgb(p.edge))
-                                    .bg(rgb(p.card))
-                                    .text_size(theme::fpx(13.))
-                                    .text_color(rgb(p.ink))
-                                    .cursor_pointer()
-                                    .child(text)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.change_components(
-                                            |s| {
-                                                s.position[0] = (s.position[0] + x).max(0);
-                                                s.position[1] = (s.position[1] + y).max(0);
-                                            },
-                                            cx,
-                                        )
-                                    }))
-                            }),
-                    ),
             );
         let query = ui.query.trim().to_lowercase();
         let show_tray = query.is_empty()
@@ -1255,7 +1197,6 @@ impl Monitor {
                 "locked",
                 "clickThrough",
                 "opacity",
-                "position",
                 "cpu",
                 "memory",
                 "gpu",

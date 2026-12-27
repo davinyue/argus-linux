@@ -46,8 +46,6 @@
   "clickThrough": "Tıklama geçişi",
   "clickThroughHelp": "Fare işlemleri alttaki pencereye iletilir. Bu sayfadan kapatılabilir.",
   "opacity": "Opaklık",
-  "position": "Pencere konumu",
-  "positionHelp": "Koordinatları girin veya ayarlamak için izleyici penceresini sürükleyin.",
   "cpu": "CPU",
   "memory": "Bellek",
   "gpu": "GPU",

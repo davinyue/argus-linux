@@ -46,8 +46,6 @@
   "clickThrough": "마우스 클릭 통과",
   "clickThroughHelp": "마우스 동작이 아래 창에 전달됩니다. 이 페이지에서 끌 수 있습니다.",
   "opacity": "불투명도",
-  "position": "창 위치",
-  "positionHelp": "좌표를 입력하거나 모니터 창을 드래그해 위치를 조정하세요.",
   "cpu": "CPU",
   "memory": "메모리",
   "gpu": "GPU",

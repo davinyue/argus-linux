@@ -46,8 +46,6 @@
   "clickThrough": "Ignorar clics",
   "clickThroughHelp": "Los clics del ratón pasarán a las ventanas inferiores. Puedes desactivarlo desde esta página.",
   "opacity": "Opacidad",
-  "position": "Posición de ventana",
-  "positionHelp": "Introduce las coordenadas o arrastra la ventana del monitor para moverla.",
   "cpu": "CPU",
   "memory": "Memoria",
   "gpu": "GPU",

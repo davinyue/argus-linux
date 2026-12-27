@@ -46,8 +46,6 @@
   "clickThrough": "マウス操作を透過",
   "clickThroughHelp": "マウス操作が背後のウィンドウに届きます。このページからオフに戻せます。",
   "opacity": "不透明度",
-  "position": "ウィンドウ位置",
-  "positionHelp": "座標を入力するか、モニターウィンドウをドラッグして位置を調整します。",
   "cpu": "CPU",
   "memory": "メモリ",
   "gpu": "GPU",
