@@ -2,11 +2,12 @@
 resolver = "3"
 members = ["crates/argus-linux"]
 default-members = ["crates/argus-linux"]
-exclude = ["vendor/gpui"]
+exclude = ["vendor/gpui", "vendor/gpui-renderer-wgpu"]
 
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }
 gpui_platform_linux = { path = "vendor/gpui-platform-linux" }
+gpui_renderer_wgpu = { path = "vendor/gpui-renderer-wgpu" }
 
 [workspace.package]
 edition = "2024"

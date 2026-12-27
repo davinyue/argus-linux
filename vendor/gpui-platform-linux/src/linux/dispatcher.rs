@@ -26,12 +26,29 @@ pub(crate) struct LinuxDispatcher {
 }
 
 const MIN_THREADS: usize = 2;
+const MAX_DEFAULT_THREADS: usize = 4;
+
+fn resolve_worker_thread_count(available_cores: usize, env_override: Option<&str>) -> usize {
+    let max_cores = available_cores.max(MIN_THREADS);
+    if let Some(raw) = env_override
+        && let Ok(requested) = raw.trim().parse::<usize>()
+        && requested > 0
+    {
+        return requested.clamp(MIN_THREADS, max_cores);
+    }
+    max_cores.clamp(MIN_THREADS, MAX_DEFAULT_THREADS)
+}
+
+fn worker_thread_count() -> usize {
+    let available_cores = std::thread::available_parallelism().map_or(MIN_THREADS, |n| n.get());
+    let env_override = std::env::var("GPUI_WORKER_THREADS").ok();
+    resolve_worker_thread_count(available_cores, env_override.as_deref())
+}
 
 impl LinuxDispatcher {
     pub fn new(main_sender: PriorityQueueCalloopSender<RunnableVariant>) -> Self {
         let (background_sender, background_receiver) = PriorityQueueReceiver::new();
-        let thread_count =
-            std::thread::available_parallelism().map_or(MIN_THREADS, |i| i.get().max(MIN_THREADS));
+        let thread_count = worker_thread_count();
 
         let mut background_threads = (0..thread_count)
             .map(|i| {
@@ -310,6 +327,20 @@ impl<T> calloop::EventSource for PriorityQueueCalloopReceiver<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_thread_count_respects_default_cap_and_override() {
+        assert_eq!(resolve_worker_thread_count(1, None), 2);
+        assert_eq!(resolve_worker_thread_count(2, None), 2);
+        assert_eq!(resolve_worker_thread_count(4, None), 4);
+        assert_eq!(resolve_worker_thread_count(32, None), 4);
+
+        assert_eq!(resolve_worker_thread_count(32, Some("1")), 2);
+        assert_eq!(resolve_worker_thread_count(32, Some("8")), 8);
+        assert_eq!(resolve_worker_thread_count(32, Some("64")), 32);
+        assert_eq!(resolve_worker_thread_count(32, Some("0")), 4);
+        assert_eq!(resolve_worker_thread_count(32, Some("invalid")), 4);
+    }
 
     #[test]
     fn calloop_works() {

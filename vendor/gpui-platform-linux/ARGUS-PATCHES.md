@@ -14,3 +14,11 @@ available after the field was painted, it also queries the current caret bounds.
 
 The X11 input method changes are in `src/linux/x11/client.rs`,
 `src/linux/x11/xim_handler.rs` and `src/linux/x11/window.rs`.
+
+## Worker thread pool cap
+
+`src/linux/dispatcher.rs` caps the default background worker pool in
+`LinuxDispatcher::new` to `MAX_DEFAULT_THREADS = 4` (clamped to `2..=4`)
+instead of spawning one thread per logical CPU core. Setting
+`GPUI_WORKER_THREADS=<n>` overrides the default cap and clamps `<n>` to
+`2..=available_parallelism`.

@@ -187,7 +187,6 @@ features = [
     "png",
     "pnm",
     "qoi",
-    "rayon",
     "tga",
     "tiff",
     "webp",
