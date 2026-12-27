@@ -19,14 +19,14 @@ pub(in super::super) struct ReleaseNotesModalState {
 }
 
 impl ReleaseNotesModalState {
-    pub(super) fn current() -> Self {
+    pub(in super::super) fn current() -> Self {
         Self {
             doc: current_version_release_notes(),
             scroll: gpui::ScrollHandle::new(),
         }
     }
 
-    pub(super) fn from_release(release: &ReleaseInfo) -> Self {
+    pub(in super::super) fn from_release(release: &ReleaseInfo) -> Self {
         let doc = if release.body.trim().is_empty() {
             ReleaseNotesDocument {
                 version: release.version.clone(),
@@ -59,12 +59,12 @@ pub(in super::super) struct ImportConfirmModalState {
 
 #[derive(Clone, Debug, Default)]
 pub(in super::super) struct UpdateRuntimeState {
-    pub(super) checking: bool,
-    pub(super) downloading: bool,
-    pub(super) available: Option<ReleaseInfo>,
-    pub(super) current_remote: Option<ReleaseInfo>,
-    pub(super) downloaded: Option<(PathBuf, bool)>,
-    pub(super) error: Option<String>,
+    pub(in super::super) checking: bool,
+    pub(in super::super) downloading: bool,
+    pub(in super::super) available: Option<ReleaseInfo>,
+    pub(in super::super) current_remote: Option<ReleaseInfo>,
+    pub(in super::super) downloaded: Option<(PathBuf, bool)>,
+    pub(in super::super) error: Option<String>,
 }
 
 pub(super) fn priority_label(priority: ProcessPriority) -> &'static str {
@@ -78,14 +78,14 @@ pub(super) fn priority_label(priority: ProcessPriority) -> &'static str {
     }
 }
 
-pub(super) fn channel_label(channel: UpdateChannel) -> &'static str {
+pub(in super::super) fn channel_label(channel: UpdateChannel) -> &'static str {
     match channel {
         UpdateChannel::Stable => tr("updateChannelStable"),
         UpdateChannel::Beta => tr("updateChannelBeta"),
     }
 }
 
-pub(super) fn route_label(route: DownloadRoute) -> &'static str {
+pub(in super::super) fn route_label(route: DownloadRoute) -> &'static str {
     match route {
         DownloadRoute::Auto => tr("updateRouteAuto"),
         DownloadRoute::Direct => tr("updateRouteDirect"),
@@ -203,6 +203,11 @@ impl Monitor {
     }
 
     pub(in super::super) fn run_startup_update_and_star_checks(&mut self, cx: &mut Context<Self>) {
+        if should_open_first_launch_onboarding(&self.app_settings) {
+            self.open_onboarding_modal(cx);
+            return;
+        }
+
         let cur_ver = env!("CARGO_PKG_VERSION");
         let mut next = self.app_settings.clone();
         let mut settings_changed = false;
@@ -254,7 +259,7 @@ impl Monitor {
         }
     }
 
-    pub(super) fn start_update_check(&mut self, silent: bool, cx: &mut Context<Self>) {
+    pub(in super::super) fn start_update_check(&mut self, silent: bool, cx: &mut Context<Self>) {
         if self.settings_ui.update_state.checking || self.settings_ui.update_state.downloading {
             return;
         }
@@ -288,6 +293,8 @@ impl Monitor {
             };
             let _ = view.update(cx, |this, cx| {
                 this.settings_ui.update_state.checking = false;
+                let from_about = this.about_ui.manual_check_pending;
+                this.about_ui.manual_check_pending = false;
                 match result {
                     Ok(UpdateCheckOutcome::UpToDate {
                         checked_at,
@@ -300,8 +307,12 @@ impl Monitor {
                         this.settings_ui.update_state.error = None;
                         let mut next = this.app_settings.clone();
                         next.update.last_checked_at = Some(checked_at);
-                        next.update.last_checked_source = Some(source);
+                        next.update.last_checked_source = Some(source.clone());
                         this.save_app_settings(next);
+                        crate::logging::info("updater", &format!("up to date (source={source})"));
+                        if from_about {
+                            this.show_toast(tr("updateUpToDate").to_owned(), false, cx);
+                        }
                     }
                     Ok(UpdateCheckOutcome::Available {
                         checked_at,
@@ -314,8 +325,12 @@ impl Monitor {
                         this.settings_ui.update_state.error = None;
                         let mut next = this.app_settings.clone();
                         next.update.last_checked_at = Some(checked_at);
-                        next.update.last_checked_source = Some(source);
+                        next.update.last_checked_source = Some(source.clone());
                         this.save_app_settings(next);
+                        crate::logging::info(
+                            "updater",
+                            &format!("update available version={ver} source={source}"),
+                        );
 
                         let in_background =
                             !this.window_open || this.window_minimized || !this.window_active;
@@ -333,6 +348,14 @@ impl Monitor {
                         }
                     }
                     Err(err) => {
+                        crate::logging::warn("updater", &format!("update check failed: {err}"));
+                        if from_about {
+                            this.show_toast(
+                                tr("updateErrorDetail").replace("{error}", &err),
+                                true,
+                                cx,
+                            );
+                        }
                         if !silent {
                             this.settings_ui.update_state.error = Some(err);
                         }
@@ -344,7 +367,7 @@ impl Monitor {
         .detach();
     }
 
-    fn start_update_download(&mut self, cx: &mut Context<Self>) {
+    pub(in super::super) fn start_update_download(&mut self, cx: &mut Context<Self>) {
         if self.settings_ui.update_state.downloading || self.settings_ui.update_state.checking {
             return;
         }
@@ -1996,5 +2019,28 @@ impl Monitor {
                     ),
             )
             .into_any_element()
+    }
+}
+
+pub(in super::super) fn should_open_first_launch_onboarding(settings: &AppSettings) -> bool {
+    !settings.onboarding_completed && settings.update.last_seen_version.is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_launch_onboarding_only_triggers_for_fresh_installs() {
+        let fresh = AppSettings::default();
+        assert!(should_open_first_launch_onboarding(&fresh));
+
+        let mut completed = AppSettings::default();
+        completed.onboarding_completed = true;
+        assert!(!should_open_first_launch_onboarding(&completed));
+
+        let mut upgrading = AppSettings::default();
+        upgrading.update.last_seen_version = Some("0.0.2".into());
+        assert!(!should_open_first_launch_onboarding(&upgrading));
     }
 }

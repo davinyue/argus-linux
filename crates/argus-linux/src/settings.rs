@@ -888,6 +888,8 @@ pub struct AppSettings {
     pub rules: Vec<ProcessRule>,
     #[serde(default)]
     pub update: UpdateSettings,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppSettings {
@@ -921,6 +923,7 @@ impl Default for AppSettings {
             history: HistorySettings::default(),
             rules: Vec::new(),
             update: UpdateSettings::default(),
+            onboarding_completed: false,
         }
     }
 }
@@ -1475,13 +1478,15 @@ mod tests {
         let legacy = AppSettings::load_from(&path);
         assert_eq!(legacy.default_page, DefaultPage::Performance);
         assert!(legacy.kernel_sensors_enabled);
+        assert!(!legacy.onboarding_completed);
         assert_eq!(legacy.saved_xfce_shortcut, None);
 
-        // Round-trip with kernel_sensors_enabled: false and saved_xfce_shortcut set.
+        // Round-trip with kernel_sensors_enabled: false, onboarding_completed: true, and saved_xfce_shortcut set.
         let custom = AppSettings {
             default_page: DefaultPage::Components,
             kernel_sensors_enabled: false,
             saved_xfce_shortcut: Some("xfce4-taskmanager".into()),
+            onboarding_completed: true,
             ..AppSettings::default()
         };
         custom.save_to(&path).unwrap();

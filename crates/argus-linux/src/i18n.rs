@@ -98,11 +98,12 @@ pub enum LocaleFile {
     Settings = 10,
     Shell = 11,
     Startup = 12,
+    About = 13,
 }
 
 impl LocaleFile {
     #[cfg(test)]
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Actions,
         Self::Common,
         Self::Components,
@@ -116,6 +117,7 @@ impl LocaleFile {
         Self::Settings,
         Self::Shell,
         Self::Startup,
+        Self::About,
     ];
 
     #[cfg(test)]
@@ -134,6 +136,7 @@ impl LocaleFile {
             Self::Settings => "settings.json",
             Self::Shell => "shell.json",
             Self::Startup => "startup.json",
+            Self::About => "about.json",
         }
     }
 }
@@ -180,6 +183,9 @@ macro_rules! locale_files_for_lang {
             LocaleFile::Startup => {
                 include_str!(concat!("../../../locales/", $code, "/startup.json"))
             }
+            LocaleFile::About => {
+                include_str!(concat!("../../../locales/", $code, "/about.json"))
+            }
         }
     };
 }
@@ -203,8 +209,8 @@ fn raw_json(lang: ResolvedLanguage, file: LocaleFile) -> &'static str {
 }
 
 static ACTIVE_LANG: AtomicU8 = AtomicU8::new(ResolvedLanguage::ZhCn as u8);
-static CACHE: [[OnceLock<serde_json::Value>; 13]; 13] =
-    [const { [const { OnceLock::new() }; 13] }; 13];
+static CACHE: [[OnceLock<serde_json::Value>; 14]; 13] =
+    [const { [const { OnceLock::new() }; 14] }; 13];
 
 fn matches_lang_prefix(normalized: &str, prefix: &str) -> bool {
     normalized == prefix

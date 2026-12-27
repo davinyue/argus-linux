@@ -254,6 +254,9 @@ impl Monitor {
     }
 
     pub(super) fn text_target(&self) -> Option<Target> {
+        if self.about_ui.has_modal() || self.settings_ui.release_notes_modal.is_some() {
+            return None;
+        }
         if self.run_task_modal.is_some() {
             return Some(Target::RunTask);
         }

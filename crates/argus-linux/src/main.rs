@@ -1,4 +1,6 @@
 #[cfg(target_os = "linux")]
+mod about;
+#[cfg(target_os = "linux")]
 mod chart;
 #[cfg(target_os = "linux")]
 mod components;
@@ -28,6 +30,8 @@ mod i18n;
 mod icons;
 #[cfg(target_os = "linux")]
 mod leak;
+#[cfg(target_os = "linux")]
+mod logging;
 #[cfg(target_os = "linux")]
 mod memory;
 #[cfg(target_os = "linux")]
@@ -114,6 +118,7 @@ fn main() {
         tray::SingleInstanceResult::Primary(lock) => lock,
         tray::SingleInstanceResult::Secondary => return,
     };
+    logging::init();
     desktop::run(options, instance_lock);
 }
 

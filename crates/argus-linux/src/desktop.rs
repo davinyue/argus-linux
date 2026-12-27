@@ -38,10 +38,11 @@ enum Page {
     History,
     Components,
     Settings,
+    About,
 }
 
 impl Page {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Processes,
         Self::Performance,
         Self::Services,
@@ -50,6 +51,7 @@ impl Page {
         Self::History,
         Self::Components,
         Self::Settings,
+        Self::About,
     ];
 }
 
@@ -138,6 +140,8 @@ struct Monitor {
     descending: bool,
     paused: bool,
     logo: Arc<Image>,
+    about_logo: Arc<Image>,
+    about_ui: about_page::AboutUi,
     shell: &'static serde_json::Value,
     common: &'static serde_json::Value,
     perf: &'static serde_json::Value,
@@ -776,6 +780,11 @@ impl Monitor {
                 ImageFormat::Png,
                 include_bytes!("../../../resources/icons/32x32.png").to_vec(),
             )),
+            about_logo: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../../../resources/icons/256x256.png").to_vec(),
+            )),
+            about_ui: about_page::AboutUi::default(),
             shell,
             common,
             perf,
@@ -904,6 +913,13 @@ impl Monitor {
         .detach();
     }
 
+    pub(super) fn quit_argus(&mut self, cx: &mut Context<Self>) {
+        crate::logging::info("app", "user requested quit from about page");
+        self.global_hotkey.shutdown();
+        self.tray.shutdown();
+        cx.quit();
+    }
+
     pub(super) fn relaunch_after_config_import(&mut self, cx: &mut Context<Self>) {
         match crate::config_io::schedule_relaunch() {
             Ok(()) => {
@@ -964,6 +980,11 @@ impl Monitor {
                 self.refresh_settings_autostart();
                 self.refresh_permissions_status(cx);
                 self.refresh_history_storage_stats(cx);
+            }
+            Page::About => {
+                if self.settings_ui.permissions.is_none() && !self.settings_ui.permissions_loading {
+                    self.refresh_permissions_status(cx);
+                }
             }
             Page::Connections
                 if !self.connections_ui.snapshot.loaded
@@ -1198,6 +1219,7 @@ impl Monitor {
         self.connections_ui.clear_transient();
         self.components_ui.clear_transient();
         self.settings_ui.clear_transient();
+        self.about_ui.clear_transient();
         if self.app_settings.hide_release_memory_minutes == Some(0) {
             self.release_hidden_memory_caches(cx);
         }
@@ -1216,6 +1238,7 @@ impl Monitor {
     }
 }
 
+mod about_page;
 mod components_page;
 mod connections_page;
 mod cpu_details;
@@ -2750,6 +2773,7 @@ impl Monitor {
         self.process_context_menu = None;
         self.components_ui.clear_transient();
         self.settings_ui.clear_transient();
+        self.about_ui.clear_transient();
         self.global_hotkey.set_suspended(false);
         self.history_ui.close_menu();
         self.held = false;
@@ -2798,6 +2822,10 @@ impl Monitor {
             self.refresh_settings_autostart();
             self.refresh_permissions_status(cx);
             self.refresh_history_storage_stats(cx);
+        } else if page == Page::About {
+            if self.settings_ui.permissions.is_none() && !self.settings_ui.permissions_loading {
+                self.refresh_permissions_status(cx);
+            }
         }
         cx.notify();
     }
@@ -3582,6 +3610,27 @@ impl Monitor {
             }
             return;
         }
+        if self.about_ui.has_modal() {
+            if k.key == "escape" {
+                if let Some(m) = &mut self.about_ui.onboarding {
+                    if m.dropdown.take().is_some() {
+                        cx.notify();
+                    } else {
+                        self.complete_onboarding(cx);
+                    }
+                } else if self.about_ui.doc_modal.take().is_some() {
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if self.settings_ui.release_notes_modal.is_some() {
+            if k.key == "escape" {
+                self.settings_ui.release_notes_modal = None;
+                cx.notify();
+            }
+            return;
+        }
         if self.native_text_keys(k, cx) {
             if matches!(k.key.as_str(), "left" | "right" | "home" | "end") {
                 window.invalidate_character_coordinates();
@@ -3818,6 +3867,7 @@ impl Monitor {
                 "6" => Some(5),
                 "7" => Some(6),
                 "8" => Some(7),
+                "9" => Some(8),
                 _ => None,
             } {
                 self.switch_page(Page::ALL[idx], cx);
@@ -4443,13 +4493,14 @@ impl Monitor {
         if k.modifiers.control && k.key == "f" {
             self.components_ui.clear_transient();
             self.settings_ui.clear_transient();
+            self.about_ui.clear_transient();
             self.global_hotkey.set_suspended(false);
             self.page = Page::Processes;
             self.focus_search(cx);
             cx.notify();
             return;
         }
-        if self.page == Page::Performance
+        if matches!(self.page, Page::Performance | Page::About)
             && !self.search
             && k.key == "escape"
             && !self.menu
@@ -4460,7 +4511,7 @@ impl Monitor {
             window.minimize_window();
             return;
         }
-        if self.page == Page::Performance || !self.search {
+        if matches!(self.page, Page::Performance | Page::About) || !self.search {
             return;
         } else if k.modifiers.control {
             match k.key.as_str() {

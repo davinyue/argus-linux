@@ -1,7 +1,7 @@
 mod data_history;
 mod rules_update_io;
 
-pub(super) use rules_update_io::ReleaseNotesModalState;
+pub(super) use rules_update_io::{ReleaseNotesModalState, channel_label, route_label};
 
 use super::surface::glyph_colored;
 use super::theme::{self, fpx, palette, row_height, spx, ui_scale};
@@ -389,7 +389,7 @@ impl SettingsUi {
     }
 }
 
-fn format_version_tag(version: Option<&str>, fallback: &str) -> String {
+pub(super) fn format_version_tag(version: Option<&str>, fallback: &str) -> String {
     let raw = version.unwrap_or(fallback).trim_start_matches('v');
     format!("v{raw}")
 }
@@ -463,7 +463,7 @@ fn settings_notice_banner(text: impl Into<SharedString>, error: bool) -> gpui::D
         .child(text.into())
 }
 
-fn keycap_badge(text: impl Into<SharedString>, muted: bool) -> gpui::Div {
+pub(super) fn keycap_badge(text: impl Into<SharedString>, muted: bool) -> gpui::Div {
     let p = palette();
     div()
         .px(spx(8.))
@@ -478,7 +478,7 @@ fn keycap_badge(text: impl Into<SharedString>, muted: bool) -> gpui::Div {
         .child(text.into())
 }
 
-fn keycap_combo(tokens: &[String], with_plus: bool, muted: bool) -> gpui::Div {
+pub(super) fn keycap_combo(tokens: &[String], with_plus: bool, muted: bool) -> gpui::Div {
     let p = palette();
     let mut row = horizontal().flex_shrink_0().gap(spx(4.)).items_center();
     for (idx, token) in tokens.iter().enumerate() {
@@ -495,7 +495,7 @@ fn keycap_combo(tokens: &[String], with_plus: bool, muted: bool) -> gpui::Div {
     row
 }
 
-fn keycap_combo_strs(tokens: &[&str], with_plus: bool, muted: bool) -> gpui::Div {
+pub(super) fn keycap_combo_strs(tokens: &[&str], with_plus: bool, muted: bool) -> gpui::Div {
     let p = palette();
     let mut row = horizontal().flex_shrink_0().gap(spx(4.)).items_center();
     for (idx, &token) in tokens.iter().enumerate() {
@@ -532,7 +532,7 @@ pub(super) fn format_hotkey_error(err: &crate::global_hotkey::HotkeyError) -> St
     }
 }
 
-fn status_pill(color: u32, text: impl Into<SharedString>) -> gpui::Div {
+pub(super) fn status_pill(color: u32, text: impl Into<SharedString>) -> gpui::Div {
     let p = palette();
     horizontal()
         .flex_shrink_0()
@@ -552,7 +552,7 @@ fn status_pill(color: u32, text: impl Into<SharedString>) -> gpui::Div {
         )
 }
 
-fn action_button(
+pub(super) fn action_button(
     id: impl Into<gpui::ElementId>,
     label_text: impl Into<SharedString>,
     disabled: bool,
@@ -585,7 +585,10 @@ fn action_button(
     btn.child(label_text.into())
 }
 
-fn toggle_switch(id: impl Into<gpui::ElementId>, enabled: bool) -> gpui::Stateful<gpui::Div> {
+pub(super) fn toggle_switch(
+    id: impl Into<gpui::ElementId>,
+    enabled: bool,
+) -> gpui::Stateful<gpui::Div> {
     let p = palette();
     horizontal()
         .id(id)
@@ -649,7 +652,7 @@ fn settings_card(
         .child(right_el)
 }
 
-fn dropdown_trigger(
+pub(super) fn dropdown_trigger(
     id: impl Into<gpui::ElementId>,
     text: impl Into<SharedString>,
     open: bool,
@@ -687,7 +690,7 @@ fn dropdown_trigger(
         .child(glyph_colored(icon, 12. * ui_scale(), p.muted))
 }
 
-fn segmented_control<T: Copy + PartialEq + 'static>(
+pub(super) fn segmented_control<T: Copy + PartialEq + 'static>(
     id_prefix: &'static str,
     current: T,
     options: Vec<(T, Option<&'static str>, &'static str)>,
@@ -826,7 +829,7 @@ impl Monitor {
         }
     }
 
-    fn sync_theme_from_settings(&self, window: Option<&Window>) {
+    pub(super) fn sync_theme_from_settings(&self, window: Option<&Window>) {
         theme::sync(
             self.resolved_dark_mode(window),
             self.app_settings.ui_scale,
@@ -1225,7 +1228,7 @@ impl Monitor {
         .detach();
     }
 
-    fn start_privileged_install(&mut self, is_update: bool, cx: &mut Context<Self>) {
+    pub(super) fn start_privileged_install(&mut self, is_update: bool, cx: &mut Context<Self>) {
         if self.settings_ui.privileged_busy.is_some() {
             return;
         }
@@ -1267,7 +1270,7 @@ impl Monitor {
         .detach();
     }
 
-    fn start_privileged_uninstall(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_privileged_uninstall(&mut self, cx: &mut Context<Self>) {
         if self.settings_ui.privileged_busy.is_some() {
             return;
         }
@@ -1299,7 +1302,7 @@ impl Monitor {
         .detach();
     }
 
-    fn toggle_kernel_sensors(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_kernel_sensors(&mut self, cx: &mut Context<Self>) {
         let mut next = self.app_settings.clone();
         next.kernel_sensors_enabled = !next.kernel_sensors_enabled;
         if self.save_app_settings(next) {
@@ -1321,7 +1324,7 @@ impl Monitor {
         }
     }
 
-    fn start_memory_install(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_memory_install(&mut self, cx: &mut Context<Self>) {
         if self.settings_ui.memory_busy.is_some()
             || self.memory_setup == crate::memory_setup::Setup::Installing
         {
@@ -1357,7 +1360,7 @@ impl Monitor {
         .detach();
     }
 
-    fn start_memory_uninstall(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_memory_uninstall(&mut self, cx: &mut Context<Self>) {
         if self.settings_ui.memory_busy.is_some()
             || self.memory_setup == crate::memory_setup::Setup::Installing
         {
@@ -1397,7 +1400,45 @@ impl Monitor {
         .detach();
     }
 
-    fn start_shortcut_enable(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_rapl_authorize(&mut self, cx: &mut Context<Self>) {
+        if self.rapl_setup == crate::rapl::Setup::Enabling {
+            return;
+        }
+        self.rapl_setup = crate::rapl::Setup::Enabling;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let success = cx
+                .background_executor()
+                .spawn(async { crate::rapl::authorize() })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.rapl_setup = if success {
+                    crate::rapl::Setup::Hidden
+                } else {
+                    crate::rapl::Setup::Failed
+                };
+                if success {
+                    crate::logging::info("rapl", "RAPL authorization succeeded");
+                    this.show_toast(
+                        crate::about::tr("guideSensorsRaplEnabledToast").to_owned(),
+                        false,
+                        cx,
+                    );
+                } else {
+                    crate::logging::warn("rapl", "RAPL authorization failed");
+                    this.show_toast(
+                        crate::about::tr("guideSensorsRaplFailedToast").to_owned(),
+                        true,
+                        cx,
+                    );
+                }
+                this.refresh_permissions_status(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn start_shortcut_enable(&mut self, cx: &mut Context<Self>) {
         if self.settings_ui.shortcut_busy {
             return;
         }
@@ -1437,7 +1478,7 @@ impl Monitor {
         .detach();
     }
 
-    fn start_shortcut_restore(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_shortcut_restore(&mut self, cx: &mut Context<Self>) {
         if self.settings_ui.shortcut_busy {
             return;
         }
@@ -3953,23 +3994,28 @@ impl Monitor {
                             .text_color(rgb(p.ink))
                             .child(tr("shortcutSwitchPages")),
                     )
-                    .child(keycap_combo_strs(&["Ctrl", "1–8"], true, false)),
+                    .child(keycap_combo_strs(&["Ctrl", "1–9"], true, false)),
             )
             .child(
                 horizontal()
                     .gap(spx(8.))
                     .child(page_cell("processes", "apps", "1"))
                     .child(page_cell("performance", "pulse", "2"))
-                    .child(page_cell("services", "services_nav", "3"))
-                    .child(page_cell("startup", "power", "4")),
+                    .child(page_cell("services", "services_nav", "3")),
             )
             .child(
                 horizontal()
                     .gap(spx(8.))
+                    .child(page_cell("startup", "power", "4"))
                     .child(page_cell("network", "globe", "5"))
-                    .child(page_cell("history", "history_clock", "6"))
+                    .child(page_cell("history", "history_clock", "6")),
+            )
+            .child(
+                horizontal()
+                    .gap(spx(8.))
                     .child(page_cell("components", "components_nav", "7"))
-                    .child(page_cell("settings", "settings_nav", "8")),
+                    .child(page_cell("settings", "settings_nav", "8"))
+                    .child(page_cell("about", "about_nav", "9")),
             )
             .child(
                 horizontal()

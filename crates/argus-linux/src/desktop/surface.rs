@@ -302,27 +302,7 @@ impl Monitor {
                         .rounded_md()
                         .child(label(&t["enableRapl"]))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if this.rapl_setup == Setup::Enabling {
-                                return;
-                            }
-                            this.rapl_setup = Setup::Enabling;
-                            cx.notify();
-                            cx.spawn(async move |view, cx| {
-                                let success = cx
-                                    .background_executor()
-                                    .spawn(async { crate::rapl::authorize() })
-                                    .await;
-                                let _ = view.update(cx, |this, cx| {
-                                    this.rapl_setup = if success {
-                                        Setup::Hidden
-                                    } else {
-                                        Setup::Failed
-                                    };
-                                    this.refresh_permissions_status(cx);
-                                    cx.notify();
-                                });
-                            })
-                            .detach();
+                            this.start_rapl_authorize(cx);
                         })),
                 )
                 .child(
@@ -491,6 +471,7 @@ impl Monitor {
             Page::History => 5,
             Page::Components => 6,
             Page::Settings => 7,
+            Page::About => 8,
         }
     }
 
@@ -509,14 +490,18 @@ impl Monitor {
         );
         if !matches!(
             self.page,
-            Page::Performance | Page::History | Page::Components | Page::Settings
+            Page::Performance | Page::History | Page::Components | Page::Settings | Page::About
         ) {
             let query = match self.page {
                 Page::Processes => &self.view.query,
                 Page::Services => &self.services_ui.query,
                 Page::Startup => &self.startup_ui.query,
                 Page::Connections => &self.connections_ui.query,
-                Page::Performance | Page::History | Page::Components | Page::Settings => {
+                Page::Performance
+                | Page::History
+                | Page::Components
+                | Page::Settings
+                | Page::About => {
                     unreachable!()
                 }
             };
@@ -525,7 +510,11 @@ impl Monitor {
                 Page::Services => label(&self.services_l10n["search"]),
                 Page::Startup => label(&self.startup_l10n["search"]),
                 Page::Connections => label(&self.connections_l10n["search"]),
-                Page::Performance | Page::History | Page::Components | Page::Settings => {
+                Page::Performance
+                | Page::History
+                | Page::Components
+                | Page::Settings
+                | Page::About => {
                     unreachable!()
                 }
             };
@@ -615,7 +604,8 @@ impl Monitor {
                                     Page::Performance
                                     | Page::History
                                     | Page::Components
-                                    | Page::Settings => {
+                                    | Page::Settings
+                                    | Page::About => {
                                         unreachable!()
                                     }
                                 };
@@ -676,7 +666,8 @@ impl Monitor {
                                             Page::Performance
                                             | Page::History
                                             | Page::Components
-                                            | Page::Settings => {}
+                                            | Page::Settings
+                                            | Page::About => {}
                                         }
                                         if this.search {
                                             this.reset_search_caret(cx);
@@ -1066,13 +1057,7 @@ impl Monitor {
                     .items_center()
                     .gap_1()
                     .pt_1()
-                    .text_color(rgb(if active {
-                        p.ink
-                    } else if i < 8 {
-                        p.muted
-                    } else {
-                        p.subtle
-                    }))
+                    .text_color(rgb(if active { p.ink } else { p.muted }))
                     .child(label(&self.shell["page"][key]))
                     .child(
                         div()
@@ -1081,7 +1066,7 @@ impl Monitor {
                             .rounded_full()
                             .when(active, |d| d.bg(rgb(p.blue))),
                     )
-                    .when(i < 8, |d| {
+                    .when(i < 9, |d| {
                         let target = match i {
                             0 => Page::Processes,
                             1 => Page::Performance,
@@ -1090,7 +1075,8 @@ impl Monitor {
                             4 => Page::Connections,
                             5 => Page::History,
                             6 => Page::Components,
-                            _ => Page::Settings,
+                            7 => Page::Settings,
+                            _ => Page::About,
                         };
                         d.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1162,7 +1148,7 @@ impl Monitor {
         .enumerate()
         .map(|(i, (key, icon))| {
             let active = i == active_index;
-            let enabled = i < 8;
+            let enabled = i < 9;
             let page_label = label(&self.shell["page"][key]);
             let tip_label = page_label.clone();
             let icon_color = if active {
@@ -1201,7 +1187,8 @@ impl Monitor {
                         4 => Page::Connections,
                         5 => Page::History,
                         6 => Page::Components,
-                        _ => Page::Settings,
+                        7 => Page::Settings,
+                        _ => Page::About,
                     };
                     d.cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1275,6 +1262,7 @@ impl Monitor {
             "history",
             "components",
             "settings",
+            "about",
         ][self.active_page_index()];
         horizontal()
             .h(theme::spx(38.))
@@ -1452,6 +1440,7 @@ impl Render for Monitor {
                 Page::History => this.history_page(cx, content_width).into_any_element(),
                 Page::Components => this.components_page(cx).into_any_element(),
                 Page::Settings => this.settings_page(cx).into_any_element(),
+                Page::About => this.about_page(cx).into_any_element(),
             }
         };
 
@@ -1583,11 +1572,15 @@ impl Render for Monitor {
         {
             root = root.child(self.threshold_duration_menu(menu, w, cx));
         }
+        if self.star_banner_visible {
+            root = root.child(self.star_reminder_banner(cx));
+        }
         if self.page == Page::Settings {
             root = root.children(self.settings_overlays(w, cx));
         } else if let Some(modal) = self.settings_ui.release_notes_modal.clone() {
             root = root.child(self.release_notes_modal_overlay(modal, w, cx));
         }
+        root = root.children(self.about_overlays(w, cx));
         if self.page == Page::Services {
             if self.services_ui.filter_menu_open {
                 root = root.child(self.service_filter_menu(w, cx));
@@ -1639,9 +1632,6 @@ impl Render for Monitor {
         }
         if let Some(toast) = &self.services_ui.toast {
             root = root.child(self.service_toast(toast));
-        }
-        if self.star_banner_visible {
-            root = root.child(self.star_reminder_banner(cx));
         }
         if self.menu {
             root = root.child(

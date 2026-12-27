@@ -37,6 +37,7 @@ pub fn sanitize_app_settings_for_export(src: &AppSettings) -> AppSettings {
     out.update.last_checked_source = None;
     out.update.last_seen_version = None;
     out.update.last_star_prompt_date = None;
+    out.onboarding_completed = false;
     out
 }
 
@@ -91,6 +92,7 @@ pub fn merge_imported_bundle(
     next_app.update.last_checked_source = current_app.update.last_checked_source.clone();
     next_app.update.last_seen_version = current_app.update.last_seen_version.clone();
     next_app.update.last_star_prompt_date = current_app.update.last_star_prompt_date.clone();
+    next_app.onboarding_completed = current_app.onboarding_completed;
 
     let next_comp = if let Some(imported) = bundle.components {
         let mut merged = sanitize_components_for_export(&imported);
@@ -435,6 +437,7 @@ mod tests {
             enabled: true,
         });
         src_app.update.last_checked_at = Some(1_700_000_000);
+        src_app.onboarding_completed = true;
 
         let mut src_comp = ComponentSettings::default();
         src_comp.position = [400, 300];
@@ -449,6 +452,7 @@ mod tests {
         assert_eq!(bundle.app_settings.saved_xfce_shortcut, None);
         assert_eq!(bundle.app_settings.history.storage_dir, None);
         assert_eq!(bundle.app_settings.update.last_checked_at, None);
+        assert!(!bundle.app_settings.onboarding_completed);
         let exported_comp = bundle.components.as_ref().unwrap();
         assert_eq!(exported_comp.taskbar.display, "");
         assert!(exported_comp.selected.iter().all(|m| m.device.is_empty()));
@@ -459,6 +463,7 @@ mod tests {
         local_app.saved_xfce_shortcut = Some("local-xfce".into());
         local_app.history.storage_dir = Some("/var/tmp/local-hist".into());
         local_app.update.last_seen_version = Some("0.0.3".into());
+        local_app.onboarding_completed = true;
 
         let mut local_comp = ComponentSettings::default();
         local_comp.position = [99, 88];
@@ -492,6 +497,7 @@ mod tests {
             merged_app.update.last_seen_version.as_deref(),
             Some("0.0.3")
         );
+        assert!(merged_app.onboarding_completed);
         assert_eq!(merged_comp.position, [99, 88]);
         assert_eq!(merged_comp.taskbar.display, "HDMI-A-1");
         assert!(merged_comp.selected.contains(&local_gpu));
