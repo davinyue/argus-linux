@@ -36,20 +36,27 @@ pub enum Layout {
     Bar,
 }
 
+/// Visual styles for the floating desktop monitor window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Style {
+    /// Seamless 2-column hairline matrix with full-bleed background sparklines.
     #[default]
-    List,
-    Curve,
-    Gauge,
+    SparkGrid,
+    /// Ultra-slim single-column edge strip with full-row translucent level fill.
+    FillStrip,
+    /// Compact single-column instrument strip with fine segmented micro-ticks.
+    MicroMeter,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Grouping {
-    #[default]
-    Card,
-    Stripe,
-    Divider,
+fn deserialize_style_or_default<'de, D>(deserializer: D) -> Result<Style, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::String(_) => serde_json::from_value(value).unwrap_or_default(),
+        _ => Style::default(),
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,9 +225,10 @@ pub struct Settings {
     pub background_seconds: u64,
     pub desktop: bool,
     pub layout: Layout,
+    #[serde(default, deserialize_with = "deserialize_style_or_default")]
     pub style: Style,
-    pub grouping: Grouping,
     pub custom_colors: bool,
+    pub auto_snap: bool,
     pub topmost: bool,
     pub locked: bool,
     pub click_through: bool,
@@ -243,9 +251,9 @@ impl Default for Settings {
             background_seconds: 5,
             desktop: false,
             layout: Layout::Panel,
-            style: Style::List,
-            grouping: Grouping::Card,
+            style: Style::SparkGrid,
             custom_colors: false,
+            auto_snap: false,
             topmost: true,
             locked: false,
             click_through: false,
@@ -691,8 +699,38 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap();
         let restored: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.selected, settings.selected);
+        assert_eq!(restored.style, Style::SparkGrid);
         assert!(reading(&Metric::new("gpu.usage", "missing"), &Sample::default()).is_none());
         assert!(numeric(Some(f64::NAN), "%", true).is_none());
+    }
+
+    #[test]
+    fn unsupported_desktop_styles_are_discarded_to_default() {
+        for raw in [
+            r#"{"style":"Curve","tray":false}"#,
+            r#"{"style":"List","tray":false}"#,
+            r#"{"style":"Gauge","tray":false}"#,
+            r#"{"style":"UnknownStyle","tray":false}"#,
+            r#"{"style":123,"tray":false}"#,
+            r#"{"style":null,"tray":false}"#,
+            r#"{"style":{"FillStrip":null},"tray":false}"#,
+            r#"{"style":{"old":true},"tray":false}"#,
+            r#"{"style":[],"tray":false}"#,
+        ] {
+            let restored: Settings = serde_json::from_str(raw).unwrap();
+            assert_eq!(restored.style, Style::SparkGrid);
+            assert!(!restored.tray);
+        }
+
+        for style in [Style::SparkGrid, Style::FillStrip, Style::MicroMeter] {
+            let cfg = Settings {
+                style,
+                ..Default::default()
+            };
+            let roundtrip: Settings =
+                serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+            assert_eq!(roundtrip.style, style);
+        }
     }
 
     #[test]

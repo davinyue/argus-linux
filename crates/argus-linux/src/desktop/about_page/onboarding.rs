@@ -475,6 +475,7 @@ impl Monitor {
                     next.theme = mode;
                     if this.save_app_settings(next) {
                         this.sync_theme_from_settings(Some(window));
+                        this.update_overlay(cx);
                     }
                     cx.notify();
                 }

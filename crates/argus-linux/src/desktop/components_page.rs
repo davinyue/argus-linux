@@ -1,7 +1,7 @@
 use super::surface::glyph_colored;
 use super::theme;
 use super::*;
-use crate::components::{self as c, Grouping, Layout, Metric, Reopen, Settings, Style, tr};
+use crate::components::{self as c, Layout, Metric, Reopen, Settings, Style, tr};
 use gpui::MouseButton;
 
 fn key_id(key: &str) -> usize {
@@ -9,6 +9,7 @@ fn key_id(key: &str) -> usize {
         "showTray",
         "keepRunning",
         "desktop",
+        "autoSnap",
         "topmost",
         "locked",
         "clickThrough",
@@ -16,7 +17,6 @@ fn key_id(key: &str) -> usize {
         "background",
         "layout",
         "style",
-        "grouping",
         "color",
         "opacity",
         "taskbar",
@@ -276,6 +276,7 @@ impl Monitor {
                                 "keepRunning" => s.keep_running = !s.keep_running,
                                 "desktop" => s.desktop = !s.desktop,
                                 "taskbar" => s.taskbar.enabled = !s.taskbar.enabled,
+                                "autoSnap" => s.auto_snap = !s.auto_snap,
                                 "topmost" => s.topmost = !s.topmost,
                                 "locked" => s.locked = !s.locked,
                                 "clickThrough" => s.click_through = !s.click_through,
@@ -334,10 +335,9 @@ impl Monitor {
                                 }
                                 "background" => s.background_seconds = [3, 5, 10, 30, 60][i],
                                 "layout" => s.layout = [Layout::Panel, Layout::Bar][i],
-                                "style" => s.style = [Style::List, Style::Curve, Style::Gauge][i],
-                                "grouping" => {
-                                    s.grouping =
-                                        [Grouping::Card, Grouping::Stripe, Grouping::Divider][i]
+                                "style" => {
+                                    s.style =
+                                        [Style::SparkGrid, Style::FillStrip, Style::MicroMeter][i]
                                 }
                                 "color" => s.custom_colors = i == 1,
                                 "opacity" => s.opacity = [30, 40, 50, 60, 70, 80, 90, 100][i],
@@ -379,81 +379,255 @@ impl Monitor {
 
     fn style_component(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = theme::palette();
+        let oc = overlay::OverlayColors::current();
+        let scale = theme::ui_scale();
+        let row_h = (theme::fpx(12.) + theme::spx(10.)).max(theme::spx(22.));
+        let spark_h = (theme::fpx(12.) + theme::spx(18.)).max(theme::spx(30.));
+        let preview_min_h = (row_h * 2. + theme::spx(18.)).max(theme::spx(62.));
+        let inner_r = theme::spx(5.);
         let mut previews = horizontal().gap_2();
-        for (i, style) in [Style::List, Style::Curve, Style::Gauge]
-            .into_iter()
-            .enumerate()
-        {
+        let styles = [
+            (Style::SparkGrid, "sparkGrid"),
+            (Style::FillStrip, "fillStrip"),
+            (Style::MicroMeter, "microMeter"),
+        ];
+        for (i, (style, key)) in styles.into_iter().enumerate() {
             let selected = self.component_settings.style == style;
-            let mut preview = column().gap_1().p_2().bg(rgb(p.surface_pill)).rounded_md();
-            for (name, color, fraction) in [
-                ("CPU", p.colors[0], 0.13),
-                (tr("memory"), p.colors[1], 0.46),
-            ] {
-                let mut row = horizontal()
-                    .h(theme::row_height(30.))
-                    .gap_1()
-                    .px_2()
-                    .rounded_sm()
-                    .bg(rgb(p.card))
-                    .text_size(theme::fpx(13.))
-                    .text_color(rgb(p.ink));
-                if style == Style::Gauge {
-                    row = row
-                        .child(
-                            overlay::gauge_with_track(fraction, color, p.toggle_off)
-                                .w(theme::spx(28.))
-                                .h(theme::spx(28.)),
-                        )
-                        .child(name);
-                } else {
-                    row = row.child(name).child(div().flex_1());
-                    if style == Style::List {
-                        row = row.child(
-                            horizontal()
-                                .w(theme::spx(55.))
-                                .h(theme::spx(4.))
-                                .rounded_full()
-                                .bg(rgb(p.toggle_off))
+            let cpu_hist = [10., 16., 12., 18., 13., 15., 13.];
+            let mem_hist = [42., 44., 43., 45., 46., 47., 46.];
+            let sample_box = match style {
+                Style::SparkGrid => {
+                    let cell =
+                        |label: &str, val: &str, color: u32, hist: &[f64], right_border: bool| {
+                            let (r_bl, r_br) = if right_border {
+                                (f32::from(inner_r), 0.)
+                            } else {
+                                (0., f32::from(inner_r))
+                            };
+                            div()
+                                .relative()
+                                .overflow_hidden()
+                                .flex_1()
+                                .min_w_0()
+                                .h(spark_h)
+                                .px(theme::spx(6.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(theme::spx(4.))
+                                .when(right_border, |d| {
+                                    d.rounded_l(inner_r)
+                                        .border_r_1()
+                                        .border_color(gpui::rgba(oc.hairline))
+                                })
+                                .when(!right_border, |d| d.rounded_r(inner_r))
+                                .child(div().absolute().top_0().left_0().size_full().child(
+                                    overlay::bg_sparkline(
+                                        hist,
+                                        color,
+                                        Some(100.),
+                                        oc.spark_fill_alpha,
+                                        oc.spark_stroke_alpha,
+                                        (r_bl, r_br),
+                                    ),
+                                ))
                                 .child(
                                     div()
-                                        .h_full()
-                                        .w(gpui::relative(fraction as f32))
-                                        .rounded_full()
-                                        .bg(rgb(color)),
-                                ),
-                        );
-                    } else {
-                        row = row.child(
-                            overlay::sparkline(
-                                &[10., 18., 9., 14., 12., 23., 13., 16., 12.],
-                                color,
-                                Some(fraction),
-                            )
-                            .w(theme::spx(40.))
-                            .h(theme::spx(24.)),
-                        );
-                    }
-                    row = row.child(if name == "CPU" { "13%" } else { "46%" });
+                                        .relative()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(theme::fpx(12.))
+                                        .text_color(rgb(p.muted))
+                                        .child(label.to_owned()),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .whitespace_nowrap()
+                                        .flex_shrink_0()
+                                        .text_size(theme::fpx(12.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.ink))
+                                        .child(val.to_owned()),
+                                )
+                        };
+                    horizontal()
+                        .w_full()
+                        .rounded(theme::spx(6.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(rgb(p.edge))
+                        .bg(rgb(p.card))
+                        .child(cell("CPU", "13%", p.colors[0], &cpu_hist, true))
+                        .child(cell(tr("memory"), "46%", p.colors[1], &mem_hist, false))
+                        .into_any_element()
                 }
-                preview = preview.child(row);
-            }
+                Style::FillStrip => {
+                    let row = |label: &str, val: &str, color: u32, frac: f32, top_border: bool| {
+                        div()
+                            .relative()
+                            .overflow_hidden()
+                            .w_full()
+                            .h(row_h)
+                            .pl(theme::spx(9.))
+                            .pr(theme::spx(6.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(theme::spx(4.))
+                            .when(!top_border, |d| d.rounded_t(inner_r))
+                            .when(top_border, |d| {
+                                d.rounded_b(inner_r)
+                                    .border_t_1()
+                                    .border_color(gpui::rgba(oc.hairline))
+                            })
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left_0()
+                                    .w(gpui::relative(frac))
+                                    .when(!top_border, |d| d.rounded_tl(inner_r))
+                                    .when(top_border, |d| d.rounded_bl(inner_r))
+                                    .bg(gpui::rgba((color << 8) | u32::from(oc.fill_alpha))),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(theme::spx(if top_border { 3. } else { 0. }))
+                                    .right(theme::spx(if top_border { 3. } else { 0. }))
+                                    .bottom(px(1.))
+                                    .h(px(1.5))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .rounded_full()
+                                            .w(gpui::relative(frac))
+                                            .bg(rgb(color)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(theme::spx(3.))
+                                    .top(theme::spx(5.))
+                                    .bottom(theme::spx(5.))
+                                    .w(px(2.))
+                                    .rounded_full()
+                                    .bg(rgb(color)),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(theme::fpx(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child(label.to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .whitespace_nowrap()
+                                    .flex_shrink_0()
+                                    .text_size(theme::fpx(12.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.ink))
+                                    .child(val.to_owned()),
+                            )
+                    };
+                    column()
+                        .w_full()
+                        .max_w(theme::spx(164.))
+                        .rounded(theme::spx(6.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(rgb(p.edge))
+                        .bg(rgb(p.card))
+                        .child(row("CPU", "13%", p.colors[0], 0.13, false))
+                        .child(row(tr("memory"), "46%", p.colors[1], 0.46, true))
+                        .into_any_element()
+                }
+                Style::MicroMeter => {
+                    let row = |label: &str, val: &str, color: u32, frac: f64, top_border: bool| {
+                        horizontal()
+                            .w_full()
+                            .h(row_h)
+                            .px(theme::spx(6.))
+                            .justify_between()
+                            .gap(theme::spx(4.))
+                            .when(top_border, |d| {
+                                d.border_t_1().border_color(gpui::rgba(oc.hairline))
+                            })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(theme::fpx(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child(label.to_owned()),
+                            )
+                            .child(overlay::micro_ticks(
+                                frac,
+                                10,
+                                color,
+                                oc.track,
+                                2.5 * scale,
+                                4.5 * scale,
+                                1.5 * scale,
+                            ))
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .flex_shrink_0()
+                                    .text_size(theme::fpx(12.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.ink))
+                                    .child(val.to_owned()),
+                            )
+                    };
+                    column()
+                        .w_full()
+                        .rounded(theme::spx(6.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(rgb(p.edge))
+                        .bg(rgb(p.card))
+                        .child(row("CPU", "13%", p.colors[0], 0.13, false))
+                        .child(row(tr("memory"), "46%", p.colors[1], 0.46, true))
+                        .into_any_element()
+                }
+            };
+            let preview = horizontal()
+                .w_full()
+                .min_h(preview_min_h)
+                .p_2()
+                .justify_center()
+                .items_center()
+                .bg(rgb(p.surface_pill))
+                .rounded_md()
+                .child(sample_box);
             previews = previews.child(
                 column()
                     .id(("style-preview", i))
                     .flex_1()
+                    .min_w_0()
                     .gap_1()
                     .p_2()
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(if selected { p.blue } else { p.edge }))
+                    .when(selected, |d| d.bg(gpui::rgba(p.blue_soft_rgba)))
                     .cursor_pointer()
                     .child(preview)
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(theme::fpx(13.))
                             .text_color(rgb(p.ink))
-                            .child(tr(["list", "curve", "gauge"][i])),
+                            .child(tr(key)),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_components(|s| s.style = style, cx)
@@ -899,13 +1073,6 @@ impl Monitor {
             ))
             .child(self.style_component(cx))
             .child(self.choice_component(
-                "grouping",
-                Some("groupingHelp"),
-                choices(&["card", "stripe", "divider"]),
-                s.grouping as usize,
-                cx,
-            ))
-            .child(self.choice_component(
                 "color",
                 Some("colorHelp"),
                 choices(&["single", "custom"]),
@@ -987,6 +1154,7 @@ impl Monitor {
                 d.child(colors)
             })
             .child(self.toggle_component("topmost", None, s.topmost, cx))
+            .child(self.toggle_component("autoSnap", None, s.auto_snap, cx))
             .child(self.toggle_component("locked", None, s.locked, cx))
             .child(self.toggle_component(
                 "clickThrough",
@@ -1078,8 +1246,11 @@ impl Monitor {
                 "readings",
                 "layout",
                 "style",
-                "grouping",
+                "sparkGrid",
+                "fillStrip",
+                "microMeter",
                 "color",
+                "autoSnap",
                 "topmost",
                 "locked",
                 "clickThrough",
@@ -1100,7 +1271,7 @@ impl Monitor {
                 "charge",
             ]
             .iter()
-            .any(|k| tr(k).to_lowercase().contains(&query) || k.contains(&query));
+            .any(|k| tr(k).to_lowercase().contains(&query) || k.to_lowercase().contains(&query));
         let show_taskbar = query.is_empty()
             || [
                 "taskbar",

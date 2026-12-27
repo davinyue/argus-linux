@@ -5620,6 +5620,8 @@ fn show_or_open_main_window(
                     window.appearance(),
                     gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
                 );
+                m.sync_theme_from_settings(Some(window));
+                m.update_overlay(cx);
                 cx.observe_window_appearance(window, |this, window, cx| {
                     let dark = matches!(
                         window.appearance(),
@@ -5627,6 +5629,8 @@ fn show_or_open_main_window(
                     );
                     if this.window_dark != dark {
                         this.window_dark = dark;
+                        this.sync_theme_from_settings(Some(window));
+                        this.update_overlay(cx);
                         cx.notify();
                     }
                 })
