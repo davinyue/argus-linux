@@ -155,6 +155,14 @@ impl ServicesUi {
         self.note_modal = None;
     }
 
+    pub(super) fn release_caches(&mut self) {
+        self.snapshot = Arc::new(ServiceSnapshot::default());
+        self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
+        self.refresh_seq = self.refresh_seq.wrapping_add(1);
+        self.cached_visible = None;
+        self.last_refresh = None;
+    }
+
     pub fn next_toast_id(&mut self) -> u64 {
         self.toast_seq += 1;
         self.toast_seq
@@ -750,7 +758,7 @@ impl Monitor {
             let view = cx.entity().downgrade();
             let total_visible = visible.rows.len();
             let selected = self.services_ui.selected.clone();
-            let l10n = Arc::clone(&self.services_l10n);
+            let l10n = self.services_l10n;
             let snap_items = snap.clone();
             let table_left_list = table_left.clone();
 

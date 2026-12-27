@@ -66,6 +66,7 @@ pub type IconPixmap = (i32, i32, Vec<u8>);
 pub struct LaunchOptions {
     pub hidden: bool,
     pub enable_tray: bool,
+    pub toggle: bool,
 }
 
 impl Default for LaunchOptions {
@@ -73,6 +74,7 @@ impl Default for LaunchOptions {
         Self {
             hidden: false,
             enable_tray: true,
+            toggle: false,
         }
     }
 }
@@ -89,6 +91,7 @@ impl LaunchOptions {
             match arg.as_ref() {
                 "--hidden" | "--minimized" => opts.hidden = true,
                 "--no-tray" => opts.enable_tray = false,
+                "--toggle" => opts.toggle = true,
                 _ => {}
             }
         }
@@ -347,6 +350,7 @@ pub enum TrayCommand {
     OpenMain,
     OpenComponents,
     ShowCurrent,
+    ToggleMain { was_active: Option<bool> },
     Quit,
     HostOffline,
 }
@@ -485,6 +489,11 @@ impl TrayHandle {
     /// Show or focus the main window while preserving the page already selected on `Monitor`.
     pub fn show_main(&self) {
         self.cmd_tx.send(TrayCommand::ShowCurrent);
+    }
+
+    /// Toggle the main window visibility, optionally passing whether Argus was focused on X11.
+    pub fn toggle_main(&self, was_active: Option<bool>) {
+        self.cmd_tx.send(TrayCommand::ToggleMain { was_active });
     }
 
     /// Change tray registration without stopping the single-instance service.
@@ -777,13 +786,13 @@ pub fn runtime_instance_dir() -> Option<PathBuf> {
     Some(fallback)
 }
 
-fn send_show_to_socket(sock_path: &Path) -> bool {
+fn send_command_to_socket(sock_path: &Path, command: &[u8]) -> bool {
     for attempt in 0..SOCKET_CONNECT_ATTEMPTS {
         match UnixStream::connect(sock_path) {
             Ok(mut stream) => {
                 let _ = stream.set_read_timeout(Some(SOCKET_IO_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(SOCKET_IO_TIMEOUT));
-                if stream.write_all(b"SHOW\n").is_ok() && stream.flush().is_ok() {
+                if stream.write_all(command).is_ok() && stream.flush().is_ok() {
                     return true;
                 }
                 return false;
@@ -805,11 +814,11 @@ fn send_show_to_socket(sock_path: &Path) -> bool {
 }
 
 /// Acquire the forced single-instance lock in `dir` (with D-Bus fallback if `dir` is unusable).
-pub fn acquire_single_instance_in(dir: &Path, hidden: bool) -> SingleInstanceResult {
+pub fn acquire_single_instance_in(dir: &Path, hidden: bool, toggle: bool) -> SingleInstanceResult {
     let valid_dir =
         fs::symlink_metadata(dir).is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir());
     if !valid_dir {
-        return if try_activate_existing_instance(hidden) {
+        return if try_activate_existing_instance(hidden, toggle) {
             SingleInstanceResult::Secondary
         } else {
             SingleInstanceResult::Primary(InstanceLock::fallback())
@@ -820,7 +829,7 @@ pub fn acquire_single_instance_in(dir: &Path, hidden: bool) -> SingleInstanceRes
     if let Ok(meta) = fs::symlink_metadata(&lock_path)
         && (meta.file_type().is_symlink() || meta.is_dir())
     {
-        return if try_activate_existing_instance(hidden) {
+        return if try_activate_existing_instance(hidden, toggle) {
             SingleInstanceResult::Secondary
         } else {
             SingleInstanceResult::Primary(InstanceLock::fallback())
@@ -835,7 +844,7 @@ pub fn acquire_single_instance_in(dir: &Path, hidden: bool) -> SingleInstanceRes
         .mode(0o600)
         .open(&lock_path)
     else {
-        return if try_activate_existing_instance(hidden) {
+        return if try_activate_existing_instance(hidden, toggle) {
             SingleInstanceResult::Secondary
         } else {
             SingleInstanceResult::Primary(InstanceLock::fallback())
@@ -872,16 +881,21 @@ pub fn acquire_single_instance_in(dir: &Path, hidden: bool) -> SingleInstanceRes
             }
         }
         Err(std::fs::TryLockError::WouldBlock) => {
-            if !hidden {
+            if toggle {
                 let sock_path = dir.join(SOCK_FILE_NAME);
-                if !send_show_to_socket(&sock_path) {
-                    let _ = try_activate_existing_instance(false);
+                if !send_command_to_socket(&sock_path, b"TOGGLE\n") {
+                    let _ = try_activate_existing_instance(false, true);
+                }
+            } else if !hidden {
+                let sock_path = dir.join(SOCK_FILE_NAME);
+                if !send_command_to_socket(&sock_path, b"SHOW\n") {
+                    let _ = try_activate_existing_instance(false, false);
                 }
             }
             SingleInstanceResult::Secondary
         }
         Err(std::fs::TryLockError::Error(_)) => {
-            if try_activate_existing_instance(hidden) {
+            if try_activate_existing_instance(hidden, toggle) {
                 SingleInstanceResult::Secondary
             } else {
                 SingleInstanceResult::Primary(InstanceLock::fallback())
@@ -891,11 +905,11 @@ pub fn acquire_single_instance_in(dir: &Path, hidden: bool) -> SingleInstanceRes
 }
 
 /// Acquire the forced single-instance lock; if already running, wake the primary instance and return `Secondary`.
-pub fn acquire_single_instance(hidden: bool) -> SingleInstanceResult {
+pub fn acquire_single_instance(hidden: bool, toggle: bool) -> SingleInstanceResult {
     match runtime_instance_dir() {
-        Some(dir) => acquire_single_instance_in(&dir, hidden),
+        Some(dir) => acquire_single_instance_in(&dir, hidden, toggle),
         None => {
-            if try_activate_existing_instance(hidden) {
+            if try_activate_existing_instance(hidden, toggle) {
                 SingleInstanceResult::Secondary
             } else {
                 SingleInstanceResult::Primary(InstanceLock::fallback())
@@ -911,8 +925,8 @@ pub struct TrayRuntime {
     pub duplicate_instance: bool,
 }
 
-/// Detect an already running Argus instance on the session bus and activate it when `!hidden`.
-pub fn try_activate_existing_instance(hidden: bool) -> bool {
+/// Detect an already running Argus instance on the session bus and activate or toggle it.
+pub fn try_activate_existing_instance(hidden: bool, toggle: bool) -> bool {
     zbus::block_on(async move {
         let Ok(builder) = zbus::connection::Builder::session() else {
             return false;
@@ -920,6 +934,9 @@ pub fn try_activate_existing_instance(hidden: bool) -> bool {
         let Ok(conn) = builder.method_timeout(ACTIVATE_DBUS_TIMEOUT).build().await else {
             return false;
         };
+        if toggle {
+            return call_toggle_main(&conn).await;
+        }
         if hidden {
             let Ok(dbus) = zbus::fdo::DBusProxy::new(&conn).await else {
                 return false;
@@ -945,6 +962,18 @@ async fn call_show_main(conn: &Connection) -> bool {
     .is_ok()
 }
 
+async fn call_toggle_main(conn: &Connection) -> bool {
+    conn.call_method(
+        Some(SINGLE_INSTANCE_BUS_NAME),
+        SINGLE_INSTANCE_OBJECT_PATH,
+        Some(SINGLE_INSTANCE_BUS_NAME),
+        "ToggleMain",
+        &(),
+    )
+    .await
+    .is_ok()
+}
+
 struct SingleInstanceService {
     cmd_tx: TrayCommandSender,
 }
@@ -953,6 +982,11 @@ struct SingleInstanceService {
 impl SingleInstanceService {
     async fn show_main(&self) {
         self.cmd_tx.send(TrayCommand::OpenMain);
+    }
+
+    async fn toggle_main(&self) {
+        self.cmd_tx
+            .send(TrayCommand::ToggleMain { was_active: None });
     }
 }
 
@@ -1486,8 +1520,10 @@ fn run_instance_socket_loop(
                     .next()
                     .unwrap_or("")
                     .trim();
-                if first_line == "SHOW" {
-                    cmd_tx.send(TrayCommand::OpenMain);
+                match first_line {
+                    "SHOW" => cmd_tx.send(TrayCommand::OpenMain),
+                    "TOGGLE" => cmd_tx.send(TrayCommand::ToggleMain { was_active: None }),
+                    _ => {}
                 }
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
@@ -1660,7 +1696,9 @@ async fn run_dbus_loop(
     if let Ok(zbus::fdo::RequestNameReply::Exists | zbus::fdo::RequestNameReply::InQueue) =
         name_reply
     {
-        if !options.hidden {
+        if options.toggle {
+            let _ = call_toggle_main(&conn).await;
+        } else if !options.hidden {
             let _ = call_show_main(&conn).await;
         }
         cmd_tx.send(TrayCommand::Quit);
@@ -1915,12 +1953,19 @@ mod tests {
             LaunchOptions {
                 hidden: false,
                 enable_tray: true,
+                toggle: false,
             }
         );
 
         let hidden_only = LaunchOptions::parse_args(["argus", "--hidden", "--unknown-flag"]);
         assert!(hidden_only.hidden);
         assert!(hidden_only.enable_tray);
+        assert!(!hidden_only.toggle);
+
+        let toggle_only = LaunchOptions::parse_args(["argus", "--toggle"]);
+        assert!(!toggle_only.hidden);
+        assert!(toggle_only.enable_tray);
+        assert!(toggle_only.toggle);
 
         let minimized_no_tray = LaunchOptions::parse_args([
             "--minimized",
@@ -1930,6 +1975,7 @@ mod tests {
         ]);
         assert!(minimized_no_tray.hidden);
         assert!(!minimized_no_tray.enable_tray);
+        assert!(!minimized_no_tray.toggle);
     }
 
     #[test]
@@ -2575,7 +2621,7 @@ mod tests {
     #[test]
     fn single_instance_lock_blocks_second_and_wakes_primary() {
         let dir = TempDirGuard::new("primary-wake");
-        let lock1 = match acquire_single_instance_in(&dir.0, false) {
+        let lock1 = match acquire_single_instance_in(&dir.0, false, false) {
             SingleInstanceResult::Primary(lock) => lock,
             SingleInstanceResult::Secondary => panic!("first acquisition must be Primary"),
         };
@@ -2583,21 +2629,30 @@ mod tests {
         let opts = LaunchOptions {
             hidden: false,
             enable_tray: false,
+            toggle: false,
         };
         let runtime = start_services(&opts, lock1);
         assert!(dir.0.join(SOCK_FILE_NAME).exists());
 
         // Second visible launch must return Secondary and wake the primary via Unix socket.
         assert!(matches!(
-            acquire_single_instance_in(&dir.0, false),
+            acquire_single_instance_in(&dir.0, false, false),
             SingleInstanceResult::Secondary
         ));
         let received = zbus::block_on(async { runtime.receiver.recv().await });
         assert_eq!(received, Some(TrayCommand::OpenMain));
 
+        // Second toggle launch must return Secondary and dispatch ToggleMain via Unix socket.
+        assert!(matches!(
+            acquire_single_instance_in(&dir.0, false, true),
+            SingleInstanceResult::Secondary
+        ));
+        let toggled = zbus::block_on(async { runtime.receiver.recv().await });
+        assert_eq!(toggled, Some(TrayCommand::ToggleMain { was_active: None }));
+
         // Second hidden launch must return Secondary without sending OpenMain.
         assert!(matches!(
-            acquire_single_instance_in(&dir.0, true),
+            acquire_single_instance_in(&dir.0, true, false),
             SingleInstanceResult::Secondary
         ));
         assert_eq!(runtime.receiver.try_recv(), None);
@@ -2606,7 +2661,7 @@ mod tests {
         runtime.handle.shutdown();
         assert!(!dir.0.join(SOCK_FILE_NAME).exists());
 
-        let lock2 = match acquire_single_instance_in(&dir.0, false) {
+        let lock2 = match acquire_single_instance_in(&dir.0, false, false) {
             SingleInstanceResult::Primary(lock) => lock,
             SingleInstanceResult::Secondary => {
                 panic!("acquisition after shutdown must succeed as Primary")
@@ -2617,13 +2672,57 @@ mod tests {
     }
 
     #[test]
+    fn tray_handle_toggle_main_forwards_was_active() {
+        let (cmd_tx, cmd_rx) = tray_command_channel();
+        let (control_tx, _) = control_channel();
+        let handle = TrayHandle {
+            cmd_tx,
+            active: Arc::new(AtomicBool::new(false)),
+            ever_active: Arc::new(AtomicBool::new(false)),
+            sni_item_count: Arc::new(AtomicUsize::new(0)),
+            last_tooltip: Arc::new(Mutex::new(String::new())),
+            last_usage: Arc::new(Mutex::new(None)),
+            last_alert_level: Arc::new(Mutex::new(TrayAlertLevel::Normal)),
+            tooltip_template: None,
+            control_tx,
+            thread_handle: Arc::new(Mutex::new(None)),
+            finished: Arc::new((Mutex::new(true), Condvar::new())),
+            sock_shutting_down: Arc::new(AtomicBool::new(true)),
+            sock_thread: Arc::new(Mutex::new(None)),
+            sock_finished: Arc::new((Mutex::new(true), Condvar::new())),
+            lock_files: Arc::new(Mutex::new(LockFiles::default())),
+        };
+
+        handle.toggle_main(Some(true));
+        handle.toggle_main(Some(false));
+        handle.toggle_main(None);
+        assert_eq!(
+            cmd_rx.try_recv(),
+            Some(TrayCommand::ToggleMain {
+                was_active: Some(true)
+            })
+        );
+        assert_eq!(
+            cmd_rx.try_recv(),
+            Some(TrayCommand::ToggleMain {
+                was_active: Some(false)
+            })
+        );
+        assert_eq!(
+            cmd_rx.try_recv(),
+            Some(TrayCommand::ToggleMain { was_active: None })
+        );
+        assert_eq!(cmd_rx.try_recv(), None);
+    }
+
+    #[test]
     fn single_instance_recovers_stale_socket_after_crash() {
         let dir = TempDirGuard::new("stale-sock");
         let stale_sock = dir.0.join(SOCK_FILE_NAME);
         fs::write(&stale_sock, b"stale").unwrap();
         assert!(stale_sock.exists());
 
-        let lock = match acquire_single_instance_in(&dir.0, false) {
+        let lock = match acquire_single_instance_in(&dir.0, false, false) {
             SingleInstanceResult::Primary(lock) => lock,
             SingleInstanceResult::Secondary => {
                 panic!("stale socket without active lock must allow Primary recovery")

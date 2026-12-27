@@ -4,7 +4,7 @@ use crate::history::{self as h, Axis, Group, Kind, Metric, Process, Unit};
 use gpui::{Bounds, MouseButton, PathBuilder, Pixels, canvas, point, relative, rgba};
 use std::{
     cell::Cell,
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
 };
 
@@ -125,7 +125,7 @@ struct DiskQueryKey {
 }
 
 pub(super) struct HistoryUi {
-    l10n: serde_json::Value,
+    l10n: &'static serde_json::Value,
     tracks: Vec<Track>,
     menu: Option<Menu>,
     group: Option<Group>,
@@ -164,7 +164,7 @@ pub(super) struct HistoryUi {
 impl Default for HistoryUi {
     fn default() -> Self {
         Self {
-            l10n: crate::i18n::cloned(crate::i18n::LocaleFile::History),
+            l10n: crate::i18n::value(crate::i18n::LocaleFile::History),
             tracks: vec![Track::default()],
             menu: None,
             group: None,
@@ -210,7 +210,7 @@ impl Default for HistoryUi {
 
 impl HistoryUi {
     pub(super) fn reload_locale(&mut self) {
-        self.l10n = crate::i18n::cloned(crate::i18n::LocaleFile::History);
+        self.l10n = crate::i18n::value(crate::i18n::LocaleFile::History);
     }
 
     pub(super) fn release_caches(&mut self) {
@@ -376,6 +376,199 @@ impl HistoryUi {
         self.end = None;
         self.pin = None;
         self.hover = None;
+    }
+
+    fn show_full_range(&mut self, clear_pin: bool) {
+        self.duration = DURATIONS.len() - 1;
+        self.end = None;
+        if clear_pin {
+            self.pin = None;
+        }
+        self.hover = None;
+    }
+
+    fn zoom(&mut self, zoom_in: bool, bounds: Option<(u64, u64)>) -> bool {
+        let next = zoom_step(self.duration, zoom_in);
+        if next == self.duration {
+            return false;
+        }
+        let old_duration = self.duration();
+        let new_duration = DURATIONS[next];
+        self.end =
+            zoom_end_preserving_focus(self.end, old_duration, new_duration, self.pin, bounds);
+        self.duration = next;
+        self.hover = None;
+        true
+    }
+
+    fn pan_by_wheel(&mut self, first: u64, last: u64, delta: f32) {
+        let next = pan_end_by_step(self.end, self.duration(), first, last, delta > 0.0);
+        self.end = Some(next);
+        self.hover = None;
+    }
+}
+
+fn record_time_bounds(records: &VecDeque<h::Record>) -> Option<(u64, u64)> {
+    Some((records.front()?.time, records.back()?.time))
+}
+
+fn nearest_record_index(records: &VecDeque<h::Record>, time: u64) -> Option<usize> {
+    if records.is_empty() {
+        return None;
+    }
+    let i = records.partition_point(|r| r.time < time);
+    match (i.checked_sub(1), (i < records.len()).then_some(i)) {
+        (Some(a), Some(b)) => {
+            if time - records[a].time <= records[b].time - time {
+                Some(a)
+            } else {
+                Some(b)
+            }
+        }
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn step_pin_timestamp(
+    records: &VecDeque<h::Record>,
+    pin: Option<u64>,
+    hover: Option<u64>,
+    start: u64,
+    end: u64,
+    delta: isize,
+) -> Option<u64> {
+    if records.is_empty() {
+        return None;
+    }
+    let anchor_idx = if let Some(t) = pin.or(hover) {
+        nearest_record_index(records, t)?
+    } else {
+        let after_end = records.partition_point(|r| r.time <= end);
+        if after_end > 0 && records[after_end - 1].time >= start {
+            after_end - 1
+        } else {
+            nearest_record_index(records, end)?
+        }
+    };
+    let max_idx = records.len() - 1;
+    let next_idx = if delta < 0 {
+        anchor_idx.saturating_sub(delta.unsigned_abs())
+    } else {
+        anchor_idx.saturating_add(delta as usize).min(max_idx)
+    };
+    Some(records[next_idx].time)
+}
+
+fn visible_record_count(records: &VecDeque<h::Record>, start: u64, end: u64) -> usize {
+    let lo = records.partition_point(|r| r.time < start);
+    let hi = records.partition_point(|r| r.time <= end);
+    hi.saturating_sub(lo)
+}
+
+fn page_step_size(visible_count: usize) -> isize {
+    (visible_count / 10).max(5) as isize
+}
+
+fn home_pin_timestamp(
+    records: &VecDeque<h::Record>,
+    pin: Option<u64>,
+    start: u64,
+    end: u64,
+) -> Option<u64> {
+    if records.is_empty() {
+        return None;
+    }
+    let lo = records.partition_point(|r| r.time < start);
+    if lo < records.len() && records[lo].time <= end {
+        let window_first = records[lo].time;
+        if pin == Some(window_first) {
+            records.front().map(|r| r.time)
+        } else {
+            Some(window_first)
+        }
+    } else {
+        records.front().map(|r| r.time)
+    }
+}
+
+fn pan_end_for_timestamp(
+    end: Option<u64>,
+    duration: u64,
+    first: u64,
+    last: u64,
+    target: u64,
+) -> Option<u64> {
+    let cur_end = end.unwrap_or(last).min(last);
+    let start = cur_end.saturating_sub(duration);
+    let min_end = first.saturating_add(duration).min(last);
+    if target < start {
+        let next = target.saturating_add(duration).max(min_end).min(last);
+        (next < last).then_some(next)
+    } else if target > cur_end {
+        let next = target.max(min_end).min(last);
+        (next < last).then_some(next)
+    } else {
+        end
+    }
+}
+
+fn zoom_step(duration_idx: usize, zoom_in: bool) -> usize {
+    if zoom_in {
+        duration_idx.saturating_sub(1)
+    } else {
+        (duration_idx + 1).min(DURATIONS.len() - 1)
+    }
+}
+
+fn zoom_end_preserving_focus(
+    old_end: Option<u64>,
+    old_duration: u64,
+    new_duration: u64,
+    pin: Option<u64>,
+    bounds: Option<(u64, u64)>,
+) -> Option<u64> {
+    let Some((first, last)) = bounds else {
+        return old_end;
+    };
+    let min_end = first.saturating_add(new_duration).min(last);
+    match old_end {
+        None => {
+            if let Some(p) = pin
+                && p < last.saturating_sub(new_duration)
+            {
+                let clamped = p.saturating_add(new_duration / 2).max(min_end).min(last);
+                (clamped < last).then_some(clamped)
+            } else {
+                None
+            }
+        }
+        Some(prev_end) => {
+            let focus = pin.unwrap_or_else(|| prev_end.min(last).saturating_sub(old_duration / 2));
+            let clamped = focus
+                .saturating_add(new_duration / 2)
+                .max(min_end)
+                .min(last);
+            (clamped < last).then_some(clamped)
+        }
+    }
+}
+
+fn pan_end_by_step(
+    end: Option<u64>,
+    duration: u64,
+    first: u64,
+    last: u64,
+    pan_earlier: bool,
+) -> u64 {
+    let step = ((duration as f64 * 0.15).round() as u64).max(1);
+    let cur_end = end.unwrap_or(last).min(last);
+    let min_end = first.saturating_add(duration).min(last);
+    if pan_earlier {
+        cur_end.saturating_sub(step).clamp(min_end, last)
+    } else {
+        cur_end.saturating_add(step).clamp(min_end, last)
     }
 }
 
@@ -942,6 +1135,11 @@ impl Monitor {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                    if e.click_count >= 2 {
+                        this.history_ui.show_full_range(true);
+                        cx.notify();
+                        return;
+                    }
                     let b = click_bounds.get();
                     if b.size.width <= px(0.) {
                         return;
@@ -960,6 +1158,33 @@ impl Monitor {
                     cx.notify();
                 }),
             )
+            .on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _, cx| {
+                if this.history_ui.menu.is_some() {
+                    return;
+                }
+                let delta = e.delta.pixel_delta(px(20.));
+                let bounds = record_time_bounds(&this.history_store.records);
+                if e.modifiers.shift {
+                    let dx = f32::from(delta.x);
+                    let dy = f32::from(delta.y);
+                    let d = if dx.abs() > 0.01 { dx } else { dy };
+                    if d.abs() <= 0.01 {
+                        return;
+                    }
+                    if let Some((first, last)) = bounds {
+                        this.history_ui.pan_by_wheel(first, last, d);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if delta.y == px(0.) {
+                    return;
+                }
+                this.history_ui.zoom(delta.y > px(0.), bounds);
+                cx.stop_propagation();
+                cx.notify();
+            }))
             .child(series_chart(
                 data,
                 right,
@@ -2494,16 +2719,41 @@ impl Monitor {
     }
 
     pub(super) fn history_keys(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
-        if k.modifiers.control && matches!(k.key.as_str(), "1" | "2" | "3" | "4" | "5" | "6") {
+        if k.modifiers.control
+            && !k.modifiers.shift
+            && !k.modifiers.alt
+            && !k.modifiers.platform
+            && matches!(
+                k.key.as_str(),
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8"
+            )
+        {
+            return false;
+        }
+        if k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform && k.key == "tab" {
+            return false;
+        }
+        let no_input_or_menu = !self.history_ui.search
+            && !self.history_ui.process_search
+            && self.history_ui.menu.is_none();
+        if no_input_or_menu
+            && k.modifiers.control
+            && !k.modifiers.shift
+            && !k.modifiers.alt
+            && !k.modifiers.platform
+            && k.key.eq_ignore_ascii_case("n")
+        {
             return false;
         }
         let ui = &mut self.history_ui;
         if k.key == "escape" {
             if ui.menu.is_some() {
                 ui.close_menu();
+                ui.hover = None;
             } else if ui.process_search {
                 ui.process_search = false;
                 ui.process_query.clear();
+                ui.hover = None;
             } else {
                 ui.show_latest();
             }
@@ -2514,6 +2764,99 @@ impl Monitor {
             ui.close_menu();
             ui.process_search = true;
             cx.notify();
+            return true;
+        }
+        if !ui.search
+            && !ui.process_search
+            && ui.menu.is_none()
+            && !k.modifiers.control
+            && !k.modifiers.alt
+            && !k.modifiers.platform
+            && k.key == "/"
+        {
+            ui.close_menu();
+            ui.process_search = true;
+            cx.notify();
+            return true;
+        }
+        if ui.menu.is_none() && !ui.search && !ui.process_search {
+            if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
+                let records = &self.history_store.records;
+                let bounds = record_time_bounds(records);
+                match k.key.as_str() {
+                    "left" | "right" | "pageup" | "pagedown" => {
+                        if let Some((first, last)) = bounds {
+                            let (start, end) = ui.window(last);
+                            let delta = match k.key.as_str() {
+                                "left" => {
+                                    if k.modifiers.shift {
+                                        -10
+                                    } else {
+                                        -1
+                                    }
+                                }
+                                "right" => {
+                                    if k.modifiers.shift {
+                                        10
+                                    } else {
+                                        1
+                                    }
+                                }
+                                "pageup" => {
+                                    -page_step_size(visible_record_count(records, start, end))
+                                }
+                                _ => page_step_size(visible_record_count(records, start, end)),
+                            };
+                            if let Some(t) =
+                                step_pin_timestamp(records, ui.pin, ui.hover, start, end, delta)
+                            {
+                                ui.pin = Some(t);
+                                ui.end =
+                                    pan_end_for_timestamp(ui.end, ui.duration(), first, last, t);
+                                ui.hover = None;
+                                cx.notify();
+                            }
+                        }
+                        return true;
+                    }
+                    "home" => {
+                        if let Some((first, last)) = bounds {
+                            let (start, end) = ui.window(last);
+                            if let Some(t) = home_pin_timestamp(records, ui.pin, start, end) {
+                                ui.pin = Some(t);
+                                ui.end =
+                                    pan_end_for_timestamp(ui.end, ui.duration(), first, last, t);
+                                ui.hover = None;
+                                cx.notify();
+                            }
+                        }
+                        return true;
+                    }
+                    "end" => {
+                        ui.show_latest();
+                        cx.notify();
+                        return true;
+                    }
+                    "+" | "=" => {
+                        if ui.zoom(true, bounds) {
+                            cx.notify();
+                        }
+                        return true;
+                    }
+                    "-" | "_" => {
+                        if ui.zoom(false, bounds) {
+                            cx.notify();
+                        }
+                        return true;
+                    }
+                    "0" => {
+                        ui.show_full_range(false);
+                        cx.notify();
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
             return true;
         }
         let query = if ui.search && ui.menu.is_some() {
@@ -2705,17 +3048,19 @@ mod tests {
 
     #[test]
     fn history_ui_loads_and_reloads_locale_from_i18n() {
+        static NULL_JSON: serde_json::Value = serde_json::Value::Null;
+
         let mut ui = HistoryUi::default();
         assert_eq!(
             ui.l10n,
-            crate::i18n::cloned(crate::i18n::LocaleFile::History)
+            crate::i18n::value(crate::i18n::LocaleFile::History)
         );
 
-        ui.l10n = serde_json::Value::Null;
+        ui.l10n = &NULL_JSON;
         ui.reload_locale();
         assert_eq!(
             ui.l10n,
-            crate::i18n::cloned(crate::i18n::LocaleFile::History)
+            crate::i18n::value(crate::i18n::LocaleFile::History)
         );
     }
 
@@ -2864,5 +3209,149 @@ mod tests {
             service: false,
         };
         assert!(process_badge_pills(all_bits, none, &labels, palette).is_empty());
+    }
+
+    fn make_records(times: &[u64]) -> VecDeque<h::Record> {
+        times
+            .iter()
+            .map(|&time| h::Record {
+                time,
+                metrics: Vec::new(),
+                processes: Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn step_pin_timestamp_steps_from_pin_hover_and_window_latest() {
+        let empty = VecDeque::new();
+        assert_eq!(step_pin_timestamp(&empty, None, None, 0, 100, -1), None);
+
+        let records = make_records(&[1_000, 2_000, 3_000, 4_000, 5_000, 6_000]);
+        // Starts from latest record inside visible window [1_000, 5_000].
+        assert_eq!(
+            step_pin_timestamp(&records, None, None, 1_000, 5_000, -1),
+            Some(4_000)
+        );
+        // Starts from hover when pin is absent.
+        assert_eq!(
+            step_pin_timestamp(&records, None, Some(2_900), 1_000, 6_000, 1),
+            Some(4_000)
+        );
+        // Steps by 10 clamp to the first and last record.
+        assert_eq!(
+            step_pin_timestamp(&records, Some(3_000), Some(5_000), 1_000, 6_000, -10),
+            Some(1_000)
+        );
+        assert_eq!(
+            step_pin_timestamp(&records, Some(3_000), None, 1_000, 6_000, 10),
+            Some(6_000)
+        );
+    }
+
+    #[test]
+    fn home_pin_and_window_pan_follow_selected_point() {
+        let records = make_records(&[10_000, 20_000, 30_000, 40_000, 50_000]);
+        // First Home picks earliest record in [25_000, 50_000] -> 30_000.
+        assert_eq!(
+            home_pin_timestamp(&records, None, 25_000, 50_000),
+            Some(30_000)
+        );
+        // Second Home when already at window start jumps to store start -> 10_000.
+        assert_eq!(
+            home_pin_timestamp(&records, Some(30_000), 25_000, 50_000),
+            Some(10_000)
+        );
+
+        // Window panning keeps end unchanged when target is inside [start, end].
+        assert_eq!(
+            pan_end_for_timestamp(Some(45_000), 20_000, 10_000, 50_000, 30_000),
+            Some(45_000)
+        );
+        // Stepping earlier than start shifts window left so target is at window start.
+        assert_eq!(
+            pan_end_for_timestamp(Some(45_000), 20_000, 10_000, 50_000, 20_000),
+            Some(40_000)
+        );
+        // Stepping past end shifts window right; reaching last clears explicit end.
+        assert_eq!(
+            pan_end_for_timestamp(Some(35_000), 20_000, 10_000, 50_000, 42_000),
+            Some(42_000)
+        );
+        assert_eq!(
+            pan_end_for_timestamp(Some(40_000), 20_000, 10_000, 50_000, 50_000),
+            None
+        );
+
+        assert_eq!(page_step_size(0), 5);
+        assert_eq!(page_step_size(40), 5);
+        assert_eq!(page_step_size(120), 12);
+    }
+
+    #[test]
+    fn zoom_bounds_focus_preservation_and_full_range_reset() {
+        assert_eq!(zoom_step(0, true), 0);
+        assert_eq!(zoom_step(2, true), 1);
+        assert_eq!(zoom_step(DURATIONS.len() - 1, false), DURATIONS.len() - 1);
+        assert_eq!(zoom_step(1, false), 2);
+
+        let mut ui = HistoryUi::default();
+        let bounds = Some((0, 100_000_000));
+        // Zooming out from live mode preserves live mode.
+        assert!(ui.zoom(false, bounds));
+        assert_eq!(ui.duration, 1);
+        assert_eq!(ui.end, None);
+
+        // Zooming in when pinned far back centers window around pinned timestamp.
+        ui.pin = Some(50_000_000);
+        assert!(ui.zoom(true, bounds));
+        assert_eq!(ui.duration, 0);
+        assert_eq!(ui.end, Some(50_000_000 + DURATIONS[0] / 2));
+
+        // Keyboard full-range reset preserves pin; double-click full-range clears pin and hover.
+        ui.hover = Some(50_000_000);
+        ui.show_full_range(false);
+        assert_eq!(ui.duration, DURATIONS.len() - 1);
+        assert_eq!(ui.end, None);
+        assert_eq!(ui.pin, Some(50_000_000));
+        assert_eq!(ui.hover, None);
+
+        ui.duration = 1;
+        ui.end = Some(60_000_000);
+        ui.hover = Some(50_000_000);
+        ui.show_full_range(true);
+        assert_eq!(ui.duration, DURATIONS.len() - 1);
+        assert_eq!(ui.end, None);
+        assert_eq!(ui.pin, None);
+        assert_eq!(ui.hover, None);
+    }
+
+    #[test]
+    fn pan_end_by_step_clamps_to_bounds_and_pauses_live_updates() {
+        let duration = DURATIONS[0]; // 300_000 ms (15% = 45_000 ms)
+        let first = 1_000_000;
+        let last = 2_000_000;
+
+        let earlier = pan_end_by_step(None, duration, first, last, true);
+        assert_eq!(earlier, last - 45_000);
+
+        // Clamp to [first + duration, last].
+        assert_eq!(
+            pan_end_by_step(Some(first + duration + 10_000), duration, first, last, true),
+            first + duration
+        );
+        assert_eq!(
+            pan_end_by_step(Some(last - 10_000), duration, first, last, false),
+            last
+        );
+
+        // Short history smaller than duration clamps safely to last.
+        assert_eq!(pan_end_by_step(None, duration, 1_900_000, last, true), last);
+
+        let mut ui = HistoryUi::default();
+        ui.hover = Some(1_950_000);
+        ui.pan_by_wheel(first, last, 20.0);
+        assert_eq!(ui.end, Some(last - 45_000));
+        assert_eq!(ui.hover, None);
     }
 }

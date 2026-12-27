@@ -28,7 +28,12 @@ pub(super) fn glyph_colored(id: &str, size: f32, color: u32) -> gpui::Svg {
         "filter" => "M3 3L21 21M8 6Q16 2 22 12L19 16M5 8L2 12Q8 22 16 18",
         "refresh" => "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M12 2V7M12 17V22M2 12H7M17 12H22",
         "play" => "M7 5L19 12L7 19Z",
+        "pause" => "M8 5H10V19H8ZM14 5H16V19H14Z",
         "stop" => "M6 6H18V18H6Z",
+        "terminal" => {
+            "M4 5H20Q21 5 21 6V18Q21 19 20 19H4Q3 19 3 18V6Q3 5 4 5ZM7 10L10 12.5L7 15M12 15H17"
+        }
+        "pointer" => "M5 4L19 10L12.5 12.5L10 19L5 4Z",
         "restart" => "M21 12A9 9 0 1 1 18.3 5.7M21 4V9H16",
         "go_to" => "M5 12H19M13 6L19 12L13 18",
         "folder" => "M3 6H9L11 8H21V19H3Z",
@@ -975,12 +980,19 @@ impl Monitor {
         }
 
         items.push(
-            button("refresh", if self.paused { "▶" } else { "⟳" })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.paused = !this.paused;
-                    cx.notify();
-                }))
-                .into_any_element(),
+            button(
+                "refresh",
+                if self.is_refresh_paused() {
+                    "▶"
+                } else {
+                    "⟳"
+                },
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.paused = !this.paused;
+                cx.notify();
+            }))
+            .into_any_element(),
         );
         items.push(
             button("more", "⋯")
@@ -1329,7 +1341,11 @@ impl Monitor {
                 div()
                     .id("pause")
                     .cursor_pointer()
-                    .child(if self.paused { "▶" } else { "Ⅱ" })
+                    .child(if self.is_refresh_paused() {
+                        "▶"
+                    } else {
+                        "Ⅱ"
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.paused = !this.paused;
                         cx.notify();
@@ -1413,6 +1429,8 @@ impl Render for Monitor {
         let mut root = column()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::keys))
+            .on_key_up(cx.listener(Self::key_up))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .size_full()
             .px(theme::spx(14.))
             .text_size(theme::fpx(13.))
@@ -1639,6 +1657,9 @@ impl Render for Monitor {
                             }))
                     })),
             );
+        }
+        if let Some(modal) = self.run_task_modal.clone() {
+            root = root.child(self.run_task_modal_overlay(modal, cx));
         }
         use gpui::ResizeEdge;
         for (i, edge) in [

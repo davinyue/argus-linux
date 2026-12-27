@@ -93,6 +93,31 @@ pub(super) enum MemoryBusy {
     Uninstall,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct HotkeyRecordingState {
+    pub(super) pending: Option<crate::global_hotkey::GlobalHotkey>,
+    pub(super) invalid: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ShortcutsModalState {
+    pub(super) scroll: gpui::ScrollHandle,
+    pub(super) list_open: bool,
+    pub(super) history_keys_open: bool,
+    pub(super) history_mouse_open: bool,
+}
+
+impl ShortcutsModalState {
+    pub(super) fn new() -> Self {
+        Self {
+            scroll: gpui::ScrollHandle::new(),
+            list_open: false,
+            history_keys_open: false,
+            history_mouse_open: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct PermissionsSnapshot {
     pub(super) privileged: crate::privileged::ServiceStatus,
@@ -123,6 +148,10 @@ pub(super) struct SettingsUi {
     pub(super) privileged_busy: Option<PrivilegedBusy>,
     pub(super) memory_busy: Option<MemoryBusy>,
     pub(super) shortcut_busy: bool,
+    pub(super) hotkey_recording: Option<HotkeyRecordingState>,
+    pub(super) hotkey_busy: bool,
+    pub(super) hotkey_error: Option<String>,
+    pub(super) shortcuts_modal: Option<ShortcutsModalState>,
 }
 
 impl SettingsUi {
@@ -149,26 +178,42 @@ impl SettingsUi {
             privileged_busy: None,
             memory_busy: None,
             shortcut_busy: false,
+            hotkey_recording: None,
+            hotkey_busy: false,
+            hotkey_error: None,
+            shortcuts_modal: None,
         }
+    }
+
+    pub(super) fn is_recording_hotkey(&self) -> bool {
+        self.hotkey_recording.is_some()
     }
 
     pub(super) fn clear_transient(&mut self) {
         self.pending_scroll_section = None;
         self.overlay = None;
         self.hide_rules_modal = None;
+        self.shortcuts_modal = None;
+        self.hotkey_recording = None;
         self.number_edit = None;
         self.font_search.clear();
         self.font_search_focused = false;
         self.error = None;
     }
 
+    pub(super) fn release_caches(&mut self) {
+        self.cached_fonts = None;
+    }
+
     pub(super) fn has_overlay(&self) -> bool {
-        self.overlay.is_some() || self.hide_rules_modal.is_some()
+        self.overlay.is_some() || self.hide_rules_modal.is_some() || self.shortcuts_modal.is_some()
     }
 
     pub(super) fn close_overlays(&mut self) -> bool {
         let mut closed = self.overlay.take().is_some();
         closed |= self.hide_rules_modal.take().is_some();
+        closed |= self.shortcuts_modal.take().is_some();
+        closed |= self.hotkey_recording.take().is_some();
         closed |= self.number_edit.take().is_some();
         if self.font_search_focused {
             self.font_search_focused = false;
@@ -300,6 +345,75 @@ fn settings_notice_banner(text: impl Into<SharedString>, error: bool) -> gpui::D
         .text_size(fpx(12.))
         .text_color(rgb(fg))
         .child(text.into())
+}
+
+fn keycap_badge(text: impl Into<SharedString>, muted: bool) -> gpui::Div {
+    let p = palette();
+    div()
+        .px(spx(8.))
+        .py(spx(3.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(rgb(if muted { p.edge } else { p.edge_strong }))
+        .bg(rgb(p.card))
+        .text_size(fpx(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(if muted { p.muted } else { p.ink }))
+        .child(text.into())
+}
+
+fn keycap_combo(tokens: &[String], with_plus: bool, muted: bool) -> gpui::Div {
+    let p = palette();
+    let mut row = horizontal().flex_shrink_0().gap(spx(4.)).items_center();
+    for (idx, token) in tokens.iter().enumerate() {
+        if with_plus && idx > 0 {
+            row = row.child(
+                div()
+                    .text_size(fpx(11.))
+                    .text_color(rgb(p.muted))
+                    .child("+"),
+            );
+        }
+        row = row.child(keycap_badge(token.clone(), muted));
+    }
+    row
+}
+
+fn keycap_combo_strs(tokens: &[&str], with_plus: bool, muted: bool) -> gpui::Div {
+    let p = palette();
+    let mut row = horizontal().flex_shrink_0().gap(spx(4.)).items_center();
+    for (idx, &token) in tokens.iter().enumerate() {
+        if with_plus && idx > 0 {
+            row = row.child(
+                div()
+                    .text_size(fpx(11.))
+                    .text_color(rgb(p.muted))
+                    .child("+"),
+            );
+        }
+        row = row.child(keycap_badge(token, muted));
+    }
+    row
+}
+
+pub(super) fn format_hotkey_error(err: &crate::global_hotkey::HotkeyError) -> String {
+    match err {
+        crate::global_hotkey::HotkeyError::Conflict(shortcut) => {
+            tr("shortcutConflict").replace("{shortcut}", shortcut)
+        }
+        crate::global_hotkey::HotkeyError::UnsupportedWayland { desktop, command } => {
+            if desktop.trim().is_empty() {
+                tr("shortcutWaylandUnsupported").replace("{command}", command)
+            } else {
+                tr("shortcutWaylandUnsupportedNamed")
+                    .replace("{desktop}", desktop)
+                    .replace("{command}", command)
+            }
+        }
+        crate::global_hotkey::HotkeyError::Backend(msg) => {
+            tr("shortcutRegisterFailed").replace("{error}", msg)
+        }
+    }
 }
 
 fn status_pill(color: u32, text: impl Into<SharedString>) -> gpui::Div {
@@ -504,9 +618,10 @@ fn segmented_control<T: Copy + PartialEq + 'static>(
         group = group.child(
             item.child(div().text_size(fpx(12.)).child(tr(label_key)))
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    let canceled = this.cancel_hotkey_recording_quiet();
                     let blurred = this.blur_settings_search();
                     cb(this, val, window, cx);
-                    if blurred {
+                    if canceled || blurred {
                         cx.notify();
                     }
                 })),
@@ -605,7 +720,7 @@ impl Monitor {
         );
     }
 
-    fn save_app_settings(&mut self, next: AppSettings) -> bool {
+    pub(super) fn save_app_settings(&mut self, next: AppSettings) -> bool {
         match next.save() {
             Ok(()) => {
                 self.app_settings = next;
@@ -680,7 +795,163 @@ impl Monitor {
 
     pub(super) fn close_settings_overlays(&mut self, cx: &mut Context<Self>) {
         if self.settings_ui.close_overlays() {
+            self.global_hotkey.set_suspended(false);
             self.blur_search();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn start_hotkey_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_ui.hotkey_busy {
+            return;
+        }
+        self.commit_settings_number_input(cx);
+        self.close_settings_anchored_overlay();
+        self.blur_search();
+        self.settings_ui.hotkey_error = None;
+        self.settings_ui.hotkey_recording = Some(HotkeyRecordingState::default());
+        self.global_hotkey.set_suspended(true);
+        self.focus.clone().focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_hotkey_recording_quiet(&mut self) -> bool {
+        if self.settings_ui.hotkey_recording.take().is_some() {
+            self.global_hotkey.set_suspended(false);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn cancel_hotkey_recording(&mut self, cx: &mut Context<Self>) {
+        if self.cancel_hotkey_recording_quiet() {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn clear_global_hotkey_recording(&mut self, cx: &mut Context<Self>) {
+        if self.settings_ui.hotkey_busy {
+            return;
+        }
+        self.settings_ui.hotkey_recording = None;
+        self.global_hotkey.set_suspended(false);
+        self.apply_global_hotkey_change(false, None, true, cx);
+    }
+
+    pub(super) fn commit_recorded_hotkey(
+        &mut self,
+        hotkey: crate::global_hotkey::GlobalHotkey,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_ui.hotkey_busy {
+            return;
+        }
+        self.settings_ui.hotkey_recording = None;
+        self.global_hotkey.set_suspended(false);
+        self.apply_global_hotkey_change(true, Some(hotkey), false, cx);
+    }
+
+    pub(super) fn toggle_global_hotkey(&mut self, enable: bool, cx: &mut Context<Self>) {
+        if self.settings_ui.hotkey_busy {
+            return;
+        }
+        if self.settings_ui.hotkey_recording.take().is_some() {
+            self.global_hotkey.set_suspended(false);
+        }
+        if enable {
+            let hk = self
+                .app_settings
+                .parsed_global_hotkey()
+                .unwrap_or_else(crate::global_hotkey::GlobalHotkey::default_toggle);
+            self.apply_global_hotkey_change(true, Some(hk), false, cx);
+        } else {
+            self.apply_global_hotkey_change(
+                false,
+                self.app_settings.parsed_global_hotkey(),
+                false,
+                cx,
+            );
+        }
+    }
+
+    fn apply_global_hotkey_change(
+        &mut self,
+        enabled: bool,
+        hotkey: Option<crate::global_hotkey::GlobalHotkey>,
+        clear_hotkey_when_disabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_ui.hotkey_busy {
+            return;
+        }
+        self.settings_ui.hotkey_busy = true;
+        self.settings_ui.hotkey_error = None;
+        let manager = self.global_hotkey.clone();
+        let mut saved_xfce = self.app_settings.saved_xfce_toggle_shortcut.clone();
+        let register_arg = if enabled { hotkey.clone() } else { None };
+        cx.notify();
+
+        cx.spawn(async move |view, cx| {
+            let (res, updated_xfce) = cx
+                .background_executor()
+                .spawn(async move {
+                    let res = manager.apply(register_arg, &mut saved_xfce);
+                    (res, saved_xfce)
+                })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.settings_ui.hotkey_busy = false;
+                if !this.settings_ui.is_recording_hotkey() {
+                    this.global_hotkey.set_suspended(false);
+                }
+                let mut next = this.app_settings.clone();
+                next.saved_xfce_toggle_shortcut = updated_xfce;
+                match res {
+                    Ok(()) => {
+                        next.global_hotkey_enabled = enabled;
+                        if enabled {
+                            next.global_hotkey = hotkey.map(|h| h.to_canonical_string());
+                        } else if clear_hotkey_when_disabled {
+                            next.global_hotkey = None;
+                        }
+                        this.settings_ui.hotkey_error = None;
+                        this.save_app_settings(next);
+                    }
+                    Err(err) => {
+                        this.settings_ui.hotkey_error = Some(format_hotkey_error(&err));
+                        if enabled {
+                            next.global_hotkey_enabled = false;
+                            if let Some(hk) = hotkey {
+                                next.global_hotkey = Some(hk.to_canonical_string());
+                            }
+                            this.save_app_settings(next);
+                        } else if next.saved_xfce_toggle_shortcut
+                            != this.app_settings.saved_xfce_toggle_shortcut
+                        {
+                            this.save_app_settings(next);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_shortcuts_modal(&mut self, cx: &mut Context<Self>) {
+        self.commit_settings_number_input(cx);
+        self.blur_settings_search();
+        self.close_settings_anchored_overlay();
+        if self.settings_ui.hotkey_recording.take().is_some() {
+            self.global_hotkey.set_suspended(false);
+        }
+        self.settings_ui.shortcuts_modal = Some(ShortcutsModalState::new());
+        cx.notify();
+    }
+
+    pub(super) fn close_shortcuts_modal(&mut self, cx: &mut Context<Self>) {
+        if self.settings_ui.shortcuts_modal.take().is_some() {
             cx.notify();
         }
     }
@@ -1178,6 +1449,7 @@ impl Monitor {
         field = field.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, window, cx| {
+                this.cancel_hotkey_recording_quiet();
                 let already_editing = this
                     .settings_ui
                     .number_edit
@@ -1220,6 +1492,7 @@ impl Monitor {
                     !is_default,
                     |d| {
                         d.on_click(cx.listener(move |this, _, window, cx| {
+                            this.cancel_hotkey_recording_quiet();
                             this.settings_ui.overlay = None;
                             this.blur_settings_search();
                             if this
@@ -1280,6 +1553,7 @@ impl Monitor {
         let trigger = dropdown_trigger(trigger_id, display, open, 180., "chevron_right", capture)
             .max_w(spx(240.))
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.cancel_hotkey_recording_quiet();
                 this.commit_settings_number_input(cx);
                 let was_open = matches!(
                     this.settings_ui.overlay,
@@ -1331,6 +1605,7 @@ impl Monitor {
                     !is_default,
                     |d| {
                         d.on_click(cx.listener(move |this, _, window, cx| {
+                            this.cancel_hotkey_recording_quiet();
                             this.commit_settings_number_input(cx);
                             this.blur_settings_search();
                             this.settings_ui.overlay = None;
@@ -1394,6 +1669,7 @@ impl Monitor {
                 capture,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.cancel_hotkey_recording_quiet();
                 this.commit_settings_number_input(cx);
                 this.blur_settings_search();
                 let was_open = matches!(
@@ -1640,6 +1916,7 @@ impl Monitor {
                 capture,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.cancel_hotkey_recording_quiet();
                 this.commit_settings_number_input(cx);
                 this.blur_settings_search();
                 let was_open = matches!(
@@ -1676,6 +1953,7 @@ impl Monitor {
         {
             let btn = action_button("settings-hide-rules-edit", tr("editHideRules"), false, None)
                 .on_click(cx.listener(|this, _, window, cx| {
+                    this.cancel_hotkey_recording_quiet();
                     this.commit_settings_number_input(cx);
                     this.blur_settings_search();
                     this.settings_ui.overlay = None;
@@ -1732,6 +2010,7 @@ impl Monitor {
                 capture,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.cancel_hotkey_recording_quiet();
                 this.commit_settings_number_input(cx);
                 this.blur_settings_search();
                 let was_open = matches!(
@@ -1765,6 +2044,7 @@ impl Monitor {
         {
             let switch = toggle_switch("settings-pause-sort-toggle", s.pause_sort_on_hover)
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.cancel_hotkey_recording_quiet();
                     this.commit_settings_number_input(cx);
                     this.blur_settings_search();
                     this.settings_ui.overlay = None;
@@ -1788,6 +2068,7 @@ impl Monitor {
         if section_match || matches_query(query, &[tr("confirmEndProcess")]) {
             let switch = toggle_switch("settings-confirm-end-toggle", s.confirm_end_process)
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.cancel_hotkey_recording_quiet();
                     this.commit_settings_number_input(cx);
                     this.blur_settings_search();
                     this.settings_ui.overlay = None;
@@ -1816,6 +2097,7 @@ impl Monitor {
         {
             let switch = toggle_switch("settings-leak-alert-toggle", s.resource_leak_alert)
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.cancel_hotkey_recording_quiet();
                     this.commit_settings_number_input(cx);
                     this.blur_settings_search();
                     this.settings_ui.overlay = None;
@@ -1915,6 +2197,7 @@ impl Monitor {
                                 .child(toggle_btn_label)
                                 .child(glyph_colored(toggle_icon, 12. * ui_scale(), p.muted))
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_hotkey_recording_quiet();
                                     this.commit_settings_number_input(cx);
                                     this.blur_settings_search();
                                     this.settings_ui.overlay = None;
@@ -1989,6 +2272,7 @@ impl Monitor {
                         )
                         .child(toggle_switch(("settings-badge-toggle", idx), val).on_click(
                             cx.listener(move |this, _, _, cx| {
+                                this.cancel_hotkey_recording_quiet();
                                 this.commit_settings_number_input(cx);
                                 this.blur_settings_search();
                                 this.settings_ui.overlay = None;
@@ -2035,6 +2319,7 @@ impl Monitor {
             let autostart_enabled = self.settings_ui.autostart_enabled;
             let switch = toggle_switch("settings-autostart-toggle", autostart_enabled).on_click(
                 cx.listener(|this, _, _, cx| {
+                    this.cancel_hotkey_recording_quiet();
                     this.commit_settings_number_input(cx);
                     this.blur_settings_search();
                     this.settings_ui.overlay = None;
@@ -2093,6 +2378,7 @@ impl Monitor {
                 capture,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.cancel_hotkey_recording_quiet();
                 this.commit_settings_number_input(cx);
                 this.blur_settings_search();
                 let was_open = matches!(
@@ -2242,6 +2528,7 @@ impl Monitor {
             )
             .when(!refresh_disabled, |d| {
                 d.on_click(cx.listener(|this, _, _, cx| {
+                    this.cancel_hotkey_recording_quiet();
                     this.commit_settings_number_input(cx);
                     this.settings_ui.overlay = None;
                     this.refresh_permissions_status(cx);
@@ -2269,6 +2556,7 @@ impl Monitor {
                         )
                         .when(!action_disabled, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_hotkey_recording_quiet();
                                 this.commit_settings_number_input(cx);
                                 this.settings_ui.overlay = None;
                                 this.start_privileged_install(false, cx);
@@ -2294,6 +2582,7 @@ impl Monitor {
                         )
                         .when(!action_disabled, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_hotkey_recording_quiet();
                                 this.commit_settings_number_input(cx);
                                 this.settings_ui.overlay = None;
                                 this.start_privileged_install(true, cx);
@@ -2315,6 +2604,7 @@ impl Monitor {
                         )
                         .when(!action_disabled, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_hotkey_recording_quiet();
                                 this.commit_settings_number_input(cx);
                                 this.settings_ui.overlay = None;
                                 this.start_privileged_uninstall(cx);
@@ -2338,6 +2628,7 @@ impl Monitor {
                         )
                         .when(!action_disabled, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_hotkey_recording_quiet();
                                 this.commit_settings_number_input(cx);
                                 this.settings_ui.overlay = None;
                                 this.start_privileged_uninstall(cx);
@@ -2442,6 +2733,7 @@ impl Monitor {
                         action_button("settings-memory-install", text, disabled, None)
                             .when(!disabled, |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_hotkey_recording_quiet();
                                     this.commit_settings_number_input(cx);
                                     this.settings_ui.overlay = None;
                                     this.start_memory_install(cx);
@@ -2460,6 +2752,7 @@ impl Monitor {
                         action_button("settings-memory-install", install_text, disabled, None)
                             .when(!disabled, |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_hotkey_recording_quiet();
                                     this.commit_settings_number_input(cx);
                                     this.settings_ui.overlay = None;
                                     this.start_memory_install(cx);
@@ -2476,6 +2769,7 @@ impl Monitor {
                         action_button("settings-memory-uninstall", uninstall_text, disabled, None)
                             .when(!disabled, |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_hotkey_recording_quiet();
                                     this.commit_settings_number_input(cx);
                                     this.settings_ui.overlay = None;
                                     this.start_memory_uninstall(cx);
@@ -2494,6 +2788,7 @@ impl Monitor {
                         action_button("settings-memory-uninstall", text, disabled, None)
                             .when(!disabled, |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_hotkey_recording_quiet();
                                     this.commit_settings_number_input(cx);
                                     this.settings_ui.overlay = None;
                                     this.start_memory_uninstall(cx);
@@ -2564,6 +2859,7 @@ impl Monitor {
                         action_button("settings-taskmgr-enable", text, busy, None)
                             .when(!busy, |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_hotkey_recording_quiet();
                                     this.commit_settings_number_input(cx);
                                     this.settings_ui.overlay = None;
                                     this.start_shortcut_enable(cx);
@@ -2582,6 +2878,7 @@ impl Monitor {
                         action_button("settings-taskmgr-restore", text, busy, None)
                             .when(!busy, |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_hotkey_recording_quiet();
                                     this.commit_settings_number_input(cx);
                                     this.settings_ui.overlay = None;
                                     this.start_shortcut_restore(cx);
@@ -2602,6 +2899,7 @@ impl Monitor {
                         Some("external_link"),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.cancel_hotkey_recording_quiet();
                         this.commit_settings_number_input(cx);
                         this.settings_ui.overlay = None;
                         this.open_native_monitor(monitor.clone(), cx);
@@ -2623,6 +2921,219 @@ impl Monitor {
                 .into_any_element(),
             buttons,
         )
+    }
+
+    fn shortcuts_cards(&self, query: &str, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let p = palette();
+        let scale = ui_scale();
+        let mut cards = Vec::new();
+        let section_match = !query.is_empty() && tr("shortcuts").to_lowercase().contains(query);
+        let current_hk = self.app_settings.parsed_global_hotkey();
+        let current_hk_text = current_hk
+            .as_ref()
+            .map(crate::global_hotkey::GlobalHotkey::to_canonical_string)
+            .unwrap_or_else(|| "Ctrl+Alt+Esc".to_owned());
+
+        if section_match
+            || matches_query(
+                query,
+                &[
+                    tr("showOrHideArgus"),
+                    &current_hk_text,
+                    "Ctrl+Alt+Esc",
+                    "hotkey",
+                    "global",
+                ],
+            )
+        {
+            let enabled = self.app_settings.global_hotkey_enabled;
+            let busy = self.settings_ui.hotkey_busy;
+            let recording = self.settings_ui.is_recording_hotkey();
+
+            let keycaps_el = if let Some(hk) = &current_hk {
+                keycap_combo(&hk.display_tokens(), false, !enabled)
+            } else {
+                horizontal().child(keycap_badge(tr("shortcutNotSet"), true))
+            };
+
+            let change_btn = action_button(
+                "settings-hotkey-change",
+                tr("change"),
+                busy || recording,
+                None,
+            )
+            .when(!(busy || recording), |d| {
+                d.on_click(cx.listener(|this, _, window, cx| {
+                    this.start_hotkey_recording(window, cx);
+                }))
+            });
+
+            let mut toggle = toggle_switch("settings-hotkey-toggle", enabled);
+            if busy {
+                toggle = toggle.opacity(0.6);
+            } else {
+                toggle = toggle.on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_global_hotkey(!enabled, cx);
+                }));
+            }
+
+            let top_row = horizontal()
+                .gap(spx(12.))
+                .items_center()
+                .child(glyph_colored("keyboard", 19. * scale, p.ink))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(fpx(13.))
+                        .text_color(rgb(p.ink))
+                        .child(tr("showOrHideArgus")),
+                )
+                .child(
+                    horizontal()
+                        .flex_shrink_0()
+                        .gap(spx(8.))
+                        .items_center()
+                        .child(keycaps_el)
+                        .child(change_btn)
+                        .child(toggle),
+                );
+
+            let mut card = column()
+                .bg(rgb(p.panel))
+                .border_1()
+                .border_color(rgb(p.edge))
+                .rounded_lg()
+                .p(spx(12.))
+                .gap(spx(10.))
+                .child(top_row);
+
+            if let Some(rec) = &self.settings_ui.hotkey_recording {
+                let mut held_tokens = Vec::new();
+                if self.held_modifiers.control {
+                    held_tokens.push("Ctrl".to_owned());
+                }
+                if self.held_modifiers.alt {
+                    held_tokens.push("Alt".to_owned());
+                }
+                if self.held_modifiers.shift {
+                    held_tokens.push("Shift".to_owned());
+                }
+                if self.held_modifiers.platform {
+                    held_tokens.push("Super".to_owned());
+                }
+
+                let mut pill = horizontal()
+                    .self_start()
+                    .px(spx(12.))
+                    .py(spx(6.))
+                    .rounded_md()
+                    .border_1()
+                    .border_dashed()
+                    .border_color(rgb(if rec.invalid { p.red_edge } else { p.blue }))
+                    .bg(rgb(p.card))
+                    .gap(spx(6.))
+                    .items_center();
+
+                if let Some(pending) = &rec.pending {
+                    pill = pill.child(keycap_combo(&pending.display_tokens(), true, false));
+                } else if !held_tokens.is_empty() {
+                    pill = pill
+                        .child(keycap_combo(&held_tokens, true, false))
+                        .child(
+                            div()
+                                .text_size(fpx(11.))
+                                .text_color(rgb(p.muted))
+                                .child("+"),
+                        )
+                        .child(
+                            div()
+                                .text_size(fpx(12.))
+                                .text_color(rgb(p.muted))
+                                .child("..."),
+                        );
+                } else {
+                    pill = pill.child(
+                        div()
+                            .text_size(fpx(12.))
+                            .text_color(rgb(p.muted))
+                            .child(tr("shortcutRecordingPlaceholder")),
+                    );
+                }
+
+                let cancel_btn = action_button("settings-hotkey-cancel", tr("cancel"), false, None)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.cancel_hotkey_recording(cx);
+                    }));
+
+                card = card.child(
+                    horizontal()
+                        .pt(spx(10.))
+                        .pl(spx(31.))
+                        .border_t_1()
+                        .border_color(rgb(p.edge))
+                        .justify_between()
+                        .items_center()
+                        .gap(spx(12.))
+                        .child(
+                            column().flex_1().min_w_0().gap(spx(6.)).child(pill).child(
+                                div()
+                                    .text_size(fpx(12.))
+                                    .text_color(rgb(if rec.invalid { p.red } else { p.muted }))
+                                    .child(tr(if rec.invalid {
+                                        "shortcutInvalid"
+                                    } else {
+                                        "shortcutRecordingHint"
+                                    })),
+                            ),
+                        )
+                        .child(cancel_btn),
+                );
+            }
+
+            if let Some(err) = &self.settings_ui.hotkey_error {
+                card = card.child(
+                    div()
+                        .pt(spx(8.))
+                        .pl(spx(31.))
+                        .border_t_1()
+                        .border_color(rgb(p.edge))
+                        .child(settings_notice_banner(err.clone(), true)),
+                );
+            }
+
+            cards.push(card.into_any_element());
+        }
+
+        if section_match
+            || matches_query(
+                query,
+                &[
+                    tr("shortcutReference"),
+                    tr("viewShortcuts"),
+                    tr("shortcutsModalSubtitle"),
+                    "Ctrl+F",
+                    "Ctrl+N",
+                    "Alt+E",
+                ],
+            )
+        {
+            let btn = action_button("settings-shortcuts-open", tr("viewShortcuts"), false, None)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_shortcuts_modal(cx);
+                }));
+            cards.push(
+                settings_card(
+                    "keyboard",
+                    tr("shortcutReference"),
+                    None,
+                    btn.into_any_element(),
+                )
+                .into_any_element(),
+            );
+        }
+
+        cards
     }
 
     fn permission_cards(&self, query: &str, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -2745,6 +3256,7 @@ impl Monitor {
                             .child(glyph_colored("dismiss", 12. * scale, p.muted))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_hotkey_recording_quiet();
                                 this.settings_ui.search_query.clear();
                                 this.text_input = Default::default();
                                 this.reset_search_caret(cx);
@@ -2755,6 +3267,7 @@ impl Monitor {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
+                        this.cancel_hotkey_recording_quiet();
                         this.commit_settings_number_input(cx);
                         this.settings_ui.overlay = None;
                         this.focus_search(cx);
@@ -2772,7 +3285,8 @@ impl Monitor {
         let sidebar_items = [
             (0usize, "globe", tr("languageAndAppearance")),
             (1usize, "power", tr("startupAndBackground")),
-            (2usize, "shield", tr("permissions")),
+            (2usize, "keyboard", tr("shortcuts")),
+            (3usize, "shield", tr("permissions")),
         ];
         let mut sidebar = column()
             .w(spx(208.))
@@ -2816,6 +3330,7 @@ impl Monitor {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.commit_settings_number_input(cx);
                         this.close_settings_anchored_overlay();
+                        this.cancel_hotkey_recording(cx);
                         this.blur_search();
                         let was_filtered = !this.settings_ui.search_query.is_empty();
                         this.settings_ui.search_query.clear();
@@ -2841,7 +3356,7 @@ impl Monitor {
                             this.settings_ui.pending_scroll_section = None;
                             this.settings_ui.scroll.scroll_to_top_of_item(i);
                         }
-                        if i == 2
+                        if i == 3
                             && this.settings_ui.permissions.is_none()
                             && !this.settings_ui.permissions_loading
                         {
@@ -2854,6 +3369,7 @@ impl Monitor {
 
         let lang_cards = self.language_appearance_cards(&query, cx);
         let startup_cards = self.startup_cards(&query, cx);
+        let shortcut_cards = self.shortcuts_cards(&query, cx);
         let perm_cards = self.permission_cards(&query, cx);
 
         let build_section = |title: &'static str, cards: Vec<gpui::AnyElement>| -> gpui::Div {
@@ -2887,8 +3403,13 @@ impl Monitor {
             scroll_col = scroll_col
                 .child(build_section("languageAndAppearance", lang_cards))
                 .child(build_section("startupAndBackground", startup_cards))
+                .child(build_section("shortcuts", shortcut_cards))
                 .child(build_section("permissions", perm_cards));
-        } else if lang_cards.is_empty() && startup_cards.is_empty() && perm_cards.is_empty() {
+        } else if lang_cards.is_empty()
+            && startup_cards.is_empty()
+            && shortcut_cards.is_empty()
+            && perm_cards.is_empty()
+        {
             scroll_col = scroll_col.child(
                 div()
                     .p(spx(24.))
@@ -2906,6 +3427,9 @@ impl Monitor {
             }
             if !startup_cards.is_empty() {
                 scroll_col = scroll_col.child(build_section("startupAndBackground", startup_cards));
+            }
+            if !shortcut_cards.is_empty() {
+                scroll_col = scroll_col.child(build_section("shortcuts", shortcut_cards));
             }
             if !perm_cards.is_empty() {
                 scroll_col = scroll_col.child(build_section("permissions", perm_cards));
@@ -3095,7 +3619,637 @@ impl Monitor {
         if let Some(modal) = self.settings_ui.hide_rules_modal.clone() {
             out.push(self.hide_rules_modal_overlay(modal, cx));
         }
+        if let Some(modal) = self.settings_ui.shortcuts_modal.clone() {
+            out.push(self.shortcuts_modal_overlay(modal, window, cx));
+        }
         out
+    }
+
+    fn shortcuts_modal_overlay(
+        &self,
+        modal: ShortcutsModalState,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let p = palette();
+        let scale = ui_scale();
+        let viewport = window.viewport_size();
+        let max_h = (f32::from(viewport.height) - 48. * scale).max(200.);
+        let modal_h = max_h.min(660. * scale);
+
+        let featured_card = |icon: &'static str,
+                             title_key: &'static str,
+                             tokens: &[&str],
+                             desc_key: &'static str| {
+            column()
+                .flex_1()
+                .min_w_0()
+                .bg(rgb(p.panel))
+                .border_1()
+                .border_color(rgb(p.edge))
+                .rounded_lg()
+                .p(spx(14.))
+                .gap(spx(10.))
+                .child(
+                    horizontal()
+                        .gap(spx(8.))
+                        .items_center()
+                        .child(glyph_colored(icon, 16. * scale, p.blue))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(fpx(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.ink))
+                                .child(tr(title_key)),
+                        ),
+                )
+                .child(keycap_combo_strs(tokens, true, false))
+                .child(
+                    div()
+                        .text_size(fpx(12.))
+                        .text_color(rgb(p.muted))
+                        .child(tr(desc_key)),
+                )
+        };
+
+        let global_card = {
+            let enabled = self.app_settings.global_hotkey_enabled;
+            let parsed = self.app_settings.parsed_global_hotkey();
+            let (caps_el, desc_key) = if enabled && let Some(hk) = &parsed {
+                (
+                    keycap_combo(&hk.display_tokens(), true, false),
+                    "shortcutGlobalDesc",
+                )
+            } else {
+                (
+                    horizontal().child(keycap_badge(tr("shortcutDisabled"), true)),
+                    "shortcutGlobalDisabledDesc",
+                )
+            };
+            column()
+                .bg(rgb(p.panel))
+                .border_1()
+                .border_color(rgb(p.edge))
+                .rounded_lg()
+                .p(spx(14.))
+                .gap(spx(10.))
+                .child(
+                    horizontal()
+                        .justify_between()
+                        .items_center()
+                        .gap(spx(8.))
+                        .child(
+                            horizontal()
+                                .gap(spx(8.))
+                                .items_center()
+                                .child(glyph_colored("keyboard", 16. * scale, p.blue))
+                                .child(
+                                    div()
+                                        .text_size(fpx(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.ink))
+                                        .child(tr("showOrHideArgus")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px(spx(8.))
+                                .py(spx(2.))
+                                .rounded_full()
+                                .bg(rgb(p.card))
+                                .border_1()
+                                .border_color(rgb(p.edge))
+                                .text_size(fpx(11.5))
+                                .text_color(rgb(p.muted))
+                                .child(tr("shortcutGlobalBadge")),
+                        ),
+                )
+                .child(caps_el)
+                .child(
+                    div()
+                        .text_size(fpx(12.))
+                        .text_color(rgb(p.muted))
+                        .child(tr(desc_key)),
+                )
+        };
+
+        let page_cell = |key: &str, icon: &'static str, num: &'static str| {
+            horizontal()
+                .flex_1()
+                .min_w_0()
+                .px(spx(8.))
+                .py(spx(6.))
+                .rounded_md()
+                .bg(rgb(p.card))
+                .border_1()
+                .border_color(rgb(p.edge))
+                .justify_between()
+                .items_center()
+                .gap(spx(6.))
+                .child(
+                    horizontal()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(spx(6.))
+                        .items_center()
+                        .child(glyph_colored(icon, 14. * scale, p.muted))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(fpx(12.))
+                                .text_color(rgb(p.ink))
+                                .child(label(&self.shell["page"][key])),
+                        ),
+                )
+                .child(keycap_combo_strs(&["Ctrl", num], true, false))
+        };
+
+        let switch_pages_card = column()
+            .bg(rgb(p.panel))
+            .border_1()
+            .border_color(rgb(p.edge))
+            .rounded_lg()
+            .p(spx(14.))
+            .gap(spx(10.))
+            .child(
+                horizontal()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(fpx(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.ink))
+                            .child(tr("shortcutSwitchPages")),
+                    )
+                    .child(keycap_combo_strs(&["Ctrl", "1–8"], true, false)),
+            )
+            .child(
+                horizontal()
+                    .gap(spx(8.))
+                    .child(page_cell("processes", "apps", "1"))
+                    .child(page_cell("performance", "pulse", "2"))
+                    .child(page_cell("services", "services_nav", "3"))
+                    .child(page_cell("startup", "power", "4")),
+            )
+            .child(
+                horizontal()
+                    .gap(spx(8.))
+                    .child(page_cell("network", "globe", "5"))
+                    .child(page_cell("history", "history_clock", "6"))
+                    .child(page_cell("components", "components_nav", "7"))
+                    .child(page_cell("settings", "settings_nav", "8")),
+            )
+            .child(
+                horizontal()
+                    .pt(spx(4.))
+                    .gap(spx(8.))
+                    .items_center()
+                    .flex_wrap()
+                    .child(keycap_combo_strs(&["Ctrl", "Tab"], true, false))
+                    .child(
+                        div()
+                            .text_size(fpx(11.5))
+                            .text_color(rgb(p.muted))
+                            .child("/"),
+                    )
+                    .child(keycap_combo_strs(&["Ctrl", "Shift", "Tab"], true, false))
+                    .child(
+                        div()
+                            .text_size(fpx(12.))
+                            .text_color(rgb(p.muted))
+                            .child(tr("shortcutNextPrevPage")),
+                    ),
+            );
+
+        let slash_pair = |a: &'static str, b: &'static str| -> gpui::Div {
+            horizontal()
+                .flex_shrink_0()
+                .gap(spx(4.))
+                .items_center()
+                .child(keycap_badge(a, false))
+                .child(
+                    div()
+                        .text_size(fpx(11.))
+                        .text_color(rgb(p.muted))
+                        .child("/"),
+                )
+                .child(keycap_badge(b, false))
+        };
+
+        let shortcut_row = |desc_key: &'static str, keys_el: gpui::Div| -> gpui::Div {
+            horizontal()
+                .justify_between()
+                .items_center()
+                .gap(spx(12.))
+                .py(spx(4.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(fpx(12.5))
+                        .text_color(rgb(p.ink))
+                        .child(tr(desc_key)),
+                )
+                .child(keys_el)
+        };
+
+        let build_accordion = |id: &'static str,
+                               icon: &'static str,
+                               title_key: &'static str,
+                               open: bool,
+                               rows: Vec<gpui::Div>,
+                               section_idx: usize| {
+            let mut card = column()
+                .bg(rgb(p.panel))
+                .border_1()
+                .border_color(rgb(p.edge))
+                .rounded_lg()
+                .overflow_hidden()
+                .child(
+                    horizontal()
+                        .id(id)
+                        .px(spx(14.))
+                        .py(spx(11.))
+                        .cursor_pointer()
+                        .hover(move |h| h.bg(rgb(p.surface_hover)))
+                        .justify_between()
+                        .items_center()
+                        .gap(spx(10.))
+                        .child(
+                            horizontal()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(spx(8.))
+                                .items_center()
+                                .child(glyph_colored(icon, 16. * scale, p.blue))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(fpx(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.ink))
+                                        .child(tr(title_key)),
+                                ),
+                        )
+                        .child(glyph_colored(
+                            if open { "chevron_up" } else { "chevron_down" },
+                            14. * scale,
+                            p.muted,
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(m) = &mut this.settings_ui.shortcuts_modal {
+                                match section_idx {
+                                    0 => m.list_open = !m.list_open,
+                                    1 => m.history_keys_open = !m.history_keys_open,
+                                    _ => m.history_mouse_open = !m.history_mouse_open,
+                                }
+                                cx.notify();
+                            }
+                        })),
+                );
+            if open {
+                card = card.child(
+                    column()
+                        .px(spx(14.))
+                        .pb(spx(12.))
+                        .pt(spx(6.))
+                        .border_t_1()
+                        .border_color(rgb(p.edge))
+                        .gap(spx(4.))
+                        .children(rows),
+                );
+            }
+            card
+        };
+
+        let list_rows = vec![
+            shortcut_row("shortcutListPrevNext", slash_pair("↑", "↓")),
+            shortcut_row("shortcutListPageUpDown", slash_pair("PgUp", "PgDn")),
+            shortcut_row("shortcutListFirstLast", slash_pair("Home", "End")),
+            shortcut_row("shortcutListExpandCollapse", slash_pair("←", "→")),
+            shortcut_row(
+                "shortcutListEnter",
+                horizontal().child(keycap_badge("Enter", false)),
+            ),
+            shortcut_row(
+                "shortcutListCopyName",
+                keycap_combo_strs(&["Ctrl", "C"], true, false),
+            ),
+            shortcut_row(
+                "shortcutListCopyDetails",
+                keycap_combo_strs(&["Ctrl", "Shift", "C"], true, false),
+            ),
+            shortcut_row(
+                "shortcutListEndConfirm",
+                horizontal().child(keycap_badge("Del", false)),
+            ),
+            shortcut_row(
+                "shortcutListEndDirect",
+                keycap_combo_strs(&["Shift", "Del"], true, false),
+            ),
+            shortcut_row(
+                "shortcutListEsc",
+                horizontal().child(keycap_badge("Esc", false)),
+            ),
+        ];
+
+        let history_key_rows = vec![
+            shortcut_row("shortcutHistoryPrevNext", slash_pair("←", "→")),
+            shortcut_row(
+                "shortcutHistoryJump",
+                horizontal()
+                    .flex_shrink_0()
+                    .gap(spx(4.))
+                    .items_center()
+                    .child(keycap_combo_strs(&["Shift", "←"], true, false))
+                    .child(
+                        div()
+                            .text_size(fpx(11.))
+                            .text_color(rgb(p.muted))
+                            .child("/"),
+                    )
+                    .child(keycap_combo_strs(&["Shift", "→"], true, false)),
+            ),
+            shortcut_row("shortcutHistoryJump", slash_pair("PgUp", "PgDn")),
+            shortcut_row(
+                "shortcutHistoryEarliest",
+                horizontal().child(keycap_badge("Home", false)),
+            ),
+            shortcut_row(
+                "shortcutHistoryLatest",
+                horizontal().child(keycap_badge("End", false)),
+            ),
+            shortcut_row("shortcutHistoryZoom", slash_pair("+", "-")),
+            shortcut_row(
+                "shortcutHistoryFullRange",
+                horizontal().child(keycap_badge("0", false)),
+            ),
+            shortcut_row(
+                "shortcutHistoryClearCursor",
+                horizontal().child(keycap_badge("Esc", false)),
+            ),
+        ];
+
+        let history_mouse_rows = [
+            ("shortcutMouseHoverDesc", "shortcutMouseHoverKey"),
+            ("shortcutMouseClickDesc", "shortcutMouseClickKey"),
+            ("shortcutMouseRightClickDesc", "shortcutMouseRightClickKey"),
+            ("shortcutMouseWheelDesc", "shortcutMouseWheelKey"),
+            ("shortcutMouseShiftWheelDesc", "shortcutMouseShiftWheelKey"),
+            (
+                "shortcutMouseDoubleClickDesc",
+                "shortcutMouseDoubleClickKey",
+            ),
+            (
+                "shortcutMouseDragTimelineDesc",
+                "shortcutMouseDragTimelineKey",
+            ),
+            (
+                "shortcutMouseDragDividerDesc",
+                "shortcutMouseDragDividerKey",
+            ),
+            (
+                "shortcutMouseResetDividerDesc",
+                "shortcutMouseResetDividerKey",
+            ),
+            (
+                "shortcutMouseDoubleClickProcessDesc",
+                "shortcutMouseDoubleClickProcessKey",
+            ),
+        ]
+        .into_iter()
+        .map(|(desc_key, key_key)| {
+            shortcut_row(
+                desc_key,
+                horizontal().child(keycap_badge(tr(key_key), false)),
+            )
+        })
+        .collect();
+
+        let header = horizontal()
+            .px(spx(20.))
+            .py(spx(16.))
+            .border_b_1()
+            .border_color(rgb(p.edge))
+            .gap(spx(12.))
+            .items_center()
+            .child(
+                horizontal()
+                    .justify_center()
+                    .size(spx(40.))
+                    .flex_shrink_0()
+                    .rounded_lg()
+                    .bg(rgba(p.blue_soft_rgba))
+                    .border_1()
+                    .border_color(rgb(p.edge))
+                    .child(glyph_colored("keyboard", 20. * scale, p.blue)),
+            )
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(spx(2.))
+                    .child(
+                        div()
+                            .text_size(fpx(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.ink))
+                            .child(tr("shortcutsModalTitle")),
+                    )
+                    .child(
+                        div()
+                            .text_size(fpx(12.))
+                            .text_color(rgb(p.muted))
+                            .child(tr("shortcutsModalSubtitle")),
+                    ),
+            )
+            .child(
+                horizontal()
+                    .id("settings-shortcuts-close-x")
+                    .justify_center()
+                    .size(spx(28.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |h| h.bg(rgb(p.surface_hover)))
+                    .child(glyph_colored("dismiss", 14. * scale, p.muted))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_shortcuts_modal(cx);
+                    })),
+            );
+
+        let body = column()
+            .id("settings-shortcuts-scroll")
+            .track_scroll(&modal.scroll)
+            .overflow_y_scroll()
+            .flex_1()
+            .min_h_0()
+            .p(spx(20.))
+            .gap(spx(12.))
+            .child(
+                horizontal()
+                    .gap(spx(12.))
+                    .items_stretch()
+                    .child(featured_card(
+                        "pause",
+                        "shortcutTempPause",
+                        &["Ctrl"],
+                        "shortcutTempPauseDesc",
+                    ))
+                    .child(featured_card(
+                        "end_circle",
+                        "shortcutEndProcess",
+                        &["Alt", "E"],
+                        "shortcutEndProcessDesc",
+                    )),
+            )
+            .child(
+                horizontal()
+                    .gap(spx(12.))
+                    .items_stretch()
+                    .child(featured_card(
+                        "search",
+                        "shortcutSearch",
+                        &["Ctrl", "F"],
+                        "shortcutSearchDesc",
+                    ))
+                    .child(featured_card(
+                        "terminal",
+                        "shortcutRunTask",
+                        &["Ctrl", "N"],
+                        "shortcutRunTaskDesc",
+                    )),
+            )
+            .child(global_card)
+            .child(switch_pages_card)
+            .child(build_accordion(
+                "settings-shortcuts-acc-list",
+                "layout_list",
+                "shortcutListSection",
+                modal.list_open,
+                list_rows,
+                0,
+            ))
+            .child(build_accordion(
+                "settings-shortcuts-acc-hist-keys",
+                "history_clock",
+                "shortcutHistoryKeysSection",
+                modal.history_keys_open,
+                history_key_rows,
+                1,
+            ))
+            .child(build_accordion(
+                "settings-shortcuts-acc-hist-mouse",
+                "pointer",
+                "shortcutHistoryMouseSection",
+                modal.history_mouse_open,
+                history_mouse_rows,
+                2,
+            ))
+            .child(
+                column()
+                    .gap(spx(6.))
+                    .pt(spx(4.))
+                    .child(
+                        horizontal()
+                            .gap(spx(8.))
+                            .items_center()
+                            .child(keycap_combo_strs(&["Ctrl", "Shift", "Esc"], true, false))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(fpx(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child(tr("shortcutTaskmgrNote")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(fpx(12.))
+                            .text_color(rgb(p.muted))
+                            .child(tr("shortcutWindowScopeNote")),
+                    ),
+            );
+
+        let footer = horizontal()
+            .px(spx(20.))
+            .py(spx(12.))
+            .border_t_1()
+            .border_color(rgb(p.edge))
+            .justify_between()
+            .items_center()
+            .bg(rgb(p.card))
+            .child(
+                horizontal()
+                    .gap(spx(8.))
+                    .items_center()
+                    .child(keycap_badge("Esc", false))
+                    .child(
+                        div()
+                            .text_size(fpx(12.))
+                            .text_color(rgb(p.muted))
+                            .child(tr("shortcutsCloseHint")),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings-shortcuts-close-btn")
+                    .px(spx(16.))
+                    .h(spx(32.))
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .bg(rgb(p.blue))
+                    .text_color(rgb(p.on_accent))
+                    .cursor_pointer()
+                    .hover(|h| h.opacity(0.9))
+                    .text_size(fpx(12.5))
+                    .child(tr("close"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_shortcuts_modal(cx);
+                    })),
+            );
+
+        div()
+            .id("settings-shortcuts-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba(p.modal_scrim_rgba))
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.close_shortcuts_modal(cx);
+                }),
+            )
+            .child(
+                column()
+                    .id("settings-shortcuts-modal")
+                    .w(spx(740.))
+                    .max_w_full()
+                    .h(px(modal_h))
+                    .mx(spx(20.))
+                    .rounded_xl()
+                    .bg(rgb(p.card))
+                    .border_1()
+                    .border_color(rgb(p.edge_strong))
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(header)
+                    .child(body)
+                    .child(footer),
+            )
+            .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3789,11 +4943,26 @@ mod tests {
             Some(text_input::Target::SettingsHideRuleHide)
         );
 
-        ui.pending_scroll_section = Some(2);
+        ui.shortcuts_modal = Some(ShortcutsModalState::new());
+        assert!(ui.has_overlay());
+        assert!(!ui.shortcuts_modal.as_ref().unwrap().list_open);
+        assert!(!ui.shortcuts_modal.as_ref().unwrap().history_keys_open);
+        assert!(!ui.shortcuts_modal.as_ref().unwrap().history_mouse_open);
+
+        ui.hotkey_recording = Some(HotkeyRecordingState::default());
+        assert!(ui.is_recording_hotkey());
+
+        ui.pending_scroll_section = Some(3);
         assert!(ui.close_overlays());
         assert!(!ui.has_overlay());
+        assert!(!ui.is_recording_hotkey());
         assert!(!ui.close_overlays());
+
+        ui.shortcuts_modal = Some(ShortcutsModalState::new());
+        ui.hotkey_recording = Some(HotkeyRecordingState::default());
         ui.clear_transient();
         assert_eq!(ui.pending_scroll_section, None);
+        assert!(!ui.has_overlay());
+        assert!(!ui.is_recording_hotkey());
     }
 }

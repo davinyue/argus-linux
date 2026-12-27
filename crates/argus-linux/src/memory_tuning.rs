@@ -10,11 +10,40 @@ use std::time::Duration;
 use std::time::Instant;
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-const DEFAULT_ARENA_MAX: libc::c_int = 4;
+const DEFAULT_ARENA_MAX: libc::c_int = 2;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-const DEFAULT_MMAP_THRESHOLD: libc::c_int = 256 * 1024;
+const DEFAULT_MMAP_THRESHOLD: libc::c_int = 128 * 1024;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-const DEFAULT_TRIM_THRESHOLD: libc::c_int = 256 * 1024;
+const DEFAULT_TRIM_THRESHOLD: libc::c_int = 128 * 1024;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const DEFAULT_TOP_PAD: libc::c_int = 64 * 1024;
+
+const THREAD_ENV_DEFAULTS: [(&str, &str); 3] = [
+    ("LP_NUM_THREADS", "2"),
+    ("RAYON_NUM_THREADS", "2"),
+    ("GPUI_WORKER_THREADS", "4"),
+];
+
+fn missing_thread_env_defaults(
+    mut is_set: impl FnMut(&str) -> bool,
+) -> Vec<(&'static str, &'static str)> {
+    THREAD_ENV_DEFAULTS
+        .iter()
+        .copied()
+        .filter(|(key, _)| !is_set(key))
+        .collect()
+}
+
+#[cfg(not(test))]
+fn init_thread_env_defaults() {
+    for (key, value) in missing_thread_env_defaults(|key| std::env::var_os(key).is_some()) {
+        // SAFETY: Called once at the very start of main() before spawning any threads,
+        // so mutating process environment variables has no concurrent readers or writers.
+        unsafe {
+            std::env::set_var(key, value);
+        }
+    }
+}
 
 #[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
 static ORIGIN: OnceLock<Instant> = OnceLock::new();
@@ -47,8 +76,10 @@ fn should_trim(last_trim_ms: &AtomicU64, now_ms: u64, min_ms: u64) -> bool {
     }
 }
 
-/// Applies glibc allocator tuning before spawning worker threads.
+/// Applies glibc allocator tuning and runtime thread-cap defaults before spawning worker threads.
 pub fn init_allocator() {
+    #[cfg(not(test))]
+    init_thread_env_defaults();
     #[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
     let _ = ORIGIN.get_or_init(Instant::now);
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -61,10 +92,11 @@ pub fn init_allocator() {
             }
         }
         // SAFETY: Called once at the very start of main() before spawning any threads,
-        // bounding glibc's mmap and trim thresholds to return large buffers promptly.
+        // bounding glibc's mmap, trim, and top-pad thresholds to return free pages promptly.
         unsafe {
             libc::mallopt(libc::M_MMAP_THRESHOLD, DEFAULT_MMAP_THRESHOLD);
             libc::mallopt(libc::M_TRIM_THRESHOLD, DEFAULT_TRIM_THRESHOLD);
+            libc::mallopt(libc::M_TOP_PAD, DEFAULT_TOP_PAD);
         }
     }
 }
@@ -132,5 +164,27 @@ mod tests {
     fn allocator_init_and_trim_now_do_not_panic() {
         init_allocator();
         trim_now();
+    }
+
+    #[test]
+    fn thread_env_defaults_only_fill_unset_keys() {
+        let all_missing = missing_thread_env_defaults(|_| false);
+        assert_eq!(
+            all_missing,
+            vec![
+                ("LP_NUM_THREADS", "2"),
+                ("RAYON_NUM_THREADS", "2"),
+                ("GPUI_WORKER_THREADS", "4"),
+            ]
+        );
+
+        let user_overridden = missing_thread_env_defaults(|key| key == "LP_NUM_THREADS");
+        assert_eq!(
+            user_overridden,
+            vec![("RAYON_NUM_THREADS", "2"), ("GPUI_WORKER_THREADS", "4")]
+        );
+
+        let all_set = missing_thread_env_defaults(|_| true);
+        assert!(all_set.is_empty());
     }
 }

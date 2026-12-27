@@ -345,11 +345,6 @@ pub fn value(file: LocaleFile) -> &'static serde_json::Value {
     value_for(current_language(), file)
 }
 
-/// Return a cloned JSON bundle for the active language and `file`.
-pub fn cloned(file: LocaleFile) -> serde_json::Value {
-    value(file).clone()
-}
-
 /// Look up a top-level string key in `file`, falling back to `En`, `ZhCn`, and `"—"`.
 pub fn get_str(file: LocaleFile, key: &str) -> &'static str {
     let lang = current_language();

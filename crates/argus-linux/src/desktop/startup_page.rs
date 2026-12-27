@@ -107,6 +107,14 @@ impl StartupUi {
         self.delete_modal = None;
         self.note_modal = None;
     }
+
+    pub(super) fn release_caches(&mut self) {
+        self.snapshot = Arc::new(StartupSnapshot::default());
+        self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
+        self.refresh_seq = self.refresh_seq.wrapping_add(1);
+        self.cached_visible = None;
+        self.last_refresh = None;
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -345,10 +353,7 @@ fn resolve_item_icon(
     if key.starts_with('/') {
         return Some(img(PathBuf::from(key)).image_cache(icon_cache));
     }
-    icons
-        .get(key)
-        .or_else(|| icons.get(&key.to_lowercase()))
-        .map(|p| img(p.clone()).image_cache(icon_cache))
+    icons.get(key).map(|p| img(p).image_cache(icon_cache))
 }
 
 impl Monitor {
@@ -668,8 +673,8 @@ impl Monitor {
             let selected = self.startup_ui.selected.clone();
             let icons = self.icons.clone();
             let icon_cache = self.icon_cache.clone();
-            let common = self.common.clone();
-            let l10n = Arc::clone(&self.startup_l10n);
+            let common = self.common;
+            let l10n = self.startup_l10n;
             let busy = self.startup_ui.busy;
             let suppress_row_tips = self.startup_ui.context_menu.is_some()
                 || self.startup_ui.filter_menu_open

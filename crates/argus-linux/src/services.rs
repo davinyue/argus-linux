@@ -471,6 +471,17 @@ impl ScopeCollector {
         self.prev_active = next_prev_active;
         Ok((items, running))
     }
+
+    fn clear_caches(&mut self) {
+        self.unit_files.clear();
+        self.disk_meta.clear();
+        self.disk_meta.shrink_to_fit();
+        self.show_cache.clear();
+        self.show_cache.shrink_to_fit();
+        self.prev_active.clear();
+        self.prev_active.shrink_to_fit();
+        self.last_unit_files_refresh = None;
+    }
 }
 
 pub struct ServiceCollector {
@@ -547,6 +558,16 @@ impl ServiceCollector {
             loaded: true,
             error: None,
         }
+    }
+
+    /// Clears cached unit files, disk metadata, and user-scope items to release heap memory.
+    pub fn clear_caches(&mut self) {
+        self.system.clear_caches();
+        self.user.clear_caches();
+        self.last_user_items.clear();
+        self.last_user_items.shrink_to_fit();
+        self.last_user_running = 0;
+        self.user_retry_after = None;
     }
 }
 
@@ -2402,5 +2423,57 @@ ExecStart=\"/opt/My App/daemon\" --flag
             assert!(sys_count > 0);
             eprintln!("live_collector_smoke_readonly: system={sys_count}, user={user_count}");
         }
+    }
+
+    #[test]
+    fn clear_caches_empties_scope_and_user_state() {
+        let mut collector = ServiceCollector::new();
+        collector
+            .system
+            .unit_files
+            .insert("demo.service".to_owned(), "enabled".to_owned());
+        collector
+            .system
+            .disk_meta
+            .insert("demo.service".to_owned(), UnitFileMeta::default());
+        collector
+            .system
+            .show_cache
+            .insert("demo.service".to_owned(), ShowEntry::default());
+        collector
+            .system
+            .prev_active
+            .insert("demo.service".to_owned(), "active".to_owned());
+        collector.system.last_unit_files_refresh = Some(Instant::now());
+
+        collector
+            .user
+            .unit_files
+            .insert("user-demo.service".to_owned(), "enabled".to_owned());
+        collector
+            .user
+            .disk_meta
+            .insert("user-demo.service".to_owned(), UnitFileMeta::default());
+        collector.user.last_unit_files_refresh = Some(Instant::now());
+
+        collector
+            .last_user_items
+            .push(sample_item(ServiceState::Running, Some(StartType::Auto)));
+        collector.last_user_running = 1;
+        collector.user_retry_after = Some(Instant::now());
+
+        collector.clear_caches();
+
+        assert!(collector.system.unit_files.is_empty());
+        assert!(collector.system.disk_meta.is_empty());
+        assert!(collector.system.show_cache.is_empty());
+        assert!(collector.system.prev_active.is_empty());
+        assert!(collector.system.last_unit_files_refresh.is_none());
+        assert!(collector.user.unit_files.is_empty());
+        assert!(collector.user.disk_meta.is_empty());
+        assert!(collector.user.last_unit_files_refresh.is_none());
+        assert!(collector.last_user_items.is_empty());
+        assert_eq!(collector.last_user_running, 0);
+        assert!(collector.user_retry_after.is_none());
     }
 }

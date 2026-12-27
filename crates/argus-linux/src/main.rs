@@ -13,6 +13,8 @@ mod disk;
 #[cfg(target_os = "linux")]
 mod dram;
 #[cfg(target_os = "linux")]
+mod global_hotkey;
+#[cfg(target_os = "linux")]
 mod gpu;
 #[cfg(target_os = "linux")]
 mod hardware;
@@ -100,7 +102,7 @@ fn main() {
     }
     let mut options = tray::LaunchOptions::from_env_and_args();
     options.enable_tray &= components::Settings::load().tray;
-    let instance_lock = match tray::acquire_single_instance(options.hidden) {
+    let instance_lock = match tray::acquire_single_instance(options.hidden, options.toggle) {
         tray::SingleInstanceResult::Primary(lock) => lock,
         tray::SingleInstanceResult::Secondary => return,
     };

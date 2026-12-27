@@ -10,31 +10,31 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const ACCEL_PRIMARY: &str = "<Primary><Shift>Escape";
 const ACCEL_CONTROL: &str = "<Control><Shift>Escape";
 
-const GNOME_MEDIA_KEYS_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
-const GNOME_CUSTOM_KEYBINDINGS_KEY: &str = "custom-keybindings";
+pub(crate) const GNOME_MEDIA_KEYS_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
+pub(crate) const GNOME_CUSTOM_KEYBINDINGS_KEY: &str = "custom-keybindings";
 const GNOME_SLOT_PATH: &str =
     "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/argus-taskmgr/";
 const GNOME_RELOCATABLE_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/argus-taskmgr/";
 
-const CINNAMON_KEYBINDINGS_SCHEMA: &str = "org.cinnamon.desktop.keybindings";
-const CINNAMON_CUSTOM_LIST_KEY: &str = "custom-list";
+pub(crate) const CINNAMON_KEYBINDINGS_SCHEMA: &str = "org.cinnamon.desktop.keybindings";
+pub(crate) const CINNAMON_CUSTOM_LIST_KEY: &str = "custom-list";
 const CINNAMON_SLOT_ID: &str = "argus-taskmgr";
 const CINNAMON_RELOCATABLE_SCHEMA: &str = "org.cinnamon.desktop.keybindings.custom-keybinding:/org/cinnamon/desktop/keybindings/custom-keybindings/argus-taskmgr/";
 
-const XFCE_CHANNEL: &str = "xfce4-keyboard-shortcuts";
+pub(crate) const XFCE_CHANNEL: &str = "xfce4-keyboard-shortcuts";
 const XFCE_PROPERTY: &str = "/commands/custom/<Primary><Shift>Escape";
 
-const KDE_SERVICE: &str = "org.kde.kglobalaccel";
-const KDE_OBJECT_PATH: &str = "/kglobalaccel";
-const KDE_INTERFACE: &str = "org.kde.KGlobalAccel";
+pub(crate) const KDE_SERVICE: &str = "org.kde.kglobalaccel";
+pub(crate) const KDE_OBJECT_PATH: &str = "/kglobalaccel";
+pub(crate) const KDE_INTERFACE: &str = "org.kde.KGlobalAccel";
 const KDE_DESKTOP_ID: &str = "dev.argus.taskmanager.desktop";
 const KDE_ACTION_ID: [&str; 4] = [KDE_DESKTOP_ID, "_launch", "Argus", "Argus"];
 const KDE_SYSTEM_DESKTOP_PATH: &str = "/usr/share/applications/dev.argus.taskmanager.desktop";
 const KDE_CANONICAL_BIN_PATH: &str = "/usr/bin/argus-linux";
 const QT_CTRL_SHIFT_ESC: i32 = 0x0700_0000;
-const KGLOBALACCEL_NO_AUTOLOADING: u32 = 0x4;
+pub(crate) const KGLOBALACCEL_NO_AUTOLOADING: u32 = 0x4;
 
-const MANAGED_DESKTOP_MARKER: &str = "# Managed by Argus Linux shortcut";
+pub(crate) const MANAGED_DESKTOP_MARKER: &str = "# Managed by Argus Linux shortcut";
 const MAX_DESKTOP_ENTRY_BYTES: u64 = 64 * 1024;
 const DBUS_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -230,7 +230,7 @@ fn find_native_monitor(desktop: &DesktopEnv) -> Option<NativeMonitor> {
     find_native_monitor_in(desktop, &dirs)
 }
 
-fn find_tool(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_tool(name: &str) -> Option<PathBuf> {
     find_executable_in_dirs(name, &standard_and_path_dirs())
 }
 
@@ -303,7 +303,7 @@ fn resolve_argus_executable_from(
     Ok(canonical)
 }
 
-fn resolve_argus_executable() -> Result<PathBuf, String> {
+pub(crate) fn resolve_argus_executable() -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|err| format!("Failed to locate current executable: {err}"))?;
     resolve_argus_executable_from(
@@ -317,7 +317,7 @@ fn try_current_argus_executable() -> Option<PathBuf> {
     resolve_argus_executable().ok()
 }
 
-fn format_shell_command(exe: &Path) -> Result<String, String> {
+pub(crate) fn format_shell_command(exe: &Path) -> Result<String, String> {
     let raw = exe
         .to_str()
         .ok_or_else(|| "Executable path is not valid UTF-8".to_string())?;
@@ -348,7 +348,7 @@ fn format_shell_command(exe: &Path) -> Result<String, String> {
     Ok(out)
 }
 
-fn format_desktop_exec_for_shortcut(exe: &Path) -> Result<String, String> {
+pub(crate) fn format_desktop_exec_for_shortcut(exe: &Path) -> Result<String, String> {
     let raw = exe
         .to_str()
         .ok_or_else(|| "Executable path is not valid UTF-8".to_string())?;
@@ -379,7 +379,7 @@ fn format_desktop_exec_for_shortcut(exe: &Path) -> Result<String, String> {
     Ok(out)
 }
 
-fn unquote_first_arg(cmd: &str) -> String {
+pub(crate) fn unquote_first_arg(cmd: &str) -> String {
     let trimmed = cmd.trim();
     if let Some(quote) = trimmed.chars().next().filter(|&c| c == '"' || c == '\'') {
         let mut out = String::new();
@@ -406,7 +406,7 @@ fn unquote_first_arg(cmd: &str) -> String {
         .to_string()
 }
 
-fn is_argus_command(cmd: &str, current_exe: Option<&Path>) -> bool {
+pub(crate) fn is_argus_command(cmd: &str, current_exe: Option<&Path>) -> bool {
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
         return false;
@@ -471,7 +471,7 @@ fn parse_gvariant_string_literal<'a>(input: &'a str) -> Result<(String, &'a str)
     Err("Unterminated GVariant string literal".to_string())
 }
 
-fn parse_gvariant_str(raw: &str) -> Result<String, String> {
+pub(crate) fn parse_gvariant_str(raw: &str) -> Result<String, String> {
     let mut rest = raw.trim();
     if let Some(after_type) = rest.strip_prefix("@s") {
         let trimmed = after_type.trim_start();
@@ -488,7 +488,7 @@ fn parse_gvariant_str(raw: &str) -> Result<String, String> {
     Ok(value)
 }
 
-fn format_gvariant_str(value: &str) -> String {
+pub(crate) fn format_gvariant_str(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('\'');
     for ch in value.chars() {
@@ -502,7 +502,7 @@ fn format_gvariant_str(value: &str) -> String {
     out
 }
 
-fn parse_gvariant_str_array(raw: &str) -> Result<Vec<String>, String> {
+pub(crate) fn parse_gvariant_str_array(raw: &str) -> Result<Vec<String>, String> {
     let mut rest = raw.trim();
     if let Some(after_type) = rest.strip_prefix("@as") {
         let trimmed = after_type.trim_start();
@@ -538,7 +538,7 @@ fn parse_gvariant_str_array(raw: &str) -> Result<Vec<String>, String> {
     }
 }
 
-fn format_gvariant_str_array(items: &[String]) -> String {
+pub(crate) fn format_gvariant_str_array(items: &[String]) -> String {
     if items.is_empty() {
         return "@as []".to_string();
     }
@@ -546,7 +546,7 @@ fn format_gvariant_str_array(items: &[String]) -> String {
     format!("[{}]", formatted.join(", "))
 }
 
-fn add_slot_if_absent(items: &mut Vec<String>, slot: &str) -> bool {
+pub(crate) fn add_slot_if_absent(items: &mut Vec<String>, slot: &str) -> bool {
     if items.iter().any(|existing| existing == slot) {
         false
     } else {
@@ -555,7 +555,7 @@ fn add_slot_if_absent(items: &mut Vec<String>, slot: &str) -> bool {
     }
 }
 
-fn remove_slot(items: &mut Vec<String>, slot: &str) -> bool {
+pub(crate) fn remove_slot(items: &mut Vec<String>, slot: &str) -> bool {
     let before = items.len();
     items.retain(|existing| existing != slot);
     items.len() != before
@@ -569,7 +569,7 @@ fn run_command_output(bin: &Path, args: &[&str]) -> Result<std::process::Output,
         .map_err(|err| format!("Failed to execute '{}': {err}", bin.display()))
 }
 
-fn run_gsettings(gsettings: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn run_gsettings(gsettings: &Path, args: &[&str]) -> Result<String, String> {
     let output = run_command_output(gsettings, args)?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -583,7 +583,7 @@ fn run_gsettings(gsettings: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn ensure_gsettings_schema(required_schema: &str) -> Result<PathBuf, String> {
+pub(crate) fn ensure_gsettings_schema(required_schema: &str) -> Result<PathBuf, String> {
     let gsettings = find_tool("gsettings")
         .ok_or_else(|| "gsettings command not found in PATH or standard directories".to_string())?;
     let schemas = run_gsettings(&gsettings, &["list-schemas"])?;
@@ -820,8 +820,11 @@ fn restore_cinnamon_shortcut() -> Result<(), String> {
     Ok(())
 }
 
-fn query_xfce_property(xfconf: &Path) -> Result<Option<String>, String> {
-    let output = run_command_output(xfconf, &["-c", XFCE_CHANNEL, "-p", XFCE_PROPERTY])?;
+pub(crate) fn query_xfce_property_at(
+    xfconf: &Path,
+    property: &str,
+) -> Result<Option<String>, String> {
+    let output = run_command_output(xfconf, &["-c", XFCE_CHANNEL, "-p", property])?;
     if output.status.success() {
         Ok(Some(
             String::from_utf8_lossy(&output.stdout).trim().to_string(),
@@ -831,7 +834,11 @@ fn query_xfce_property(xfconf: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn run_xfconf_write(xfconf: &Path, args: &[&str]) -> Result<(), String> {
+fn query_xfce_property(xfconf: &Path) -> Result<Option<String>, String> {
+    query_xfce_property_at(xfconf, XFCE_PROPERTY)
+}
+
+pub(crate) fn run_xfconf_write(xfconf: &Path, args: &[&str]) -> Result<(), String> {
     let output = run_command_output(xfconf, args)?;
     if output.status.success() {
         Ok(())
@@ -845,14 +852,14 @@ fn run_xfconf_write(xfconf: &Path, args: &[&str]) -> Result<(), String> {
     }
 }
 
-fn set_xfce_property_string(xfconf: &Path, value: &str, existed: bool) -> Result<(), String> {
+pub(crate) fn set_xfce_property_string_at(
+    xfconf: &Path,
+    property: &str,
+    value: &str,
+    existed: bool,
+) -> Result<(), String> {
     if existed {
-        if run_xfconf_write(
-            xfconf,
-            &["-c", XFCE_CHANNEL, "-p", XFCE_PROPERTY, "-s", value],
-        )
-        .is_ok()
-        {
+        if run_xfconf_write(xfconf, &["-c", XFCE_CHANNEL, "-p", property, "-s", value]).is_ok() {
             return Ok(());
         }
         return run_xfconf_write(
@@ -861,7 +868,7 @@ fn set_xfce_property_string(xfconf: &Path, value: &str, existed: bool) -> Result
                 "-c",
                 XFCE_CHANNEL,
                 "-p",
-                XFCE_PROPERTY,
+                property,
                 "-n",
                 "-t",
                 "string",
@@ -877,7 +884,7 @@ fn set_xfce_property_string(xfconf: &Path, value: &str, existed: bool) -> Result
             "-c",
             XFCE_CHANNEL,
             "-p",
-            XFCE_PROPERTY,
+            property,
             "-n",
             "-t",
             "string",
@@ -889,10 +896,11 @@ fn set_xfce_property_string(xfconf: &Path, value: &str, existed: bool) -> Result
     {
         return Ok(());
     }
-    run_xfconf_write(
-        xfconf,
-        &["-c", XFCE_CHANNEL, "-p", XFCE_PROPERTY, "-s", value],
-    )
+    run_xfconf_write(xfconf, &["-c", XFCE_CHANNEL, "-p", property, "-s", value])
+}
+
+fn set_xfce_property_string(xfconf: &Path, value: &str, existed: bool) -> Result<(), String> {
+    set_xfce_property_string_at(xfconf, XFCE_PROPERTY, value, existed)
 }
 
 fn detect_xfce_status(current_exe: Option<&Path>) -> (ShortcutState, Option<String>) {
@@ -990,14 +998,19 @@ fn user_data_applications_dir_from(
         .map(|base| base.join("applications"))
 }
 
-fn user_data_applications_dir() -> Option<PathBuf> {
+pub(crate) fn user_data_applications_dir() -> Option<PathBuf> {
     user_data_applications_dir_from(
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     )
 }
 
-fn atomic_write_file(path: &Path, prefix: &str, mode: u32, content: &[u8]) -> io::Result<()> {
+pub(crate) fn atomic_write_file(
+    path: &Path,
+    prefix: &str,
+    mode: u32,
+    content: &[u8],
+) -> io::Result<()> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1030,7 +1043,7 @@ fn atomic_write_file(path: &Path, prefix: &str, mode: u32, content: &[u8]) -> io
     result
 }
 
-fn read_regular_nofollow_text(path: &Path) -> io::Result<Option<String>> {
+pub(crate) fn read_regular_nofollow_text(path: &Path) -> io::Result<Option<String>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
@@ -1054,7 +1067,7 @@ fn read_regular_nofollow_text(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-fn has_managed_marker(content: &str) -> bool {
+pub(crate) fn has_managed_marker(content: &str) -> bool {
     content
         .lines()
         .any(|line| line.trim() == MANAGED_DESKTOP_MARKER)
@@ -1129,7 +1142,7 @@ fn ensure_kde_desktop_entry_in(
     Ok(newly_created)
 }
 
-fn remove_managed_desktop_entry(path: &Path) -> Result<(), String> {
+pub(crate) fn remove_managed_desktop_entry(path: &Path) -> Result<(), String> {
     match read_regular_nofollow_text(path) {
         Ok(None) => Ok(()),
         Ok(Some(content)) if has_managed_marker(&content) => match fs::remove_file(path) {
@@ -1149,7 +1162,7 @@ fn remove_managed_desktop_entry(path: &Path) -> Result<(), String> {
     }
 }
 
-async fn connect_session_bus() -> Result<zbus::Connection, String> {
+pub(crate) async fn connect_session_bus() -> Result<zbus::Connection, String> {
     let builder = zbus::connection::Builder::session()
         .map_err(|err| format!("Failed to configure session D-Bus connection: {err}"))?;
     builder
@@ -1172,7 +1185,7 @@ async fn kde_get_shortcut(conn: &zbus::Connection) -> Result<Vec<i32>, zbus::Err
     reply.body().deserialize::<Vec<i32>>()
 }
 
-fn is_kglobalaccel_unavailable(err: &zbus::Error) -> bool {
+pub(crate) fn is_kglobalaccel_unavailable(err: &zbus::Error) -> bool {
     if let zbus::Error::MethodError(name, _, _) = err {
         let name_str = name.as_str();
         return matches!(

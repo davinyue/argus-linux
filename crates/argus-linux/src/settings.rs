@@ -474,6 +474,31 @@ where
     }))
 }
 
+fn default_global_hotkey() -> Option<String> {
+    Some(crate::global_hotkey::GlobalHotkey::default_toggle().to_canonical_string())
+}
+
+fn deserialize_global_hotkey<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if let Some(hk) = crate::global_hotkey::GlobalHotkey::parse(trimmed) {
+                Some(hk.to_canonical_string())
+            } else {
+                default_global_hotkey()
+            }
+        }
+        _ => default_global_hotkey(),
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -483,6 +508,15 @@ pub struct AppSettings {
     pub kernel_sensors_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_xfce_shortcut: Option<String>,
+    #[serde(default)]
+    pub global_hotkey_enabled: bool,
+    #[serde(
+        default = "default_global_hotkey",
+        deserialize_with = "deserialize_global_hotkey"
+    )]
+    pub global_hotkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_xfce_toggle_shortcut: Option<String>,
     #[serde(default, deserialize_with = "deserialize_language")]
     pub language: Language,
     #[serde(default, deserialize_with = "deserialize_theme_mode")]
@@ -533,6 +567,9 @@ impl Default for AppSettings {
             default_page: DefaultPage::Processes,
             kernel_sensors_enabled: true,
             saved_xfce_shortcut: None,
+            global_hotkey_enabled: false,
+            global_hotkey: default_global_hotkey(),
+            saved_xfce_toggle_shortcut: None,
             language: Language::System,
             theme: ThemeMode::System,
             nav_position: NavPosition::Top,
@@ -634,6 +671,12 @@ impl AppSettings {
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
         let data = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
         atomic_write_file(path, "settings", 0o600, &data)
+    }
+
+    pub fn parsed_global_hotkey(&self) -> Option<crate::global_hotkey::GlobalHotkey> {
+        self.global_hotkey
+            .as_deref()
+            .and_then(crate::global_hotkey::GlobalHotkey::parse)
     }
 }
 
@@ -1403,6 +1446,9 @@ mod tests {
             default_page: DefaultPage::History,
             kernel_sensors_enabled: false,
             saved_xfce_shortcut: Some("xfce4-taskmanager".into()),
+            global_hotkey_enabled: true,
+            global_hotkey: Some("Ctrl+Shift+M".into()),
+            saved_xfce_toggle_shortcut: Some("/commands/custom/<Primary><Shift>m".into()),
             language: Language::Ja,
             theme: ThemeMode::Dark,
             nav_position: NavPosition::Side,
@@ -1570,5 +1616,66 @@ mod tests {
             service: false,
         };
         assert_eq!(none.enabled_count(), 0);
+    }
+
+    #[test]
+    fn global_hotkey_settings_round_trip_null_and_fallback() {
+        let tmp = TempDir::new("global-hotkey-settings");
+        let path = tmp.path().join("settings.json");
+
+        let defaults = AppSettings::default();
+        assert!(!defaults.global_hotkey_enabled);
+        assert_eq!(defaults.global_hotkey.as_deref(), Some("Ctrl+Alt+Esc"));
+        assert_eq!(defaults.saved_xfce_toggle_shortcut, None);
+        assert_eq!(
+            defaults.parsed_global_hotkey(),
+            Some(crate::global_hotkey::GlobalHotkey::default_toggle())
+        );
+
+        // Round-trip custom hotkey & enabled state.
+        let enabled_cfg = AppSettings {
+            global_hotkey_enabled: true,
+            global_hotkey: Some("Ctrl+Shift+F9".into()),
+            saved_xfce_toggle_shortcut: Some("/commands/custom/<Primary><Shift>F9".into()),
+            ..AppSettings::default()
+        };
+        enabled_cfg.save_to(&path).unwrap();
+        let loaded = AppSettings::load_from(&path);
+        assert_eq!(loaded, enabled_cfg);
+        assert_eq!(
+            loaded.parsed_global_hotkey(),
+            crate::global_hotkey::GlobalHotkey::parse("Ctrl+Shift+F9")
+        );
+
+        // Explicit null or empty string clears the hotkey without falling back to default.
+        fs::write(
+            &path,
+            br#"{"global_hotkey_enabled":false,"global_hotkey":null}"#,
+        )
+        .unwrap();
+        let cleared_null = AppSettings::load_from(&path);
+        assert_eq!(cleared_null.global_hotkey, None);
+        assert_eq!(cleared_null.parsed_global_hotkey(), None);
+
+        fs::write(&path, br#"{"global_hotkey":"   "}"#).unwrap();
+        let cleared_empty = AppSettings::load_from(&path);
+        assert_eq!(cleared_empty.global_hotkey, None);
+        assert_eq!(cleared_empty.parsed_global_hotkey(), None);
+
+        // Alias normalizes to canonical string, and invalid non-empty values heal to default.
+        fs::write(&path, br#"{"global_hotkey":"control+meta+return"}"#).unwrap();
+        let normalized = AppSettings::load_from(&path);
+        assert_eq!(
+            normalized.global_hotkey.as_deref(),
+            Some("Ctrl+Super+Enter")
+        );
+
+        fs::write(&path, br#"{"global_hotkey":"not-a-valid-hotkey"}"#).unwrap();
+        let healed = AppSettings::load_from(&path);
+        assert_eq!(healed.global_hotkey.as_deref(), Some("Ctrl+Alt+Esc"));
+
+        fs::write(&path, br#"{"global_hotkey":12345}"#).unwrap();
+        let healed_type = AppSettings::load_from(&path);
+        assert_eq!(healed_type.global_hotkey.as_deref(), Some("Ctrl+Alt+Esc"));
     }
 }

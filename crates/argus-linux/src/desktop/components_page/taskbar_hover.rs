@@ -213,14 +213,12 @@ fn resolve_process_icon(
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
     {
-        let key = stem.to_ascii_lowercase();
-        if let Some(path) = icons.get(&key) {
-            return RowIcon::File(path.clone());
+        if let Some(path) = icons.get(stem) {
+            return RowIcon::File(path);
         }
     }
-    let lower = name.to_ascii_lowercase();
-    if let Some(path) = icons.get(&lower) {
-        return RowIcon::File(path.clone());
+    if let Some(path) = icons.get(name) {
+        return RowIcon::File(path);
     }
     let initial = name
         .chars()

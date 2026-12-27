@@ -25,6 +25,7 @@ pub(super) enum Target {
     ServiceNote,
     StartupNote,
     ConnectionNote,
+    RunTask,
 }
 
 impl Target {
@@ -39,6 +40,7 @@ impl Target {
             | Self::ConnectionNote
             | Self::SettingsHideRuleShow
             | Self::SettingsHideRuleHide => Some(80),
+            Self::RunTask => Some(512),
             _ => None,
         }
     }
@@ -250,6 +252,9 @@ impl Monitor {
     }
 
     pub(super) fn text_target(&self) -> Option<Target> {
+        if self.run_task_modal.is_some() {
+            return Some(Target::RunTask);
+        }
         if self.page == Page::Components
             && self.search
             && self.components_ui.label_edit.is_some()
@@ -264,6 +269,10 @@ impl Monitor {
             return Some(Target::ThresholdValue);
         }
         if self.page == Page::Settings {
+            if self.settings_ui.is_recording_hotkey() || self.settings_ui.shortcuts_modal.is_some()
+            {
+                return None;
+            }
             if let Some(target) = self.settings_ui.active_text_target(self.search) {
                 return Some(target);
             }
@@ -334,6 +343,7 @@ impl Monitor {
                 .note_modal
                 .as_ref()
                 .map(|m| m.draft.as_str()),
+            Target::RunTask => self.run_task_modal.as_ref().map(|m| m.draft.as_str()),
         }
     }
 
@@ -365,6 +375,7 @@ impl Monitor {
                 .note_modal
                 .as_mut()
                 .map(|m| &mut m.draft),
+            Target::RunTask => self.run_task_modal.as_mut().map(|m| &mut m.draft),
         }
     }
 
@@ -426,6 +437,11 @@ impl Monitor {
                     };
                 }
             }
+            Target::RunTask => {
+                if let Some(modal) = &mut self.run_task_modal {
+                    modal.error = None;
+                }
+            }
             _ => {}
         }
         if self.search {
@@ -476,13 +492,25 @@ impl Monitor {
     // Leave printable keys to the platform text handler. IME commits can contain
     // multiple characters and do not necessarily have a corresponding key event.
     pub(super) fn native_text_keys(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
-        if self.page == Page::Settings && k.key == "escape" && self.settings_ui.has_overlay() {
+        if self.run_task_modal.is_none()
+            && self.page == Page::Settings
+            && k.key == "escape"
+            && self.settings_ui.has_overlay()
+        {
             self.close_settings_overlays(cx);
             return true;
         }
         let Some(target) = self.text_target() else {
             return false;
         };
+        if target == Target::RunTask && matches!(k.key.as_str(), "enter" | "escape") {
+            if k.key == "enter" {
+                self.submit_run_task(cx);
+            } else {
+                self.close_run_task_modal(cx);
+            }
+            return true;
+        }
         if target == Target::TaskbarLabel && matches!(k.key.as_str(), "enter" | "escape") {
             self.finish_task_label(k.key == "enter", cx);
             return true;

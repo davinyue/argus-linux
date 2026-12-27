@@ -16,9 +16,10 @@ use crate::{
 };
 use gpui::{
     App, Application, Bounds, ClipboardItem, Context, Entity, FocusHandle, FontWeight, Image,
-    ImageFormat, KeyDownEvent, MouseButton, Pixels, Point, QuitMode, ScrollStrategy, Size,
-    UniformListScrollHandle, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
-    div, img, prelude::*, px, rgb, size, uniform_list,
+    ImageFormat, KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, Pixels,
+    Point, QuitMode, ScrollStrategy, Size, UniformListScrollHandle, Window, WindowBounds,
+    WindowDecorations, WindowHandle, WindowOptions, div, img, prelude::*, px, rgb, rgba, size,
+    uniform_list,
 };
 use std::{
     cell::RefCell,
@@ -37,6 +38,19 @@ enum Page {
     History,
     Components,
     Settings,
+}
+
+impl Page {
+    const ALL: [Self; 8] = [
+        Self::Processes,
+        Self::Performance,
+        Self::Services,
+        Self::Startup,
+        Self::Connections,
+        Self::History,
+        Self::Components,
+        Self::Settings,
+    ];
 }
 
 impl From<crate::settings::DefaultPage> for Page {
@@ -60,6 +74,13 @@ enum Device {
     Disk(Option<String>),
     Network(Option<String>),
     Gpu(Option<String>),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct RunTaskModalState {
+    pub(super) draft: String,
+    pub(super) error: Option<String>,
+    pub(super) busy: bool,
 }
 
 struct Monitor {
@@ -110,25 +131,25 @@ struct Monitor {
     gpu_details: bool,
     gpu_ui: gpu_page::GpuPage,
     interval: u64,
-    config: serde_json::Value,
+    config: &'static serde_json::Value,
     selected: Option<(u32, u64)>,
     trace: Vec<[Option<f64>; 2]>,
     sort: usize,
     descending: bool,
     paused: bool,
     logo: Arc<Image>,
-    shell: serde_json::Value,
-    common: serde_json::Value,
-    perf: serde_json::Value,
+    shell: &'static serde_json::Value,
+    common: &'static serde_json::Value,
+    perf: &'static serde_json::Value,
     parent: String,
     page: Page,
     is_root: bool,
-    columns: serde_json::Value,
-    services_l10n: Arc<serde_json::Value>,
-    startup_l10n: Arc<serde_json::Value>,
-    connections_l10n: Arc<serde_json::Value>,
-    actions_l10n: serde_json::Value,
-    processes_l10n: serde_json::Value,
+    columns: &'static serde_json::Value,
+    services_l10n: &'static serde_json::Value,
+    startup_l10n: &'static serde_json::Value,
+    connections_l10n: &'static serde_json::Value,
+    actions_l10n: &'static serde_json::Value,
+    processes_l10n: &'static serde_json::Value,
     services_ui: services_page::ServicesUi,
     service_collector: Arc<Mutex<ServiceCollector>>,
     startup_ui: startup_page::StartupUi,
@@ -136,6 +157,11 @@ struct Monitor {
     connections_ui: connections_page::ConnectionsUi,
     connection_collector: Arc<Mutex<ConnectionCollector>>,
     tray: crate::tray::TrayHandle,
+    global_hotkey: crate::global_hotkey::GlobalHotkeyManager,
+    held_modifiers: Modifiers,
+    ctrl_pause_held: bool,
+    pending_sample: Option<Arc<Sample>>,
+    run_task_modal: Option<RunTaskModalState>,
     app_settings: crate::settings::AppSettings,
     settings_ui: settings_page::SettingsUi,
     nav_expanded: bool,
@@ -290,6 +316,7 @@ impl Monitor {
     fn new(
         tray: crate::tray::TrayHandle,
         app_settings: crate::settings::AppSettings,
+        global_hotkey: crate::global_hotkey::GlobalHotkeyManager,
         cx: &mut Context<Self>,
     ) -> Self {
         tray.refresh_locale();
@@ -301,8 +328,8 @@ impl Monitor {
             app_settings.mono_font.as_deref(),
         );
         crate::settings::sync_kernel_sensors_enabled(app_settings.kernel_sensors_enabled);
-        let shell = crate::i18n::cloned(LocaleFile::Shell);
-        let common = crate::i18n::cloned(LocaleFile::Common);
+        let shell = crate::i18n::value(LocaleFile::Shell);
+        let common = crate::i18n::value(LocaleFile::Common);
         let sample = Arc::new(Sample::default());
         let mut previous = sample.clone();
         cx.spawn(async move |view, cx| {
@@ -347,14 +374,20 @@ impl Monitor {
                 let now = crate::history::now();
                 let include_processes = last_process_sample
                     .is_none_or(|t| now < t || now - t >= crate::history::PROCESS_PERIOD);
+                let Ok(history_cfg) =
+                    view.update(cx, |this, _| this.history_store.config().clone())
+                else {
+                    break;
+                };
                 let result = cx
                     .background_executor()
                     .spawn(async move {
                         let out = Sample::read(&old).map(|sample| {
-                            let record = crate::history::Record::from_sample(
+                            let record = crate::history::Record::from_sample_with_config(
                                 &sample,
                                 now,
                                 include_processes,
+                                &history_cfg,
                             );
                             (sample, record)
                         });
@@ -368,9 +401,8 @@ impl Monitor {
                         if this.paused {
                             return false;
                         }
-                        this.sample = previous.clone();
-                        let leak_rows: Vec<crate::leak::LeakRow> = this
-                            .sample
+                        let s = previous.clone();
+                        let leak_rows: Vec<crate::leak::LeakRow> = s
                             .rows
                             .iter()
                             .map(|r| crate::leak::LeakRow {
@@ -383,71 +415,27 @@ impl Monitor {
                             .collect();
                         this.leak_tracker.update(&leak_rows);
                         this.history_store.record(record);
-                        let s = this.sample.clone();
                         let mem_pct = (s.capacity > 0)
                             .then(|| s.memory_kib as f64 * 100. / s.capacity as f64);
                         this.tray.update_tooltip(s.cpu, mem_pct);
+
+                        let display_paused = this.ctrl_pause_held
+                            && matches!(this.page, Page::Processes | Page::Performance);
+                        if display_paused {
+                            let frozen = std::mem::replace(&mut this.sample, s.clone());
+                            this.record_components();
+                            this.update_overlay(cx);
+                            this.update_taskbar(cx);
+                            this.sample = frozen;
+                            this.pending_sample = Some(s);
+                            return true;
+                        }
+
+                        this.pending_sample = None;
+                        this.apply_main_display_sample(s);
                         this.record_components();
-                        let sum = |i: usize| Some(s.rates[i]? + s.rates[i + 1]?);
-                        this.cpu_ui.record(&s.hw);
-                        if matches!(
-                            this.rapl_setup,
-                            crate::rapl::Setup::Offer | crate::rapl::Setup::Failed
-                        ) && s.hw.telemetry.power[0].is_some()
-                        {
-                            this.rapl_setup = crate::rapl::Setup::Hidden;
-                        }
-                        this.history
-                            .push([s.cpu, mem_pct, sum(0), sum(2), s.hw.busy, s.kernel]);
-                        this.disks.retain(|id, _| s.hw.disks.contains_key(id));
-                        for (key, disk) in &s.hw.disks {
-                            let (seq, v) = this.disks.entry(key.clone()).or_default();
-                            if *seq != disk.sequence {
-                                v.clear();
-                                seq.clone_from(&disk.sequence);
-                            }
-                            v.push(disk.point);
-                            if v.len() > 60 {
-                                v.remove(0);
-                            }
-                        }
-                        this.nics
-                            .retain(|name, _| s.hw.nics.iter().any(|n| n.name == *name));
-                        for nic in &s.hw.nics {
-                            let (ifindex, v) = this.nics.entry(nic.name.clone()).or_default();
-                            if *ifindex != nic.ifindex {
-                                v.clear();
-                                *ifindex = nic.ifindex;
-                            }
-                            v.push(nic.point);
-                            if v.len() > 60 {
-                                v.remove(0);
-                            }
-                        }
-                        this.gpus
-                            .retain(|id, _| s.hw.gpus.iter().any(|g| g.id == *id));
-                        for gpu in &s.hw.gpus {
-                            let v = this.gpus.entry(gpu.id.clone()).or_default();
-                            v.push(gpu.point.clone());
-                            if v.len() > 60 {
-                                v.remove(0);
-                            }
-                        }
-                        if this.history.len() > 60 {
-                            this.history.remove(0);
-                        }
                         this.update_overlay(cx);
                         this.update_taskbar(cx);
-                        let current = s
-                            .rows
-                            .iter()
-                            .find(|r| Some((r.pid, r.start)) == this.selected);
-                        if let Some(r) = current {
-                            this.trace.push([r.cpu, r.rss_kib.map(|v| v as f64)]);
-                            if this.trace.len() > 60 {
-                                this.trace.remove(0);
-                            }
-                        }
                         if this.window_open {
                             cx.notify();
                         }
@@ -481,37 +469,19 @@ impl Monitor {
             }
         })
         .detach();
-        let processes_l10n = crate::i18n::cloned(LocaleFile::Processes);
-        let services_l10n = Arc::new(crate::i18n::cloned(LocaleFile::Services));
-        let startup_l10n = Arc::new(crate::i18n::cloned(LocaleFile::Startup));
-        let connections_l10n = Arc::new(crate::i18n::cloned(LocaleFile::Connections));
-        let actions_l10n = crate::i18n::cloned(LocaleFile::Actions);
+        let processes_l10n = crate::i18n::value(LocaleFile::Processes);
+        let services_l10n = crate::i18n::value(LocaleFile::Services);
+        let startup_l10n = crate::i18n::value(LocaleFile::Startup);
+        let connections_l10n = crate::i18n::value(LocaleFile::Connections);
+        let actions_l10n = crate::i18n::value(LocaleFile::Actions);
         let empty = label(&processes_l10n["noMatch"]);
-        let columns = processes_l10n["column"].clone();
-        let perf = crate::i18n::cloned(LocaleFile::Performance);
-        let config = crate::i18n::cloned(LocaleFile::Details);
+        let columns = &processes_l10n["column"];
+        let perf = crate::i18n::value(LocaleFile::Performance);
+        let config = crate::i18n::value(LocaleFile::Details);
         let parent = label(&config["parent"]);
         let service_collector = Arc::new(Mutex::new(ServiceCollector::new()));
         let svc_collector = service_collector.clone();
         cx.spawn(async move |view, cx| {
-            let initial = {
-                let c = svc_collector.clone();
-                cx.background_executor()
-                    .spawn(async move { c.lock().map(|mut g| g.collect(true)).unwrap_or_default() })
-                    .await
-            };
-            if view
-                .update(cx, |this, cx| {
-                    this.services_ui.refresh_in_flight =
-                        this.services_ui.refresh_in_flight.saturating_sub(1);
-                    if this.services_ui.refresh_seq == 0 {
-                        this.apply_service_snapshot(initial, cx);
-                    }
-                })
-                .is_err()
-            {
-                return;
-            }
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Ok(poll_seq) = view.update(cx, |this, _| {
@@ -547,7 +517,9 @@ impl Monitor {
                     .update(cx, |this, cx| {
                         this.services_ui.refresh_in_flight =
                             this.services_ui.refresh_in_flight.saturating_sub(1);
-                        if this.services_ui.refresh_seq != seq
+                        if !this.window_open
+                            || this.page != Page::Services
+                            || this.services_ui.refresh_seq != seq
                             || this.paused
                             || this.services_ui.busy
                         {
@@ -562,8 +534,7 @@ impl Monitor {
             }
         })
         .detach();
-        let mut services_ui = services_page::ServicesUi::new();
-        services_ui.refresh_in_flight = 1;
+        let services_ui = services_page::ServicesUi::new();
         let startup_collector = Arc::new(Mutex::new(StartupCollector::new()));
         let st_collector = startup_collector.clone();
         cx.spawn(async move |view, cx| {
@@ -604,7 +575,9 @@ impl Monitor {
                     .update(cx, |this, cx| {
                         this.startup_ui.refresh_in_flight =
                             this.startup_ui.refresh_in_flight.saturating_sub(1);
-                        if this.startup_ui.refresh_seq != seq
+                        if !this.window_open
+                            || this.page != Page::Startup
+                            || this.startup_ui.refresh_seq != seq
                             || this.paused
                             || this.startup_ui.busy
                             || this.startup_ui.context_menu.is_some()
@@ -661,7 +634,9 @@ impl Monitor {
                     .update(cx, |this, cx| {
                         this.connections_ui.refresh_in_flight =
                             this.connections_ui.refresh_in_flight.saturating_sub(1);
-                        if this.connections_ui.refresh_seq != seq
+                        if !this.window_open
+                            || this.page != Page::Connections
+                            || this.connections_ui.refresh_seq != seq
                             || this.paused
                             || this.connections_ui.busy
                             || this.connections_ui.has_overlay()
@@ -783,6 +758,11 @@ impl Monitor {
             perf,
             parent,
             tray,
+            global_hotkey,
+            held_modifiers: Modifiers::default(),
+            ctrl_pause_held: false,
+            pending_sample: None,
+            run_task_modal: None,
             app_settings,
             settings_ui: settings_page::SettingsUi::new(),
             nav_expanded: false,
@@ -820,23 +800,23 @@ impl Monitor {
         }
         match self.page {
             Page::Services
-                if self.services_ui.refresh_in_flight == 0
-                    && (!self.services_ui.snapshot.loaded
-                        || self
+                if !self.services_ui.snapshot.loaded
+                    || (self.services_ui.refresh_in_flight == 0
+                        && self
                             .services_ui
                             .last_refresh
                             .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))) =>
             {
-                self.refresh_services(false, cx);
+                self.refresh_services(!self.services_ui.snapshot.loaded, cx);
             }
             Page::Startup if self.settings_ui.startup_dirty => {
                 self.settings_ui.startup_dirty = false;
                 self.refresh_startup(true, cx);
             }
             Page::Startup
-                if self.startup_ui.refresh_in_flight == 0
-                    && (!self.startup_ui.snapshot.loaded
-                        || self
+                if !self.startup_ui.snapshot.loaded
+                    || (self.startup_ui.refresh_in_flight == 0
+                        && self
                             .startup_ui
                             .last_refresh
                             .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))) =>
@@ -848,9 +828,9 @@ impl Monitor {
                 self.refresh_permissions_status(cx);
             }
             Page::Connections
-                if self.connections_ui.refresh_in_flight == 0
-                    && (!self.connections_ui.snapshot.loaded
-                        || self
+                if !self.connections_ui.snapshot.loaded
+                    || (self.connections_ui.refresh_in_flight == 0
+                        && self
                             .connections_ui
                             .last_refresh
                             .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))) =>
@@ -867,16 +847,16 @@ impl Monitor {
     }
 
     pub(super) fn reload_locale(&mut self, cx: &mut Context<Self>) {
-        self.shell = crate::i18n::cloned(LocaleFile::Shell);
-        self.common = crate::i18n::cloned(LocaleFile::Common);
-        self.perf = crate::i18n::cloned(LocaleFile::Performance);
-        self.config = crate::i18n::cloned(LocaleFile::Details);
-        self.processes_l10n = crate::i18n::cloned(LocaleFile::Processes);
-        self.columns = self.processes_l10n["column"].clone();
-        self.services_l10n = Arc::new(crate::i18n::cloned(LocaleFile::Services));
-        self.startup_l10n = Arc::new(crate::i18n::cloned(LocaleFile::Startup));
-        self.connections_l10n = Arc::new(crate::i18n::cloned(LocaleFile::Connections));
-        self.actions_l10n = crate::i18n::cloned(LocaleFile::Actions);
+        self.shell = crate::i18n::value(LocaleFile::Shell);
+        self.common = crate::i18n::value(LocaleFile::Common);
+        self.perf = crate::i18n::value(LocaleFile::Performance);
+        self.config = crate::i18n::value(LocaleFile::Details);
+        self.processes_l10n = crate::i18n::value(LocaleFile::Processes);
+        self.columns = &self.processes_l10n["column"];
+        self.services_l10n = crate::i18n::value(LocaleFile::Services);
+        self.startup_l10n = crate::i18n::value(LocaleFile::Startup);
+        self.connections_l10n = crate::i18n::value(LocaleFile::Connections);
+        self.actions_l10n = crate::i18n::value(LocaleFile::Actions);
         self.empty = label(&self.processes_l10n["noMatch"]);
         self.parent = label(&self.config["parent"]);
         self.history_ui.reload_locale();
@@ -886,11 +866,113 @@ impl Monitor {
         cx.notify();
     }
 
+    pub(super) fn is_refresh_paused(&self) -> bool {
+        self.paused
+            || (self.ctrl_pause_held && matches!(self.page, Page::Processes | Page::Performance))
+    }
+
+    fn apply_main_display_sample(&mut self, s: Arc<Sample>) {
+        self.sample = s.clone();
+        let mem_pct = (s.capacity > 0).then(|| s.memory_kib as f64 * 100. / s.capacity as f64);
+        let sum = |i: usize| Some(s.rates[i]? + s.rates[i + 1]?);
+        self.cpu_ui.record(&s.hw);
+        if matches!(
+            self.rapl_setup,
+            crate::rapl::Setup::Offer | crate::rapl::Setup::Failed
+        ) && s.hw.telemetry.power[0].is_some()
+        {
+            self.rapl_setup = crate::rapl::Setup::Hidden;
+        }
+        self.history
+            .push([s.cpu, mem_pct, sum(0), sum(2), s.hw.busy, s.kernel]);
+        self.disks.retain(|id, _| s.hw.disks.contains_key(id));
+        for (key, disk) in &s.hw.disks {
+            let (seq, v) = self.disks.entry(key.clone()).or_default();
+            if *seq != disk.sequence {
+                v.clear();
+                seq.clone_from(&disk.sequence);
+            }
+            v.push(disk.point);
+            if v.len() > 60 {
+                v.remove(0);
+            }
+        }
+        self.nics
+            .retain(|name, _| s.hw.nics.iter().any(|n| n.name == *name));
+        for nic in &s.hw.nics {
+            let (ifindex, v) = self.nics.entry(nic.name.clone()).or_default();
+            if *ifindex != nic.ifindex {
+                v.clear();
+                *ifindex = nic.ifindex;
+            }
+            v.push(nic.point);
+            if v.len() > 60 {
+                v.remove(0);
+            }
+        }
+        self.gpus
+            .retain(|id, _| s.hw.gpus.iter().any(|g| g.id == *id));
+        for gpu in &s.hw.gpus {
+            let v = self.gpus.entry(gpu.id.clone()).or_default();
+            v.push(gpu.point.clone());
+            if v.len() > 60 {
+                v.remove(0);
+            }
+        }
+        if self.history.len() > 60 {
+            self.history.remove(0);
+        }
+        let current = s
+            .rows
+            .iter()
+            .find(|r| Some((r.pid, r.start)) == self.selected);
+        if let Some(r) = current {
+            self.trace.push([r.cpu, r.rss_kib.map(|v| v as f64)]);
+            if self.trace.len() > 60 {
+                self.trace.remove(0);
+            }
+        }
+    }
+
+    fn release_ctrl_pause(&mut self) -> bool {
+        if !self.ctrl_pause_held {
+            return false;
+        }
+        self.ctrl_pause_held = false;
+        if let Some(pending) = self.pending_sample.take() {
+            self.apply_main_display_sample(pending);
+        }
+        true
+    }
+
+    fn on_window_deactivated(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if self.held_modifiers != Modifiers::default() {
+            self.held_modifiers = Modifiers::default();
+            changed = true;
+        }
+        if self.release_ctrl_pause() {
+            changed = true;
+        }
+        if self.settings_ui.hotkey_recording.take().is_some() {
+            self.global_hotkey.set_suspended(false);
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     fn on_window_hidden(&mut self, cx: &mut Context<Self>) {
         if self.page == Page::Settings {
             self.commit_settings_number_input(cx);
         }
         self.window_open = false;
+        self.held_modifiers = Modifiers::default();
+        self.release_ctrl_pause();
+        self.pending_sample = None;
+        self.run_task_modal = None;
+        self.global_hotkey.set_suspended(false);
         self.blur_search();
         self.held = false;
         self.scrollbar_held.set(false);
@@ -903,7 +985,19 @@ impl Monitor {
         self.connections_ui.clear_transient();
         self.components_ui.clear_transient();
         self.settings_ui.clear_transient();
+        self.services_ui.release_caches();
+        self.startup_ui.release_caches();
+        self.connections_ui.release_caches();
         self.history_ui.release_caches();
+        self.settings_ui.release_caches();
+        self.components_ui.release_caches();
+        self.icons.clear_cache();
+        if let Ok(mut collector) = self.service_collector.try_lock() {
+            collector.clear_caches();
+        }
+        if let Ok(mut collector) = self.startup_collector.try_lock() {
+            collector.clear_caches();
+        }
         let keep = if self.component_settings.taskbar.enabled {
             16
         } else {
@@ -1148,6 +1242,7 @@ fn filter_process_indices(
     sorted
 }
 
+#[cfg(test)]
 fn resolve_selected_visible_process_target(
     selected_id: (u32, u64),
     view: &View,
@@ -1186,7 +1281,27 @@ impl Monitor {
         }
     }
 
-    fn selected_visible_process_target(&self) -> Option<(String, EndProcessTarget)> {
+    fn visible_process_entries(&self) -> Vec<GroupedEntry> {
+        let rows = &self.sample.rows;
+        let mut sorted = order(rows, self.sort, self.descending);
+        if self.order_held() && !self.positions.is_empty() {
+            sorted.sort_by_key(|&i| {
+                self.positions
+                    .get(&(rows[i].pid, rows[i].start))
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        let sorted =
+            filter_process_indices(&self.view, rows, &self.app_settings.hide_rules, sorted);
+        self.view
+            .entries_grouped(rows, sorted, self.group_by_user_active())
+    }
+
+    fn selected_visible_process_end_targets(
+        &self,
+        include_expanded_group: bool,
+    ) -> Option<(String, Vec<EndProcessTarget>)> {
         let selected_id = self.selected?;
         let rows = &self.sample.rows;
         let mut sorted = order(rows, self.sort, self.descending);
@@ -1198,14 +1313,248 @@ impl Monitor {
                     .unwrap_or(usize::MAX)
             });
         }
-        resolve_selected_visible_process_target(
-            selected_id,
-            &self.view,
-            rows,
-            &self.app_settings.hide_rules,
-            sorted,
-            self.group_by_user_active(),
-        )
+        let sorted =
+            filter_process_indices(&self.view, rows, &self.app_settings.hide_rules, sorted);
+        let group_by_user = self.group_by_user_active();
+        let entries = self
+            .view
+            .entries_grouped(rows, sorted.clone(), group_by_user);
+
+        let selected_entry = entries.iter().find_map(|e| match e {
+            GroupedEntry::Process(entry) => {
+                let r = &rows[entry.index];
+                ((r.pid, r.start) == selected_id).then_some((entry, r))
+            }
+            GroupedEntry::UserHeader { .. } => None,
+        })?;
+
+        let (entry, r) = selected_entry;
+        let apps_group = self.view.apps
+            && self.view.query.trim().is_empty()
+            && entry.branch
+            && (include_expanded_group || !self.view.expanded.contains(&r.name));
+        if apps_group {
+            let user_key = if group_by_user {
+                process_user_display(r)
+            } else {
+                String::new()
+            };
+            let targets: Vec<EndProcessTarget> = sorted
+                .into_iter()
+                .filter_map(|idx| {
+                    let row = &rows[idx];
+                    let same_user = !group_by_user || process_user_display(row) == user_key;
+                    (same_user && row.name == r.name).then(|| EndProcessTarget {
+                        pid: row.pid,
+                        start_time: row.start,
+                        name: row.name.clone(),
+                        uid: row.uid.unwrap_or(u32::MAX),
+                    })
+                })
+                .collect();
+            if !targets.is_empty() {
+                return Some((r.name.clone(), targets));
+            }
+        }
+
+        Some((
+            r.name.clone(),
+            vec![EndProcessTarget {
+                pid: r.pid,
+                start_time: r.start,
+                name: r.name.clone(),
+                uid: r.uid.unwrap_or(u32::MAX),
+            }],
+        ))
+    }
+
+    fn copy_selected_process(&mut self, details: bool, cx: &mut Context<Self>) {
+        let Some(selected_id) = self.selected else {
+            return;
+        };
+        let entries = self.visible_process_entries();
+        let rows = &self.sample.rows;
+        let Some(r) = entries.into_iter().find_map(|e| match e {
+            GroupedEntry::Process(entry) => {
+                let r = &rows[entry.index];
+                ((r.pid, r.start) == selected_id).then_some(r)
+            }
+            GroupedEntry::UserHeader { .. } => None,
+        }) else {
+            return;
+        };
+
+        if !details {
+            cx.write_to_clipboard(ClipboardItem::new_string(r.name.clone()));
+            let what = label(&self.actions_l10n["copyWhat"]["name"]);
+            let msg = label(&self.actions_l10n["copied"]).replace("{what}", &what);
+            self.show_toast(msg, false, cx);
+            return;
+        }
+
+        let details_text = format_process_details(
+            r,
+            &self.columns,
+            &self.common,
+            &self.shell,
+            &self.services_l10n,
+            &self.startup_l10n,
+            &crate::i18n::value(LocaleFile::History),
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string(details_text));
+        self.show_toast(crate::settings::tr("copiedDetails").to_owned(), false, cx);
+    }
+
+    fn move_process_selection(
+        &mut self,
+        delta: isize,
+        jump_end: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = self.visible_process_entries();
+        let rows = &self.sample.rows;
+        let process_positions: Vec<(usize, (u32, u64))> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, e)| match e {
+                GroupedEntry::Process(entry) => {
+                    let r = &rows[entry.index];
+                    Some((pos, (r.pid, r.start)))
+                }
+                GroupedEntry::UserHeader { .. } => None,
+            })
+            .collect();
+        if process_positions.is_empty() {
+            return;
+        }
+        let len = process_positions.len();
+        let cur = self
+            .selected
+            .and_then(|sel| process_positions.iter().position(|&(_, id)| id == sel));
+        let next = match jump_end {
+            Some(false) => 0,
+            Some(true) => len - 1,
+            None => match cur {
+                Some(idx) => (idx as isize + delta).clamp(0, (len - 1) as isize) as usize,
+                None => {
+                    if delta < 0 {
+                        len - 1
+                    } else {
+                        0
+                    }
+                }
+            },
+        };
+        let (entry_idx, id) = process_positions[next];
+        if self.selected != Some(id) {
+            self.trace.clear();
+            self.selected = Some(id);
+        }
+        self.scroll
+            .scroll_to_item(entry_idx, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn handle_process_left_right(&mut self, expand: bool, cx: &mut Context<Self>) {
+        if !self.view.query.trim().is_empty() {
+            return;
+        }
+        let Some(selected_id) = self.selected else {
+            return;
+        };
+        let entries = self.visible_process_entries();
+        let rows = &self.sample.rows;
+        let Some((pos, entry)) = entries.iter().enumerate().find_map(|(pos, e)| match e {
+            GroupedEntry::Process(entry) => {
+                let r = &rows[entry.index];
+                ((r.pid, r.start) == selected_id).then_some((pos, entry))
+            }
+            GroupedEntry::UserHeader { .. } => None,
+        }) else {
+            return;
+        };
+        let r = &rows[entry.index];
+
+        if self.view.apps {
+            if entry.branch {
+                if expand {
+                    if !self.view.expanded.contains(&r.name) {
+                        self.view.expanded.insert(r.name.clone());
+                        cx.notify();
+                    } else if pos + 1 < entries.len()
+                        && let GroupedEntry::Process(child) = &entries[pos + 1]
+                        && child.depth > entry.depth
+                    {
+                        let cr = &rows[child.index];
+                        self.trace.clear();
+                        self.selected = Some((cr.pid, cr.start));
+                        self.scroll.scroll_to_item(pos + 1, ScrollStrategy::Nearest);
+                        cx.notify();
+                    }
+                } else if self.view.expanded.remove(&r.name) {
+                    cx.notify();
+                }
+            } else if !expand && entry.depth > 0 {
+                if let Some((parent_pos, parent_id)) = entries[..pos]
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(i, e)| match e {
+                        GroupedEntry::Process(pe) if pe.depth == 0 => {
+                            let pr = &rows[pe.index];
+                            Some((i, (pr.pid, pr.start)))
+                        }
+                        _ => None,
+                    })
+                {
+                    self.trace.clear();
+                    self.selected = Some(parent_id);
+                    self.scroll
+                        .scroll_to_item(parent_pos, ScrollStrategy::Nearest);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        if self.view.tree {
+            let id = (r.pid, r.start);
+            if expand {
+                if entry.branch && self.view.collapsed.remove(&id) {
+                    cx.notify();
+                } else if pos + 1 < entries.len()
+                    && let GroupedEntry::Process(child) = &entries[pos + 1]
+                    && child.depth > entry.depth
+                {
+                    let cr = &rows[child.index];
+                    self.trace.clear();
+                    self.selected = Some((cr.pid, cr.start));
+                    self.scroll.scroll_to_item(pos + 1, ScrollStrategy::Nearest);
+                    cx.notify();
+                }
+            } else if entry.branch && !self.view.collapsed.contains(&id) {
+                self.view.collapsed.insert(id);
+                cx.notify();
+            } else if entry.depth > 0
+                && let Some((parent_pos, parent_id)) = entries[..pos]
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(i, e)| match e {
+                        GroupedEntry::Process(pe) if pe.depth < entry.depth => {
+                            let pr = &rows[pe.index];
+                            Some((i, (pr.pid, pr.start)))
+                        }
+                        _ => None,
+                    })
+            {
+                self.trace.clear();
+                self.selected = Some(parent_id);
+                self.scroll
+                    .scroll_to_item(parent_pos, ScrollStrategy::Nearest);
+                cx.notify();
+            }
+        }
     }
 
     fn table(&mut self, cx: &mut Context<Self>, wide: bool, width: f32) -> gpui::Div {
@@ -1588,8 +1937,8 @@ impl Monitor {
                             Some(img(logo.clone()))
                         } else {
                             icons
-                                .get(&r.name.to_lowercase())
-                                .map(|path| img(path.clone()).image_cache(&icon_cache))
+                                .get(&r.name)
+                                .map(|path| img(path).image_cache(&icon_cache))
                         };
                         let branch = entry.branch;
                         let name = r.name.clone();
@@ -2099,6 +2448,7 @@ impl Monitor {
         if !self.search {
             self.text_input = Default::default();
         }
+        self.release_ctrl_pause();
         self.search = true;
         let generation = self.search_caret.focus();
         self.spawn_search_caret_blink(generation, cx);
@@ -2138,25 +2488,54 @@ impl Monitor {
     }
 
     fn switch_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.page == Page::Settings && page != Page::Settings {
+        let prev = self.page;
+        if prev == Page::Settings && page != Page::Settings {
             self.commit_settings_number_input(cx);
         }
-        if self.page == Page::History && page != Page::History {
-            self.history_ui.release_caches();
-            crate::memory_tuning::trim_throttled(Duration::from_secs(5));
-        }
-        if matches!(
-            self.page,
-            Page::Processes | Page::Connections | Page::Startup
-        ) && page != self.page
-        {
-            self.icon_cache
-                .update(cx, |cache, cx| cache.trim_to(32, cx));
+        if prev != page {
+            match prev {
+                Page::Services => {
+                    self.services_ui.release_caches();
+                    if let Ok(mut collector) = self.service_collector.try_lock() {
+                        collector.clear_caches();
+                    }
+                    crate::memory_tuning::trim_throttled(Duration::from_secs(15));
+                }
+                Page::Startup => {
+                    self.startup_ui.release_caches();
+                    if let Ok(mut collector) = self.startup_collector.try_lock() {
+                        collector.clear_caches();
+                    }
+                    crate::memory_tuning::trim_throttled(Duration::from_secs(15));
+                }
+                Page::Connections => {
+                    self.connections_ui.release_caches();
+                    crate::memory_tuning::trim_throttled(Duration::from_secs(15));
+                }
+                Page::History => {
+                    self.history_ui.release_caches();
+                    crate::memory_tuning::trim_throttled(Duration::from_secs(15));
+                }
+                Page::Settings => {
+                    self.settings_ui.release_caches();
+                }
+                Page::Components => {
+                    self.components_ui.release_caches();
+                }
+                _ => {}
+            }
+            if matches!(prev, Page::Processes | Page::Connections | Page::Startup) {
+                self.icon_cache
+                    .update(cx, |cache, cx| cache.trim_to(32, cx));
+            }
         }
         self.page = page;
+        self.release_ctrl_pause();
+        self.run_task_modal = None;
         self.process_context_menu = None;
         self.components_ui.clear_transient();
         self.settings_ui.clear_transient();
+        self.global_hotkey.set_suspended(false);
         self.history_ui.close_menu();
         self.held = false;
         self.scrollbar_held.set(false);
@@ -2170,21 +2549,21 @@ impl Monitor {
         self.blur_search();
         self.menu = false;
         if page == Page::Services
-            && self.services_ui.refresh_in_flight == 0
             && (!self.services_ui.snapshot.loaded
-                || self
-                    .services_ui
-                    .last_refresh
-                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(3)))
+                || (self.services_ui.refresh_in_flight == 0
+                    && self
+                        .services_ui
+                        .last_refresh
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))))
         {
-            self.refresh_services(false, cx);
+            self.refresh_services(!self.services_ui.snapshot.loaded, cx);
         } else if page == Page::Startup {
             if self.settings_ui.startup_dirty {
                 self.settings_ui.startup_dirty = false;
                 self.refresh_startup(true, cx);
-            } else if self.startup_ui.refresh_in_flight == 0
-                && (!self.startup_ui.snapshot.loaded
-                    || self
+            } else if !self.startup_ui.snapshot.loaded
+                || (self.startup_ui.refresh_in_flight == 0
+                    && self
                         .startup_ui
                         .last_refresh
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(5)))
@@ -2192,12 +2571,12 @@ impl Monitor {
                 self.refresh_startup(false, cx);
             }
         } else if page == Page::Connections
-            && self.connections_ui.refresh_in_flight == 0
             && (!self.connections_ui.snapshot.loaded
-                || self
-                    .connections_ui
-                    .last_refresh
-                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(2)))
+                || (self.connections_ui.refresh_in_flight == 0
+                    && self
+                        .connections_ui
+                        .last_refresh
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))))
         {
             self.refresh_connections(false, cx);
         } else if page == Page::Settings {
@@ -2244,7 +2623,10 @@ impl Monitor {
             let _ = view.update(cx, |this, cx| {
                 this.services_ui.refresh_in_flight =
                     this.services_ui.refresh_in_flight.saturating_sub(1);
-                if this.services_ui.refresh_seq != seq {
+                if !this.window_open
+                    || this.page != Page::Services
+                    || this.services_ui.refresh_seq != seq
+                {
                     return;
                 }
                 this.apply_service_snapshot(snap, cx);
@@ -2307,7 +2689,11 @@ impl Monitor {
                         );
                     this.show_toast(msg, true, cx);
                 }
-                this.refresh_services(true, cx);
+                if this.window_open && this.page == Page::Services {
+                    this.refresh_services(true, cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -2347,7 +2733,11 @@ impl Monitor {
                         );
                     this.show_toast(msg, true, cx);
                 }
-                this.refresh_services(true, cx);
+                if this.window_open && this.page == Page::Services {
+                    this.refresh_services(true, cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -2406,7 +2796,11 @@ impl Monitor {
                         this.show_toast(msg, true, cx);
                     }
                 }
-                this.refresh_services(true, cx);
+                if this.window_open && this.page == Page::Services {
+                    this.refresh_services(true, cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -2466,7 +2860,10 @@ impl Monitor {
             let _ = view.update(cx, |this, cx| {
                 this.startup_ui.refresh_in_flight =
                     this.startup_ui.refresh_in_flight.saturating_sub(1);
-                if this.startup_ui.refresh_seq != seq {
+                if !this.window_open
+                    || this.page != Page::Startup
+                    || this.startup_ui.refresh_seq != seq
+                {
                     return;
                 }
                 this.apply_startup_snapshot(snap, cx);
@@ -2500,7 +2897,12 @@ impl Monitor {
                     );
                     this.show_toast(msg, is_error, cx);
                 }
-                this.refresh_startup(true, cx);
+                if this.window_open && this.page == Page::Startup {
+                    this.refresh_startup(true, cx);
+                } else {
+                    this.settings_ui.startup_dirty = true;
+                    cx.notify();
+                }
                 this.refresh_settings_autostart();
             });
         })
@@ -2542,7 +2944,12 @@ impl Monitor {
                         this.show_toast(msg, is_error, cx);
                     }
                 }
-                this.refresh_startup(true, cx);
+                if this.window_open && this.page == Page::Startup {
+                    this.refresh_startup(true, cx);
+                } else {
+                    this.settings_ui.startup_dirty = true;
+                    cx.notify();
+                }
                 this.refresh_settings_autostart();
             });
         })
@@ -2634,7 +3041,10 @@ impl Monitor {
             let _ = view.update(cx, |this, cx| {
                 this.connections_ui.refresh_in_flight =
                     this.connections_ui.refresh_in_flight.saturating_sub(1);
-                if this.connections_ui.refresh_seq != seq {
+                if !this.window_open
+                    || this.page != Page::Connections
+                    || this.connections_ui.refresh_seq != seq
+                {
                     return;
                 }
                 if !bump_seq
@@ -2681,7 +3091,11 @@ impl Monitor {
                     };
                     this.show_toast(msg, is_error, cx);
                 }
-                this.refresh_connections(true, cx);
+                if this.window_open && this.page == Page::Connections {
+                    this.refresh_connections(true, cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -2910,9 +3324,61 @@ impl Monitor {
 
     fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        if self.page == Page::Settings && self.settings_ui.is_recording_hotkey() {
+            if event.is_held {
+                return;
+            }
+            let no_mods = !k.modifiers.control
+                && !k.modifiers.alt
+                && !k.modifiers.shift
+                && !k.modifiers.platform;
+            if no_mods && k.key == "escape" {
+                self.cancel_hotkey_recording(cx);
+                return;
+            }
+            if no_mods && k.key == "backspace" {
+                self.clear_global_hotkey_recording(cx);
+                return;
+            }
+            if is_modifier_key_name(&k.key) {
+                return;
+            }
+            if let Some(hk) =
+                crate::global_hotkey::GlobalHotkey::from_gpui_keystroke(k, self.held_modifiers)
+            {
+                if let Some(rec) = &mut self.settings_ui.hotkey_recording {
+                    rec.pending = Some(hk);
+                    rec.invalid = false;
+                }
+                cx.notify();
+            } else {
+                if let Some(rec) = &mut self.settings_ui.hotkey_recording {
+                    rec.pending = None;
+                    rec.invalid = true;
+                }
+                cx.notify();
+            }
+            return;
+        }
+        if self.page == Page::Settings && self.settings_ui.shortcuts_modal.is_some() {
+            if k.key == "escape" {
+                self.close_shortcuts_modal(cx);
+            }
+            return;
+        }
         if self.native_text_keys(k, cx) {
             if matches!(k.key.as_str(), "left" | "right" | "home" | "end") {
                 window.invalidate_character_coordinates();
+            }
+            return;
+        }
+        if self.run_task_modal.is_some() {
+            return;
+        }
+        if self.menu {
+            if k.key == "escape" {
+                self.menu = false;
+                cx.notify();
             }
             return;
         }
@@ -3102,11 +3568,6 @@ impl Monitor {
             cx.notify();
             return;
         }
-        if self.menu && k.key == "escape" {
-            self.menu = false;
-            cx.notify();
-            return;
-        }
         if k.key == "escape"
             && self.page == Page::Components
             && self.components_ui.threshold_duration_menu.take().is_some()
@@ -3115,6 +3576,7 @@ impl Monitor {
             return;
         }
         if k.key == "escape" && self.page == Page::Settings && self.settings_ui.close_overlays() {
+            self.global_hotkey.set_suspended(false);
             cx.notify();
             return;
         }
@@ -3126,34 +3588,53 @@ impl Monitor {
             return;
         }
 
-        if k.modifiers.control && !k.modifiers.shift && !k.modifiers.alt {
-            match k.key.as_str() {
-                "1" => {
-                    self.switch_page(Page::Processes, cx);
-                    return;
-                }
-                "2" => {
-                    self.switch_page(Page::Performance, cx);
-                    return;
-                }
-                "3" => {
-                    self.switch_page(Page::Services, cx);
-                    return;
-                }
-                "4" => {
-                    self.switch_page(Page::Startup, cx);
-                    return;
-                }
-                "5" => {
-                    self.switch_page(Page::Connections, cx);
-                    return;
-                }
-                "6" => {
-                    self.switch_page(Page::History, cx);
-                    return;
-                }
-                _ => {}
+        if k.modifiers.control && !k.modifiers.shift && !k.modifiers.alt && !k.modifiers.platform {
+            if let Some(idx) = match k.key.as_str() {
+                "1" => Some(0),
+                "2" => Some(1),
+                "3" => Some(2),
+                "4" => Some(3),
+                "5" => Some(4),
+                "6" => Some(5),
+                "7" => Some(6),
+                "8" => Some(7),
+                _ => None,
+            } {
+                self.switch_page(Page::ALL[idx], cx);
+                return;
             }
+        }
+        if k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform && k.key == "tab" {
+            let pos = Page::ALL.iter().position(|&p| p == self.page).unwrap_or(0);
+            let next = if k.modifiers.shift {
+                (pos + Page::ALL.len() - 1) % Page::ALL.len()
+            } else {
+                (pos + 1) % Page::ALL.len()
+            };
+            self.switch_page(Page::ALL[next], cx);
+            return;
+        }
+        if k.modifiers.control
+            && !k.modifiers.shift
+            && !k.modifiers.alt
+            && !k.modifiers.platform
+            && k.key.eq_ignore_ascii_case("n")
+            && self.text_target().is_none()
+            && !self.menu
+            && self.process_context_menu.is_none()
+            && self.cpu_ui.menu.is_none()
+            && self.gpu_ui.menu.is_none()
+            && self.services_ui.context_menu.is_none()
+            && !self.services_ui.filter_menu_open
+            && self.startup_ui.context_menu.is_none()
+            && !self.startup_ui.filter_menu_open
+            && self.connections_ui.context_menu.is_none()
+            && self.connections_ui.filter_menu.is_none()
+            && self.components_ui.threshold_duration_menu.is_none()
+            && !self.settings_ui.has_overlay()
+        {
+            self.open_run_task_modal(window, cx);
+            return;
         }
 
         if self.page == Page::Services {
@@ -3176,6 +3657,8 @@ impl Monitor {
                 }
                 if self.services_ui.selected.take().is_some() {
                     cx.notify();
+                } else {
+                    window.minimize_window();
                 }
                 return;
             }
@@ -3300,6 +3783,8 @@ impl Monitor {
                 }
                 if self.startup_ui.selected.take().is_some() {
                     cx.notify();
+                } else {
+                    window.minimize_window();
                 }
                 return;
             }
@@ -3417,6 +3902,8 @@ impl Monitor {
                 }
                 if self.connections_ui.selected.take().is_some() {
                     cx.notify();
+                } else {
+                    window.minimize_window();
                 }
                 return;
             }
@@ -3514,44 +4001,246 @@ impl Monitor {
             return;
         }
 
-        if self.page == Page::Processes
-            && k.key == "delete"
-            && !k.modifiers.control
-            && !k.modifiers.alt
-            && !k.modifiers.platform
-            && !self.menu
-            && self.text_target().is_none()
-            && self.process_context_menu.is_none()
-            && self.connections_ui.end_modal.is_none()
-        {
-            if let Some((name, target)) = self.selected_visible_process_target() {
-                self.request_end_process(name, vec![target], cx);
-            }
-            return;
-        }
-
-        if (k.modifiers.control && k.key == "f")
-            || (self.page == Page::Processes
-                && !self.search
-                && !k.modifiers.control
-                && !k.modifiers.alt
-                && !k.modifiers.platform
-                && k.key == "/")
-        {
-            if self.page == Page::Settings {
-                if !self.settings_ui.has_overlay() {
+        if self.page == Page::Settings {
+            if (k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform && k.key == "f")
+                || (!self.search
+                    && !k.modifiers.control
+                    && !k.modifiers.alt
+                    && !k.modifiers.platform
+                    && k.key == "/")
+            {
+                if !self.settings_ui.has_overlay() && self.text_target().is_none() {
                     self.focus_search(cx);
                     cx.notify();
                 }
                 return;
             }
+            if k.key == "escape" {
+                if self.settings_ui.close_overlays() {
+                    self.global_hotkey.set_suspended(false);
+                    cx.notify();
+                    return;
+                }
+                if self.search || !self.settings_ui.search_query.is_empty() {
+                    self.settings_ui.search_query.clear();
+                    self.blur_search();
+                    cx.notify();
+                    return;
+                }
+                window.minimize_window();
+            }
+            return;
+        }
+
+        if self.page == Page::Processes {
+            if !self.search && k.key == "escape" {
+                if !self.view.query.is_empty() {
+                    self.view.query.clear();
+                    self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                    return;
+                }
+                if self.selected.take().is_some() {
+                    self.trace.clear();
+                    cx.notify();
+                    return;
+                }
+                if !self.menu
+                    && self.process_context_menu.is_none()
+                    && self.connections_ui.end_modal.is_none()
+                {
+                    window.minimize_window();
+                }
+                return;
+            }
+
+            if (k.modifiers.control && k.key == "f")
+                || (!self.search
+                    && !k.modifiers.control
+                    && !k.modifiers.alt
+                    && !k.modifiers.platform
+                    && k.key == "/")
+            {
+                self.focus_search(cx);
+                self.process_context_menu = None;
+                cx.notify();
+                return;
+            }
+
+            if !self.search
+                && !self.menu
+                && self.text_target().is_none()
+                && self.process_context_menu.is_none()
+                && self.connections_ui.end_modal.is_none()
+            {
+                if k.modifiers.alt
+                    && !k.modifiers.control
+                    && !k.modifiers.platform
+                    && k.key.eq_ignore_ascii_case("e")
+                {
+                    if let Some((name, targets)) = self.selected_visible_process_end_targets(true) {
+                        self.request_end_process(name, targets, cx);
+                    }
+                    return;
+                }
+                if k.key == "delete"
+                    && !k.modifiers.control
+                    && !k.modifiers.alt
+                    && !k.modifiers.platform
+                {
+                    if let Some((name, targets)) = self.selected_visible_process_end_targets(false)
+                    {
+                        if k.modifiers.shift {
+                            self.run_end_processes(name, targets, cx);
+                        } else {
+                            self.request_end_process(name, targets, cx);
+                        }
+                    }
+                    return;
+                }
+                if k.modifiers.control
+                    && !k.modifiers.alt
+                    && !k.modifiers.platform
+                    && k.key.eq_ignore_ascii_case("c")
+                {
+                    self.copy_selected_process(k.modifiers.shift, cx);
+                    return;
+                }
+                if !k.modifiers.control
+                    && !k.modifiers.alt
+                    && !k.modifiers.shift
+                    && !k.modifiers.platform
+                {
+                    match k.key.as_str() {
+                        "up" => {
+                            self.move_process_selection(-1, None, cx);
+                            return;
+                        }
+                        "down" => {
+                            self.move_process_selection(1, None, cx);
+                            return;
+                        }
+                        "pageup" => {
+                            self.move_process_selection(-10, None, cx);
+                            return;
+                        }
+                        "pagedown" => {
+                            self.move_process_selection(10, None, cx);
+                            return;
+                        }
+                        "home" => {
+                            self.move_process_selection(0, Some(false), cx);
+                            return;
+                        }
+                        "end" => {
+                            self.move_process_selection(0, Some(true), cx);
+                            return;
+                        }
+                        "left" => {
+                            self.handle_process_left_right(false, cx);
+                            return;
+                        }
+                        "right" => {
+                            self.handle_process_left_right(true, cx);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
+                    let typed = k
+                        .key_char
+                        .as_deref()
+                        .filter(|s| s.len() == 1 && s.chars().all(|c| c.is_ascii_alphanumeric()))
+                        .or_else(|| {
+                            (k.key.len() == 1 && k.key.chars().all(|c| c.is_ascii_alphanumeric()))
+                                .then_some(k.key.as_str())
+                        });
+                    if let Some(ch) = typed {
+                        self.focus_search(cx);
+                        self.view.query.push_str(ch);
+                        self.text_input = Default::default();
+                        self.reset_search_caret(cx);
+                        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        cx.notify();
+                        return;
+                    }
+                }
+                return;
+            }
+        }
+
+        if self.page == Page::Components {
+            if k.key == "escape" {
+                if self.components_ui.threshold_duration_menu.take().is_some() {
+                    cx.notify();
+                    return;
+                }
+                if self.components_ui.label_edit_focused {
+                    self.finish_task_label(false, cx);
+                    return;
+                }
+                if self.components_ui.threshold_edit.is_some() {
+                    self.finish_threshold_edit(false, cx);
+                    return;
+                }
+                if self.search || !self.components_ui.query.is_empty() {
+                    self.components_ui.query.clear();
+                    self.blur_search();
+                    cx.notify();
+                    return;
+                }
+                window.minimize_window();
+                return;
+            }
+
+            if ((k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform && k.key == "f")
+                || (!self.search
+                    && !k.modifiers.control
+                    && !k.modifiers.alt
+                    && !k.modifiers.platform
+                    && k.key == "/"))
+                && self.components_ui.threshold_duration_menu.is_none()
+                && !self.components_ui.label_edit_focused
+                && self.components_ui.threshold_edit.is_none()
+            {
+                self.focus_search(cx);
+                cx.notify();
+                return;
+            }
+
+            if self.search
+                && !self.components_ui.label_edit_focused
+                && self.components_ui.threshold_edit.is_none()
+                && k.key == "enter"
+            {
+                self.blur_search();
+                cx.notify();
+            }
+            return;
+        }
+
+        if k.modifiers.control && k.key == "f" {
             self.components_ui.clear_transient();
             self.settings_ui.clear_transient();
+            self.global_hotkey.set_suspended(false);
             self.page = Page::Processes;
             self.focus_search(cx);
             cx.notify();
             return;
-        } else if self.page == Page::Performance || !self.search {
+        }
+        if self.page == Page::Performance
+            && !self.search
+            && k.key == "escape"
+            && !self.menu
+            && self.cpu_ui.menu.is_none()
+            && self.gpu_ui.menu.is_none()
+            && self.text_target().is_none()
+        {
+            window.minimize_window();
+            return;
+        }
+        if self.page == Page::Performance || !self.search {
             return;
         } else if k.modifiers.control {
             match k.key.as_str() {
@@ -3601,6 +4290,615 @@ impl Monitor {
         }
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Settings && self.settings_ui.is_recording_hotkey() {
+            let pending = self
+                .settings_ui
+                .hotkey_recording
+                .as_ref()
+                .and_then(|r| r.pending.clone());
+            if let Some(hk) = pending
+                && !is_modifier_key_name(&event.keystroke.key)
+            {
+                self.commit_recorded_hotkey(hk, cx);
+            }
+        }
+    }
+
+    fn modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.held_modifiers = event.modifiers;
+        if self.page == Page::Settings && self.settings_ui.is_recording_hotkey() {
+            let all_released = !event.modifiers.control
+                && !event.modifiers.alt
+                && !event.modifiers.shift
+                && !event.modifiers.platform;
+            if all_released
+                && let Some(hk) = self
+                    .settings_ui
+                    .hotkey_recording
+                    .as_ref()
+                    .and_then(|r| r.pending.clone())
+            {
+                self.commit_recorded_hotkey(hk, cx);
+                return;
+            }
+            cx.notify();
+            return;
+        }
+
+        let next_ctrl = event.modifiers.control
+            && !event.modifiers.alt
+            && !event.modifiers.shift
+            && !event.modifiers.platform
+            && matches!(self.page, Page::Processes | Page::Performance)
+            && self.text_target().is_none()
+            && self.run_task_modal.is_none()
+            && !self.menu
+            && self.process_context_menu.is_none()
+            && self.connections_ui.end_modal.is_none();
+        if next_ctrl {
+            if !self.ctrl_pause_held {
+                self.ctrl_pause_held = true;
+                cx.notify();
+            }
+        } else if self.release_ctrl_pause() {
+            cx.notify();
+        }
+    }
+
+    fn open_run_task_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_ctrl_pause();
+        self.menu = false;
+        self.process_context_menu = None;
+        self.cpu_ui.menu = None;
+        self.gpu_ui.clear_transient();
+        self.services_ui.clear_transient();
+        self.startup_ui.clear_transient();
+        self.connections_ui.clear_transient();
+        self.components_ui.clear_transient();
+        self.history_ui.close_menu();
+        self.blur_search();
+        self.text_input = Default::default();
+        self.run_task_modal = Some(RunTaskModalState::default());
+        self.focus.clone().focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_run_task_modal(&mut self, cx: &mut Context<Self>) {
+        if self.run_task_modal.take().is_some() {
+            self.text_input = Default::default();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn submit_run_task(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = &mut self.run_task_modal else {
+            return;
+        };
+        if modal.busy {
+            return;
+        }
+        let trimmed = modal.draft.trim().to_owned();
+        if trimmed.is_empty() {
+            modal.error = Some(crate::settings::tr("runTaskEmptyError").to_owned());
+            cx.notify();
+            return;
+        }
+        modal.busy = true;
+        modal.error = None;
+        cx.notify();
+
+        let cmd_for_exec = trimmed.clone();
+        cx.spawn(async move |view, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { launch_run_task(&cmd_for_exec) })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                match res {
+                    Ok(()) => {
+                        this.run_task_modal = None;
+                        this.text_input = Default::default();
+                    }
+                    Err(err) => {
+                        if let Some(modal) = &mut this.run_task_modal {
+                            modal.busy = false;
+                            modal.error = Some(
+                                crate::settings::tr("runTaskFailed")
+                                    .replace("{command}", &trimmed)
+                                    .replace("{error}", &err),
+                            );
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_task_modal_overlay(
+        &self,
+        modal: RunTaskModalState,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let p = theme::palette();
+        let scale = theme::ui_scale();
+        let busy = modal.busy;
+        let submit_label = crate::settings::tr("runTaskAction");
+
+        div()
+            .id("run-task-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba(p.modal_scrim_rgba))
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.close_run_task_modal(cx);
+                }),
+            )
+            .child(
+                column()
+                    .id("run-task-modal")
+                    .w(theme::spx(460.))
+                    .max_w_full()
+                    .mx(theme::spx(20.))
+                    .p_5()
+                    .gap_3()
+                    .rounded_xl()
+                    .bg(rgb(p.card))
+                    .border_1()
+                    .border_color(rgb(p.edge_strong))
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        horizontal()
+                            .gap_2()
+                            .items_center()
+                            .child(surface::glyph_colored("terminal", 18. * scale, p.blue))
+                            .child(
+                                div()
+                                    .text_size(theme::fpx(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.ink))
+                                    .child(crate::settings::tr("runTaskTitle")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme::fpx(12.5))
+                            .text_color(rgb(p.muted))
+                            .child(crate::settings::tr("runTaskDesc")),
+                    )
+                    .child(
+                        horizontal()
+                            .id("run-task-input")
+                            .relative()
+                            .h(theme::spx(36.))
+                            .px_3()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(p.blue))
+                            .bg(rgb(p.input_bg))
+                            .text_size(theme::fpx(13.))
+                            .text_color(rgb(p.ink))
+                            .cursor_text()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, w, cx| {
+                                    this.focus.focus(w, cx);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(self.text_input_surface(cx, text_input::Target::RunTask))
+                                    .when(modal.draft.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .w(px(1.5))
+                                                .h(theme::fpx(16.))
+                                                .mr(theme::spx(2.))
+                                                .bg(rgb(p.blue)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(rgb(p.placeholder))
+                                                .child(crate::settings::tr("runTaskPlaceholder")),
+                                        )
+                                    })
+                                    .when(!modal.draft.is_empty(), |d| {
+                                        d.child(self.input_text(&modal.draft, true))
+                                    }),
+                            ),
+                    )
+                    .when_some(modal.error, |d, err| {
+                        d.child(
+                            div()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(p.red_edge))
+                                .bg(rgb(p.red_bg))
+                                .px_3()
+                                .py_2()
+                                .text_size(theme::fpx(12.))
+                                .text_color(rgb(p.red))
+                                .child(err),
+                        )
+                    })
+                    .child(
+                        horizontal()
+                            .justify_end()
+                            .gap_2()
+                            .pt_1()
+                            .child(
+                                div()
+                                    .id("run-task-cancel")
+                                    .px_3()
+                                    .py(theme::spx(6.))
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(rgb(p.edge))
+                                    .bg(rgb(p.card))
+                                    .text_color(rgb(p.ink))
+                                    .cursor_pointer()
+                                    .hover(move |h| h.bg(rgb(p.surface_hover)))
+                                    .text_size(theme::fpx(12.5))
+                                    .child(crate::settings::tr("cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_run_task_modal(cx);
+                                    })),
+                            )
+                            .child({
+                                let mut btn = div()
+                                    .id("run-task-submit")
+                                    .px_4()
+                                    .py(theme::spx(6.))
+                                    .rounded_md()
+                                    .bg(rgb(p.blue))
+                                    .text_color(rgb(p.on_accent))
+                                    .text_size(theme::fpx(12.5))
+                                    .child(submit_label);
+                                if busy {
+                                    btn = btn.opacity(0.6);
+                                } else {
+                                    btn = btn.cursor_pointer().hover(|h| h.opacity(0.9)).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.submit_run_task(cx);
+                                        }),
+                                    );
+                                }
+                                btn
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+fn format_process_details(
+    r: &Row,
+    columns: &serde_json::Value,
+    common: &serde_json::Value,
+    shell: &serde_json::Value,
+    services_l10n: &serde_json::Value,
+    startup_l10n: &serde_json::Value,
+    history_l10n: &serde_json::Value,
+) -> String {
+    let mut lines = vec![
+        format!("{}: {}", label(&columns["name"]["label"]), r.name),
+        format!("{}: {}", label(&columns["pid"]["label"]), r.pid),
+        format!("CPU: {}", percent(r.cpu)),
+        format!("{}: {}", label(&common["resource"]["memory"]), memory(r)),
+        format!("GPU: {}", percent(r.gpu)),
+        format!(
+            "{}: {}",
+            label(&shell["status"]["threads"]),
+            number(r.threads)
+        ),
+        format!(
+            "{}: {}",
+            label(&history_l10n["ui"]["handles"]),
+            number(r.fds)
+        ),
+        format!(
+            "{}: {}",
+            label(&columns["diskRead"]["label"]),
+            rate(r.io[0])
+        ),
+        format!(
+            "{}: {}",
+            label(&columns["diskWrite"]["label"]),
+            rate(r.io[1])
+        ),
+        format!("{}: {}", label(&columns["io"]["label"]), rate(r.io[2])),
+    ];
+    if !r.user.is_empty() {
+        lines.push(format!(
+            "{}: {}",
+            label(&services_l10n["scope"]["user"]),
+            r.user
+        ));
+    }
+    if !r.executable.is_empty() {
+        lines.push(format!(
+            "{}: {}",
+            label(&startup_l10n["column"]["location"]),
+            r.executable
+        ));
+    }
+    if !r.service.is_empty() {
+        lines.push(format!(
+            "{}: {}",
+            label(&services_l10n["column"]["display"]),
+            r.service
+        ));
+    }
+    lines.join("\n")
+}
+
+fn is_modifier_key_name(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "control"
+            | "ctrl"
+            | "control_l"
+            | "control_r"
+            | "shift"
+            | "shift_l"
+            | "shift_r"
+            | "alt"
+            | "alt_l"
+            | "alt_r"
+            | "super"
+            | "super_l"
+            | "super_r"
+            | "meta"
+            | "meta_l"
+            | "meta_r"
+            | "platform"
+            | "command"
+            | "cmd"
+            | "win"
+            | "windows"
+            | "caps_lock"
+            | "num_lock"
+            | "scroll_lock"
+            | "iso_level3_shift"
+            | "mode_switch"
+            | "hyper_l"
+            | "hyper_r"
+            | "fn"
+    )
+}
+
+fn expand_tilde_with_home(raw: &str, home: Option<&std::ffi::OsStr>) -> String {
+    if raw == "~" {
+        if let Some(h) = home.filter(|h| !h.is_empty()) {
+            return std::path::PathBuf::from(h).to_string_lossy().into_owned();
+        }
+    } else if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(h) = home.filter(|h| !h.is_empty())
+    {
+        return std::path::PathBuf::from(h)
+            .join(rest)
+            .to_string_lossy()
+            .into_owned();
+    }
+    raw.to_owned()
+}
+
+fn expand_tilde(raw: &str) -> String {
+    let home = std::env::var_os("HOME");
+    expand_tilde_with_home(raw, home.as_deref())
+}
+
+fn parse_run_task_command_with_home(
+    raw: &str,
+    home: Option<&std::ffi::OsStr>,
+) -> Result<Vec<String>, String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
+
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote = Quote::None;
+    let mut escaped = false;
+
+    for ch in raw.chars() {
+        if escaped {
+            if quote == Quote::Double && !matches!(ch, '"' | '\\') {
+                current.push('\\');
+            }
+            current.push(ch);
+            escaped = false;
+            in_token = true;
+            continue;
+        }
+
+        match quote {
+            Quote::None => match ch {
+                '\\' => {
+                    escaped = true;
+                    in_token = true;
+                }
+                '\'' => {
+                    quote = Quote::Single;
+                    in_token = true;
+                }
+                '"' => {
+                    quote = Quote::Double;
+                    in_token = true;
+                }
+                c if c.is_whitespace() => {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                }
+                c => {
+                    current.push(c);
+                    in_token = true;
+                }
+            },
+            Quote::Single => {
+                if ch == '\'' {
+                    quote = Quote::None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            Quote::Double => match ch {
+                '\\' => escaped = true,
+                '"' => quote = Quote::None,
+                c => current.push(c),
+            },
+        }
+    }
+
+    if escaped {
+        return Err("Trailing backslash escape".to_owned());
+    }
+    if quote != Quote::None {
+        return Err("Unclosed quote in command".to_owned());
+    }
+    if in_token {
+        tokens.push(current);
+    }
+    if tokens.is_empty() {
+        return Err("Empty command".to_owned());
+    }
+
+    tokens[0] = expand_tilde_with_home(&tokens[0], home);
+    Ok(tokens)
+}
+
+fn parse_run_task_command(raw: &str) -> Result<Vec<String>, String> {
+    let home = std::env::var_os("HOME");
+    parse_run_task_command_with_home(raw, home.as_deref())
+}
+
+fn is_executable_file(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+}
+
+fn looks_like_explicit_path(trimmed: &str) -> bool {
+    trimmed == "~"
+        || trimmed.starts_with("~/")
+        || trimmed.starts_with('/')
+        || trimmed.starts_with("./")
+        || trimmed.starts_with("../")
+        || trimmed.contains('/')
+}
+
+fn spawn_detached(program: &str, args: &[&str]) -> Result<(), std::io::Error> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: `setsid` is async-signal-safe and detaches the child into its own
+    // session and process group before `exec`.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn()?;
+    let child_slot = Arc::new(Mutex::new(Some(child)));
+    let reap_slot = child_slot.clone();
+    if std::thread::Builder::new()
+        .name("argus-task-reap".into())
+        .spawn(move || {
+            if let Some(mut child) = reap_slot.lock().ok().and_then(|mut g| g.take()) {
+                let _ = child.wait();
+            }
+        })
+        .is_err()
+        && let Some(mut child) = child_slot.lock().ok().and_then(|mut g| g.take())
+    {
+        let _ = child.wait();
+    }
+    Ok(())
+}
+
+fn launch_run_task(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Empty command".to_owned());
+    }
+
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("file://")
+    {
+        return spawn_detached("xdg-open", &[trimmed]).map_err(|e| e.to_string());
+    }
+
+    if looks_like_explicit_path(trimmed) {
+        let expanded_whole = expand_tilde(trimmed);
+        let whole_path = std::path::Path::new(&expanded_whole);
+        if whole_path.is_dir() || (whole_path.is_file() && !is_executable_file(whole_path)) {
+            return spawn_detached("xdg-open", &[&expanded_whole]).map_err(|e| e.to_string());
+        }
+    }
+
+    let tokens = parse_run_task_command(trimmed)?;
+    let prog = &tokens[0];
+    let arg_refs: Vec<&str> = tokens[1..].iter().map(String::as_str).collect();
+    if tokens.len() == 1 && looks_like_explicit_path(prog) {
+        let p = std::path::Path::new(prog);
+        if p.is_dir() || (p.is_file() && !is_executable_file(p)) {
+            return spawn_detached("xdg-open", &[prog]).map_err(|e| e.to_string());
+        }
+    }
+
+    match spawn_detached(prog, &arg_refs) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && tokens.len() == 1 => {
+            let p = std::path::Path::new(prog);
+            if p.exists() {
+                spawn_detached("xdg-open", &[prog]).map_err(|e| e.to_string())
+            } else {
+                Err(err.to_string())
+            }
+        }
+        Err(err) => Err(err.to_string()),
     }
 }
 
@@ -3859,6 +5157,111 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[test]
+    fn parse_run_task_command_handles_quotes_escapes_tilde_and_errors() {
+        let home = Some(std::ffi::OsStr::new("/home/testuser"));
+        assert_eq!(
+            parse_run_task_command_with_home("firefox --new-tab https://example.com", home),
+            Ok(vec![
+                "firefox".to_owned(),
+                "--new-tab".to_owned(),
+                "https://example.com".to_owned(),
+            ])
+        );
+        assert_eq!(
+            parse_run_task_command_with_home(r#"code "/tmp/my project" 'single arg'"#, home),
+            Ok(vec![
+                "code".to_owned(),
+                "/tmp/my project".to_owned(),
+                "single arg".to_owned(),
+            ])
+        );
+        assert_eq!(
+            parse_run_task_command_with_home(r#"echo hello\ world "a \"b\" \\c""#, home),
+            Ok(vec![
+                "echo".to_owned(),
+                "hello world".to_owned(),
+                r#"a "b" \c"#.to_owned(),
+            ])
+        );
+        assert_eq!(
+            parse_run_task_command_with_home("~/Documents", home),
+            Ok(vec!["/home/testuser/Documents".to_owned()])
+        );
+        assert_eq!(
+            parse_run_task_command_with_home("~", home),
+            Ok(vec!["/home/testuser".to_owned()])
+        );
+        assert!(parse_run_task_command_with_home("   ", home).is_err());
+        assert!(parse_run_task_command_with_home(r#"echo "unclosed"#, home).is_err());
+        assert!(parse_run_task_command_with_home("echo 'unclosed", home).is_err());
+        assert!(parse_run_task_command_with_home("echo trailing\\", home).is_err());
+    }
+
+    #[test]
+    fn explicit_path_detection_distinguishes_bare_commands_from_paths() {
+        assert!(!looks_like_explicit_path("firefox"));
+        assert!(!looks_like_explicit_path("htop"));
+        assert!(!looks_like_explicit_path("README.md"));
+        assert!(looks_like_explicit_path("~"));
+        assert!(looks_like_explicit_path("~/Documents"));
+        assert!(looks_like_explicit_path("/usr/bin/htop"));
+        assert!(looks_like_explicit_path("./run.sh"));
+        assert!(looks_like_explicit_path("../notes.txt"));
+        assert!(looks_like_explicit_path("sub/dir/file"));
+    }
+
+    #[test]
+    fn process_details_format_uses_localized_labels_without_placeholders() {
+        let processes_l10n: serde_json::Value =
+            serde_json::from_str(include_str!("../../../locales/zh-CN/processes.json")).unwrap();
+        let common_l10n: serde_json::Value =
+            serde_json::from_str(include_str!("../../../locales/zh-CN/common.json")).unwrap();
+        let shell_l10n: serde_json::Value =
+            serde_json::from_str(include_str!("../../../locales/zh-CN/shell.json")).unwrap();
+        let services_l10n: serde_json::Value =
+            serde_json::from_str(include_str!("../../../locales/zh-CN/services.json")).unwrap();
+        let startup_l10n: serde_json::Value =
+            serde_json::from_str(include_str!("../../../locales/zh-CN/startup.json")).unwrap();
+        let history_l10n: serde_json::Value =
+            serde_json::from_str(include_str!("../../../locales/zh-CN/history.json")).unwrap();
+
+        let row = Row {
+            io: [Some(1024.), Some(2048.), Some(3072.)],
+            fds: Some(42),
+            executable: "/usr/bin/firefox".into(),
+            service: "firefox.service".into(),
+            pid: 1234,
+            start: 99,
+            cpu: Some(12.5),
+            gpu: Some(3.0),
+            name: "firefox".into(),
+            parent: Some(1),
+            threads: Some(8),
+            rss_kib: Some(2048),
+            uid: Some(1000),
+            user: "alice".into(),
+            is_system: false,
+            state: 'S',
+            badges: ProcessBadges::default(),
+        };
+
+        let formatted = format_process_details(
+            &row,
+            &processes_l10n["column"],
+            &common_l10n,
+            &shell_l10n,
+            &services_l10n,
+            &startup_l10n,
+            &history_l10n,
+        );
+        assert!(!formatted.contains("—:"));
+        assert!(formatted.contains("文件描述符: 42"));
+        assert!(formatted.contains("用户: alice"));
+        assert!(formatted.contains("位置: /usr/bin/firefox"));
+        assert!(formatted.contains("服务: firefox.service"));
+    }
 }
 
 struct MainWindowState {
@@ -3957,6 +5360,12 @@ fn show_or_open_main_window(
                     }
                 })
                 .detach();
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.on_window_deactivated(cx);
+                    }
+                })
+                .detach();
                 m.on_window_shown(cx);
                 m.focus.clone().focus(window, cx);
             });
@@ -4006,6 +5415,49 @@ fn show_or_open_main_window(
     .detach();
 }
 
+fn toggle_main_window(
+    state: &Rc<RefCell<MainWindowState>>,
+    monitor: &Entity<Monitor>,
+    tray: &crate::tray::TrayHandle,
+    was_active: Option<bool>,
+    cx: &mut App,
+) {
+    if state.borrow().quitting || state.borrow().opening {
+        return;
+    }
+    if monitor.read(cx).settings_ui.is_recording_hotkey() {
+        return;
+    }
+
+    let existing = state.borrow().handle;
+    if let Some(handle) = existing {
+        let can_hide_to_tray = {
+            let m = monitor.read(cx);
+            m.component_settings.keep_running && m.component_settings.tray && tray.is_active()
+        };
+        let hid = handle.update(cx, |m, window, _| {
+            let is_active = window.visibility() != gpui::WindowVisibility::Hidden
+                && was_active.unwrap_or_else(|| window.is_window_active());
+            if is_active {
+                if can_hide_to_tray {
+                    m.remember_window_size(window);
+                    window.remove_window();
+                } else {
+                    window.minimize_window();
+                }
+                true
+            } else {
+                false
+            }
+        });
+        if matches!(hid, Ok(true)) {
+            return;
+        }
+    }
+
+    show_or_open_main_window(state, monitor, tray, cx);
+}
+
 // Window removal may happen while a view is leased by an update. Dispatch
 // observers after the current effect cycle returns those leases to the app.
 fn on_window_closed_deferred(
@@ -4031,7 +5483,70 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
                 return;
             }
 
-            let monitor = cx.new(|cx| Monitor::new(tray_runtime.handle.clone(), app_settings, cx));
+            let global_hotkey =
+                crate::global_hotkey::GlobalHotkeyManager::new(tray_runtime.handle.clone());
+            let mut app_settings = app_settings;
+            let startup_hotkey = if app_settings.global_hotkey_enabled {
+                let parsed = app_settings.parsed_global_hotkey();
+                if parsed.is_none() {
+                    app_settings.global_hotkey_enabled = false;
+                    let _ = app_settings.save();
+                }
+                parsed
+            } else {
+                None
+            };
+            let startup_saved_xfce = app_settings.saved_xfce_toggle_shortcut.clone();
+
+            let monitor = cx.new(|cx| {
+                Monitor::new(
+                    tray_runtime.handle.clone(),
+                    app_settings,
+                    global_hotkey.clone(),
+                    cx,
+                )
+            });
+            if let Some(hk) = startup_hotkey {
+                monitor.update(cx, |m, _| {
+                    m.settings_ui.hotkey_busy = true;
+                });
+                let gh = global_hotkey.clone();
+                let mut saved_xfce = startup_saved_xfce;
+                let view = monitor.downgrade();
+                cx.spawn(async move |cx| {
+                    let (res, updated_xfce) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let res = gh.apply(Some(hk), &mut saved_xfce);
+                            (res, saved_xfce)
+                        })
+                        .await;
+                    let _ = cx.update(|cx| {
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |this, cx| {
+                                this.settings_ui.hotkey_busy = false;
+                                let mut next = this.app_settings.clone();
+                                let mut changed = false;
+                                if next.saved_xfce_toggle_shortcut != updated_xfce {
+                                    next.saved_xfce_toggle_shortcut = updated_xfce;
+                                    changed = true;
+                                }
+                                if let Err(err) = res {
+                                    this.settings_ui.hotkey_error =
+                                        Some(settings_page::format_hotkey_error(&err));
+                                    next.global_hotkey_enabled = false;
+                                    changed = true;
+                                }
+                                if changed {
+                                    this.save_app_settings(next);
+                                }
+                                cx.notify();
+                            });
+                        }
+                    });
+                })
+                .detach();
+            }
             let display_monitor = monitor.downgrade();
             cx.observe_displays(move |_, cx| {
                 let monitor = display_monitor.clone();
@@ -4059,8 +5574,10 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
 
             let state_quit = state.clone();
             let tray_quit = tray_runtime.handle.clone();
+            let global_hotkey_quit = global_hotkey.clone();
             cx.on_app_quit(move |_| {
                 state_quit.borrow_mut().quitting = true;
+                global_hotkey_quit.shutdown();
                 tray_quit.shutdown();
                 async {}
             })
@@ -4069,6 +5586,7 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
             let state_closed = state.clone();
             let monitor_closed = monitor.clone();
             let tray_closed = tray_runtime.handle.clone();
+            let global_hotkey_closed = global_hotkey.clone();
             on_window_closed_deferred(cx, move |cx, closed_id| {
                 let popup_closed = monitor_closed
                     .read(cx)
@@ -4121,6 +5639,7 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
                     drop(st);
                     monitor_closed.update(cx, |m, cx| m.on_window_hidden(cx));
                     if should_quit {
+                        global_hotkey_closed.shutdown();
                         tray_closed.shutdown();
                         cx.quit();
                     }
@@ -4131,6 +5650,7 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
             let state_cmd = state.clone();
             let monitor_cmd = monitor.clone();
             let tray_cmd = tray_runtime.handle.clone();
+            let global_hotkey_cmd = global_hotkey.clone();
             let receiver = tray_runtime.receiver;
             cx.spawn(async move |cx| {
                 while let Some(cmd) = receiver.recv().await {
@@ -4166,9 +5686,21 @@ pub fn run(options: crate::tray::LaunchOptions, instance_lock: crate::tray::Inst
                                 show_or_open_main_window(&state_cmd, &monitor_cmd, &tray_cmd, cx);
                             });
                         }
+                        crate::tray::TrayCommand::ToggleMain { was_active } => {
+                            let _ = cx.update(|cx| {
+                                toggle_main_window(
+                                    &state_cmd,
+                                    &monitor_cmd,
+                                    &tray_cmd,
+                                    was_active,
+                                    cx,
+                                );
+                            });
+                        }
                         crate::tray::TrayCommand::Quit => {
                             let _ = cx.update(|cx| {
                                 state_cmd.borrow_mut().quitting = true;
+                                global_hotkey_cmd.shutdown();
                                 tray_cmd.shutdown();
                                 cx.quit();
                             });

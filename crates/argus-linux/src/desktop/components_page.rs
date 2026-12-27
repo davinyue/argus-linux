@@ -64,6 +64,10 @@ impl ComponentsUi {
         self.threshold_edit = None;
         self.threshold_duration_menu = None;
     }
+
+    pub(super) fn release_caches(&mut self) {
+        self.cached_fonts = None;
+    }
 }
 
 pub(super) fn notice_banner(text: impl Into<gpui::SharedString>, error: bool) -> gpui::Div {

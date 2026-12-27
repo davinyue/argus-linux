@@ -207,6 +207,14 @@ impl ConnectionsUi {
         self.end_modal = None;
         self.note_modal = None;
     }
+
+    pub(super) fn release_caches(&mut self) {
+        self.snapshot = Arc::new(ConnectionSnapshot::default());
+        self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
+        self.refresh_seq = self.refresh_seq.wrapping_add(1);
+        self.cached_visible = None;
+        self.last_refresh = None;
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -707,11 +715,9 @@ fn resolve_connection_icon(
     if pid == Some(std::process::id()) {
         return Some(img(logo.clone()));
     }
-    icon_keys.iter().find_map(|key| {
-        icons
-            .get(key)
-            .map(|p| img(p.clone()).image_cache(icon_cache))
-    })
+    icon_keys
+        .iter()
+        .find_map(|key| icons.get(key).map(|p| img(p).image_cache(icon_cache)))
 }
 
 fn state_dot_color(state: Option<TcpState>, p: super::theme::Palette) -> u32 {
@@ -1262,8 +1268,8 @@ impl Monitor {
             let icons = self.icons.clone();
             let icon_cache = self.icon_cache.clone();
             let logo = self.logo.clone();
-            let common = self.common.clone();
-            let l10n = Arc::clone(&self.connections_l10n);
+            let common = self.common;
+            let l10n = self.connections_l10n;
             let is_apps_view = self.connections_ui.view == ConnectionView::Apps;
             let is_searching = !self.connections_ui.query.trim().is_empty();
             let overlay_open = self.connections_ui.filter_menu.is_some()

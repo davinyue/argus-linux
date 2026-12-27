@@ -1,5 +1,5 @@
 //! Unprivileged system and process history, stored in hourly files.
-use crate::sample::Sample;
+use crate::sample::{Row, Sample};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -343,75 +344,339 @@ struct MetricsOnlyRecord {
     metrics: Vec<(Metric, f64)>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryRecordConfig {
+    pub enabled: bool,
+    pub processor_details: bool,
+    pub sensors: bool,
+    pub memory_details: bool,
+    pub system_counts: bool,
+    pub per_disk: bool,
+    pub per_nic: bool,
+    pub per_gpu: bool,
+    pub battery_details: bool,
+    pub process_disk_io: bool,
+    pub process_gpu_and_counts: bool,
+    pub max_processes_per_frame: Option<usize>,
+    pub hot_detail_ms: u64,
+    pub retention_ms: u64,
+}
+
+impl Default for HistoryRecordConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            processor_details: true,
+            sensors: true,
+            memory_details: true,
+            system_counts: true,
+            per_disk: true,
+            per_nic: true,
+            per_gpu: true,
+            battery_details: true,
+            process_disk_io: true,
+            process_gpu_and_counts: true,
+            max_processes_per_frame: Some(20),
+            hot_detail_ms: 300 * SECOND,
+            retention_ms: RETENTION,
+        }
+    }
+}
+
+fn row_io_total(r: &Row) -> f64 {
+    r.io.iter()
+        .flatten()
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .sum()
+}
+
+fn select_top_processes<'a>(
+    active: &[&'a Row],
+    limit: usize,
+    include_io: bool,
+    include_gpu: bool,
+) -> Vec<&'a Row> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    if active.len() <= limit {
+        return active.to_vec();
+    }
+
+    let mut cpu_ranked: Vec<(usize, f64)> = active
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let v = r.cpu.filter(|v| v.is_finite() && *v > 0.0)?;
+            Some((i, v))
+        })
+        .collect();
+    cpu_ranked.sort_by(|&(ia, va), &(ib, vb)| {
+        vb.total_cmp(&va)
+            .then_with(|| active[ia].pid.cmp(&active[ib].pid))
+            .then_with(|| ia.cmp(&ib))
+    });
+
+    let mut rss_ranked: Vec<(usize, u64)> = active
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let v = r.rss_kib.filter(|&v| v > 0)?;
+            Some((i, v))
+        })
+        .collect();
+    rss_ranked.sort_by(|&(ia, va), &(ib, vb)| {
+        vb.cmp(&va)
+            .then_with(|| active[ia].pid.cmp(&active[ib].pid))
+            .then_with(|| ia.cmp(&ib))
+    });
+
+    let mut lists: Vec<Vec<usize>> = Vec::with_capacity(4);
+    lists.push(cpu_ranked.into_iter().map(|(i, _)| i).collect());
+    lists.push(rss_ranked.into_iter().map(|(i, _)| i).collect());
+
+    if include_io {
+        let mut io_ranked: Vec<(usize, f64)> = active
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                let v = row_io_total(r);
+                (v > 0.0).then_some((i, v))
+            })
+            .collect();
+        io_ranked.sort_by(|&(ia, va), &(ib, vb)| {
+            vb.total_cmp(&va)
+                .then_with(|| active[ia].pid.cmp(&active[ib].pid))
+                .then_with(|| ia.cmp(&ib))
+        });
+        lists.push(io_ranked.into_iter().map(|(i, _)| i).collect());
+    }
+
+    if include_gpu {
+        let mut gpu_ranked: Vec<(usize, f64)> = active
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                let v = r.gpu.filter(|v| v.is_finite() && *v > 0.0)?;
+                Some((i, v))
+            })
+            .collect();
+        gpu_ranked.sort_by(|&(ia, va), &(ib, vb)| {
+            vb.total_cmp(&va)
+                .then_with(|| active[ia].pid.cmp(&active[ib].pid))
+                .then_with(|| ia.cmp(&ib))
+        });
+        lists.push(gpu_ranked.into_iter().map(|(i, _)| i).collect());
+    }
+
+    let mut cursors = [0usize; 4];
+    let mut picked = vec![false; active.len()];
+    let mut selected = Vec::with_capacity(limit);
+
+    while selected.len() < limit {
+        let mut progressed = false;
+        for (dim, list) in lists.iter().enumerate() {
+            while let Some(&idx) = list.get(cursors[dim]) {
+                cursors[dim] += 1;
+                if !picked[idx] {
+                    picked[idx] = true;
+                    selected.push(idx);
+                    progressed = true;
+                    break;
+                }
+            }
+            if selected.len() >= limit {
+                break;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    if selected.len() < limit {
+        let mut remaining: Vec<usize> = (0..active.len()).filter(|&i| !picked[i]).collect();
+        remaining.sort_by(|&a, &b| {
+            let ra = active[a];
+            let rb = active[b];
+            rb.rss_kib
+                .unwrap_or(0)
+                .cmp(&ra.rss_kib.unwrap_or(0))
+                .then_with(|| {
+                    let ca = ra
+                        .cpu
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(f64::NEG_INFINITY);
+                    let cb = rb
+                        .cpu
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(f64::NEG_INFINITY);
+                    cb.total_cmp(&ca)
+                })
+                .then_with(|| ra.pid.cmp(&rb.pid))
+                .then_with(|| a.cmp(&b))
+        });
+        for idx in remaining.into_iter().take(limit - selected.len()) {
+            picked[idx] = true;
+            selected.push(idx);
+        }
+    }
+
+    selected.sort_unstable();
+    selected.into_iter().map(|i| active[i]).collect()
+}
+
+fn push_metric(
+    metrics: &mut Vec<(Metric, f64)>,
+    group: Group,
+    kind: Kind,
+    device: &str,
+    value: Option<f64>,
+) {
+    if let Some(value) = value.filter(|v| v.is_finite() && (*v >= 0. || kind == Kind::Temperature))
+    {
+        metrics.push((Metric::new(group, kind, device), value));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_gpu_metrics(
+    name: &str,
+    util: Option<f64>,
+    dedicated_used: Option<u64>,
+    shared_used: Option<u64>,
+    temperature: Option<f64>,
+    board_power: Option<f64>,
+    clock_mhz: Option<f64>,
+    fan_rpm: Option<u32>,
+    voltage_mv: Option<u32>,
+    cfg: &HistoryRecordConfig,
+    metrics: &mut Vec<(Metric, f64)>,
+) {
+    use Group::Gpu;
+    use Kind::*;
+    if cfg.per_gpu {
+        push_metric(metrics, Gpu, Usage, name, util);
+        push_metric(
+            metrics,
+            Gpu,
+            Dedicated,
+            name,
+            dedicated_used.map(|v| v as f64),
+        );
+        push_metric(metrics, Gpu, Shared, name, shared_used.map(|v| v as f64));
+    }
+    if cfg.sensors {
+        push_metric(metrics, Gpu, Temperature, name, temperature);
+        push_metric(metrics, Gpu, Power, name, board_power);
+        push_metric(metrics, Gpu, Frequency, name, clock_mhz);
+        push_metric(metrics, Gpu, Fan, name, fan_rpm.map(f64::from));
+        push_metric(
+            metrics,
+            Gpu,
+            Voltage,
+            name,
+            voltage_mv.map(|v| f64::from(v) / 1000.),
+        );
+    }
+}
+
 impl Record {
+    #[cfg(test)]
     pub fn from_sample(s: &Sample, time: u64, include_processes: bool) -> Self {
+        Self::from_sample_with_config(s, time, include_processes, &HistoryRecordConfig::default())
+    }
+
+    pub fn from_sample_with_config(
+        s: &Sample,
+        time: u64,
+        include_processes: bool,
+        cfg: &HistoryRecordConfig,
+    ) -> Self {
+        if !cfg.enabled {
+            return Self {
+                time,
+                metrics: Vec::new(),
+                processes: Vec::new(),
+            };
+        }
+
         use Group::*;
         use Kind::*;
         let mut metrics = Vec::new();
         let mut add = |group, kind, device: &str, value: Option<f64>| {
-            if let Some(value) =
-                value.filter(|v| v.is_finite() && (*v >= 0. || kind == Kind::Temperature))
-            {
-                metrics.push((Metric::new(group, kind, device), value));
-            }
+            push_metric(&mut metrics, group, kind, device, value);
         };
         add(Cpu, Usage, "", s.cpu);
-        add(Cpu, Kernel, "", s.kernel);
-        let speeds: Vec<_> =
-            s.hw.telemetry
-                .logical
-                .values()
-                .filter_map(|t| t.mhz)
-                .collect();
-        add(
-            Cpu,
-            Frequency,
-            "",
-            (!speeds.is_empty()).then(|| speeds.iter().sum::<f64>() / speeds.len() as f64),
-        );
-        add(Cpu, Power, "", s.hw.telemetry.power[0]);
-        add(
-            Cpu,
-            Temperature,
-            "",
-            s.hw.telemetry
-                .sensors
-                .iter()
-                .map(|(_, n)| *n)
-                .reduce(f64::max),
-        );
+        if cfg.processor_details {
+            add(Cpu, Kernel, "", s.kernel);
+            let speeds: Vec<_> =
+                s.hw.telemetry
+                    .logical
+                    .values()
+                    .filter_map(|t| t.mhz)
+                    .collect();
+            add(
+                Cpu,
+                Frequency,
+                "",
+                (!speeds.is_empty()).then(|| speeds.iter().sum::<f64>() / speeds.len() as f64),
+            );
+            add(Cpu, Power, "", s.hw.telemetry.power[0]);
+        }
+        if cfg.sensors {
+            add(
+                Cpu,
+                Temperature,
+                "",
+                s.hw.telemetry
+                    .sensors
+                    .iter()
+                    .map(|(_, n)| *n)
+                    .reduce(f64::max),
+            );
+        }
         add(Memory, Used, "", Some(s.memory_kib as f64 * 1024.));
-        add(
-            Memory,
-            Committed,
-            "",
-            s.memory.committed.map(|v| v as f64 * 1024.),
-        );
-        add(Memory, Cached, "", Some(s.memory.cached as f64 * 1024.));
-        add(Memory, Reclaim, "", Some(s.memory.reclaim as f64 * 1024.));
-        add(
-            Memory,
-            Unreclaim,
-            "",
-            Some(s.memory.unreclaim as f64 * 1024.),
-        );
+        if cfg.memory_details {
+            add(
+                Memory,
+                Committed,
+                "",
+                s.memory.committed.map(|v| v as f64 * 1024.),
+            );
+            add(Memory, Cached, "", Some(s.memory.cached as f64 * 1024.));
+            add(Memory, Reclaim, "", Some(s.memory.reclaim as f64 * 1024.));
+            add(
+                Memory,
+                Unreclaim,
+                "",
+                Some(s.memory.unreclaim as f64 * 1024.),
+            );
+        }
         add(
             Disk,
             Traffic,
             "",
             s.rates[0].zip(s.rates[1]).map(|(a, b)| a + b),
         );
-        for (id, d) in &s.hw.disks {
-            let name = if d.model.is_empty() {
-                id.clone()
-            } else {
-                format!("{} · {id}", d.model)
-            };
-            add(Disk, Read, &name, d.point.read);
-            add(Disk, Write, &name, d.point.write);
-            add(Disk, Active, &name, d.point.active);
-            add(Disk, Response, &name, d.point.response);
-            add(Disk, Temperature, &name, d.temp);
+        if cfg.per_disk || cfg.sensors {
+            for (id, d) in &s.hw.disks {
+                let name = if d.model.is_empty() {
+                    id.clone()
+                } else {
+                    format!("{} · {id}", d.model)
+                };
+                if cfg.per_disk {
+                    add(Disk, Read, &name, d.point.read);
+                    add(Disk, Write, &name, d.point.write);
+                    add(Disk, Active, &name, d.point.active);
+                    add(Disk, Response, &name, d.point.response);
+                }
+                if cfg.sensors {
+                    add(Disk, Temperature, &name, d.temp);
+                }
+            }
         }
         add(
             Network,
@@ -419,53 +684,70 @@ impl Record {
             "",
             s.rates[2].zip(s.rates[3]).map(|(a, b)| a + b),
         );
-        for nic in &s.hw.nics {
-            add(
-                Network,
-                Traffic,
-                &nic.name,
-                nic.point.rx.zip(nic.point.tx).map(|(a, b)| a + b),
-            );
-            add(Network, Read, &nic.name, nic.point.rx);
-            add(Network, Write, &nic.name, nic.point.tx);
-        }
-        add(Gpu, Usage, "", s.hw.busy);
-        for gpu in &s.hw.gpus {
-            let name = format!("{} · {}", gpu.name, gpu.id);
-            add(Gpu, Usage, &name, gpu.point.util);
-            add(
-                Gpu,
-                Dedicated,
-                &name,
-                gpu.point.dedicated_used.map(|v| v as f64),
-            );
-            add(Gpu, Shared, &name, gpu.point.shared_used.map(|v| v as f64));
-            add(Gpu, Temperature, &name, gpu.temperature);
-            add(Gpu, Power, &name, gpu.board_power);
-            add(Gpu, Frequency, &name, gpu.clock_mhz);
-            add(Gpu, Fan, &name, gpu.fan_rpm.map(f64::from));
-            add(
-                Gpu,
-                Voltage,
-                &name,
-                gpu.voltage_mv.map(|v| f64::from(v) / 1000.),
-            );
-        }
-        for battery in batteries() {
-            for (kind, value) in battery.1 {
-                add(Battery, kind, &battery.0, Some(value));
+        if cfg.per_nic {
+            for nic in &s.hw.nics {
+                add(
+                    Network,
+                    Traffic,
+                    &nic.name,
+                    nic.point.rx.zip(nic.point.tx).map(|(a, b)| a + b),
+                );
+                add(Network, Read, &nic.name, nic.point.rx);
+                add(Network, Write, &nic.name, nic.point.tx);
             }
         }
-        add(System, Processes, "", Some(s.rows.len() as f64));
-        add(
-            System,
-            Threads,
-            "",
-            Some(s.rows.iter().filter_map(|r| r.threads).sum::<u64>() as f64),
-        );
-        add(System, Handles, "", s.hw.handles.parse::<f64>().ok());
-        let processes = if include_processes {
-            s.rows
+        add(Gpu, Usage, "", s.hw.busy);
+        if cfg.per_gpu || cfg.sensors {
+            for gpu in &s.hw.gpus {
+                let name = format!("{} · {}", gpu.name, gpu.id);
+                record_gpu_metrics(
+                    &name,
+                    gpu.point.util,
+                    gpu.point.dedicated_used,
+                    gpu.point.shared_used,
+                    gpu.temperature,
+                    gpu.board_power,
+                    gpu.clock_mhz,
+                    gpu.fan_rpm,
+                    gpu.voltage_mv,
+                    cfg,
+                    &mut metrics,
+                );
+            }
+        }
+        for (name, values) in batteries() {
+            for (kind, value) in values {
+                if kind == Kind::Charge || cfg.battery_details {
+                    push_metric(&mut metrics, Battery, kind, &name, Some(value));
+                }
+            }
+        }
+        if cfg.system_counts {
+            push_metric(
+                &mut metrics,
+                System,
+                Processes,
+                "",
+                Some(s.rows.len() as f64),
+            );
+            push_metric(
+                &mut metrics,
+                System,
+                Threads,
+                "",
+                Some(s.rows.iter().filter_map(|r| r.threads).sum::<u64>() as f64),
+            );
+            push_metric(
+                &mut metrics,
+                System,
+                Handles,
+                "",
+                s.hw.handles.parse::<f64>().ok(),
+            );
+        }
+        let processes = if include_processes && cfg.max_processes_per_frame != Some(0) {
+            let active: Vec<&Row> = s
+                .rows
                 .iter()
                 .filter(|r| {
                     !(r.rss_kib.is_none()
@@ -473,16 +755,41 @@ impl Record {
                         && r.gpu.is_none_or(|v| v <= 0.0)
                         && r.io.iter().all(|v| v.is_none_or(|x| x <= 0.0)))
                 })
+                .collect();
+            let chosen = match cfg.max_processes_per_frame {
+                Some(limit) => select_top_processes(
+                    &active,
+                    limit,
+                    cfg.process_disk_io,
+                    cfg.process_gpu_and_counts,
+                ),
+                None => active,
+            };
+            chosen
+                .into_iter()
                 .map(|r| Process {
                     pid: r.pid,
                     start: r.start,
                     name: Arc::from(r.name.as_str()),
                     cpu: finite_f32(r.cpu),
-                    gpu: finite_f32(r.gpu),
+                    gpu: cfg
+                        .process_gpu_and_counts
+                        .then(|| finite_f32(r.gpu))
+                        .flatten(),
                     rss: r.rss_kib.map(|v| v.saturating_mul(1024)),
-                    io: r.io.map(finite_f32),
-                    threads: r.threads.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
-                    handles: r.fds.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+                    io: if cfg.process_disk_io {
+                        r.io.map(finite_f32)
+                    } else {
+                        [None, None, None]
+                    },
+                    threads: cfg
+                        .process_gpu_and_counts
+                        .then(|| r.threads.map(|n| u32::try_from(n).unwrap_or(u32::MAX)))
+                        .flatten(),
+                    handles: cfg
+                        .process_gpu_and_counts
+                        .then(|| r.fds.map(|n| u32::try_from(n).unwrap_or(u32::MAX)))
+                        .flatten(),
                     badges: r.badges.bits(),
                 })
                 .collect()
@@ -571,9 +878,14 @@ fn extract_json_time(line: &str) -> Option<u64> {
     after_colon[..digits_len].parse::<u64>().ok()
 }
 
+#[cfg(test)]
 fn load(dir: &Path, time: u64) -> Vec<Record> {
-    let cutoff = time.saturating_sub(RETENTION);
-    let detail = time.saturating_sub(DETAIL);
+    load_with(dir, time, DETAIL, RETENTION)
+}
+
+fn load_with(dir: &Path, time: u64, hot_detail_ms: u64, retention_ms: u64) -> Vec<Record> {
+    let cutoff = time.saturating_sub(retention_ms);
+    let detail = time.saturating_sub(hot_detail_ms);
     let mut interner = NameInterner::default();
     let mut records = VecDeque::new();
     let mut since_compact = 0usize;
@@ -599,7 +911,7 @@ fn load(dir: &Path, time: u64) -> Vec<Record> {
                     });
                     since_compact += 1;
                     if since_compact >= 2048 {
-                        compact_memory(&mut records, time);
+                        compact_memory_with(&mut records, time, hot_detail_ms, retention_ms);
                         since_compact = 0;
                     }
                 }
@@ -614,21 +926,21 @@ fn load(dir: &Path, time: u64) -> Vec<Record> {
                 records.push_back(record);
                 since_compact += 1;
                 if since_compact >= 2048 {
-                    compact_memory(&mut records, time);
+                    compact_memory_with(&mut records, time, hot_detail_ms, retention_ms);
                     since_compact = 0;
                 }
             }
         }
     }
-    compact_memory(&mut records, time);
+    compact_memory_with(&mut records, time, hot_detail_ms, retention_ms);
     let mut records: Vec<_> = records.into_iter().collect();
     records.sort_by_key(|r| r.time);
     records.dedup_by_key(|r| r.time);
     records
 }
 
-fn cleanup(dir: &Path, time: u64) {
-    let oldest = time.saturating_sub(RETENTION) / HOUR;
+fn cleanup_with(dir: &Path, time: u64, retention_ms: u64) {
+    let oldest = time.saturating_sub(retention_ms) / HOUR;
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|v| v == "jsonl")
@@ -658,14 +970,26 @@ fn append(dir: &Path, record: &Record) -> std::io::Result<()> {
     file.write_all(&line)
 }
 
-/// Compacts in-memory history: keeps 1s system metrics within `DETAIL`, at most 1 process
-/// snapshot per `PROCESS_PERIOD` within `DETAIL`, and 30s system-only points older than `DETAIL`.
+/// Compacts in-memory history using default `DETAIL` and `RETENTION` windows.
+#[cfg_attr(not(test), allow(dead_code))]
 fn compact_memory(records: &mut VecDeque<Record>, time: u64) {
-    let cutoff = time.saturating_sub(RETENTION);
+    compact_memory_with(records, time, DETAIL, RETENTION);
+}
+
+/// Compacts in-memory history: keeps 1s system metrics within `hot_detail_ms`, at most 1 process
+/// snapshot per `PROCESS_PERIOD` within `hot_detail_ms`, and 30s system-only points older than
+/// `hot_detail_ms` up to `retention_ms`.
+fn compact_memory_with(
+    records: &mut VecDeque<Record>,
+    time: u64,
+    hot_detail_ms: u64,
+    retention_ms: u64,
+) {
+    let cutoff = time.saturating_sub(retention_ms);
     while records.front().is_some_and(|r| r.time < cutoff) {
         records.pop_front();
     }
-    let recent = time.saturating_sub(DETAIL);
+    let recent = time.saturating_sub(hot_detail_ms);
     let mut bucket = None;
     let mut process_bucket = None;
     records.retain_mut(|r| {
@@ -695,14 +1019,14 @@ fn compact_memory(records: &mut VecDeque<Record>, time: u64) {
     }
 }
 
-/// Compacts on-disk history: keeps every sample within `DETAIL`, and older than `DETAIL` keeps
-/// one system point per 30s and one process snapshot per 60s.
-fn compact_disk(records: &mut VecDeque<Record>, time: u64) {
-    let cutoff = time.saturating_sub(RETENTION);
+/// Compacts on-disk history: keeps every sample within `detail_ms`, and older than `detail_ms`
+/// keeps one system point per 30s and one process snapshot per 60s up to `retention_ms`.
+fn compact_disk_with(records: &mut VecDeque<Record>, time: u64, detail_ms: u64, retention_ms: u64) {
+    let cutoff = time.saturating_sub(retention_ms);
     while records.front().is_some_and(|r| r.time < cutoff) {
         records.pop_front();
     }
-    let recent = time.saturating_sub(DETAIL);
+    let recent = time.saturating_sub(detail_ms);
     let mut bucket = None;
     let mut process_bucket = None;
     records.retain_mut(|r| {
@@ -728,7 +1052,12 @@ fn compact_disk(records: &mut VecDeque<Record>, time: u64) {
     });
 }
 
+#[cfg(test)]
 fn compact_hour(dir: &Path, hour: u64, time: u64) -> std::io::Result<()> {
+    compact_hour_with(dir, hour, time, RETENTION)
+}
+
+fn compact_hour_with(dir: &Path, hour: u64, time: u64, retention_ms: u64) -> std::io::Result<()> {
     let path = dir.join(format!("{hour}.jsonl"));
     let Ok(file) = File::open(&path) else {
         return Ok(());
@@ -740,12 +1069,12 @@ fn compact_hour(dir: &Path, hour: u64, time: u64) -> std::io::Result<()> {
             records.push_back(record);
             since_compact += 1;
             if since_compact >= 512 {
-                compact_disk(&mut records, time);
+                compact_disk_with(&mut records, time, DETAIL, retention_ms);
                 since_compact = 0;
             }
         }
     }
-    compact_disk(&mut records, time);
+    compact_disk_with(&mut records, time, DETAIL, retention_ms);
     let tmp = dir.join(format!(".{hour}.{}.tmp", std::process::id()));
     let result = (|| {
         let mut file = OpenOptions::new()
@@ -1077,6 +1406,8 @@ pub fn query_processes_with_disk(
 pub struct History {
     pub records: VecDeque<Record>,
     pub catalog: BTreeSet<Metric>,
+    config: HistoryRecordConfig,
+    retention_ms: Arc<AtomicU64>,
     dir: Option<PathBuf>,
     interner: NameInterner,
     writer: Option<SyncSender<Record>>,
@@ -1087,24 +1418,32 @@ pub struct History {
 
 impl History {
     pub fn new() -> Self {
+        let config = HistoryRecordConfig::default();
+        let hot_detail_ms = config.hot_detail_ms;
+        let retention_ms = Arc::new(AtomicU64::new(config.retention_ms));
+        let bg_retention_ms = Arc::clone(&retention_ms);
         let (send, receive) = mpsc::sync_channel::<Record>(32);
         let (loaded, initial) = mpsc::channel();
         let dir = directory();
         let bg_dir = dir.clone();
         std::thread::spawn(move || {
             let time = now();
-            let records = bg_dir.as_ref().map_or_else(Vec::new, |d| load(d, time));
+            let initial_retention = bg_retention_ms.load(Ordering::Relaxed);
+            let records = bg_dir.as_ref().map_or_else(Vec::new, |d| {
+                load_with(d, time, hot_detail_ms, initial_retention)
+            });
             let _ = loaded.send(records);
             crate::memory_tuning::trim_now();
             if let Some(dir) = &bg_dir {
-                cleanup(dir, time);
-                let oldest_hour = time.saturating_sub(RETENTION) / HOUR;
+                let current_retention = bg_retention_ms.load(Ordering::Relaxed);
+                cleanup_with(dir, time, current_retention);
+                let oldest_hour = time.saturating_sub(current_retention) / HOUR;
                 let current_hour = time / HOUR;
                 for h in oldest_hour..current_hour {
                     let path = dir.join(format!("{h}.jsonl"));
                     if let Ok(file) = File::open(&path)
                         && BufReader::new(file).lines().take(141).count() > 140
-                        && let Err(err) = compact_hour(dir, h, time)
+                        && let Err(err) = compact_hour_with(dir, h, time, current_retention)
                     {
                         eprintln!("Unable to compact history: {err}");
                     }
@@ -1113,12 +1452,18 @@ impl History {
             let mut hour = time / HOUR;
             while let Ok(record) = receive.recv() {
                 if let Some(dir) = &bg_dir {
+                    let current_retention = bg_retention_ms.load(Ordering::Relaxed);
                     if record.time / HOUR != hour {
                         hour = record.time / HOUR;
-                        if let Err(err) = compact_hour(dir, hour.saturating_sub(1), record.time) {
+                        if let Err(err) = compact_hour_with(
+                            dir,
+                            hour.saturating_sub(1),
+                            record.time,
+                            current_retention,
+                        ) {
                             eprintln!("Unable to compact history: {err}");
                         }
-                        cleanup(dir, record.time);
+                        cleanup_with(dir, record.time, current_retention);
                     }
                     if let Err(err) = append(dir, &record) {
                         eprintln!("Unable to save history: {err}");
@@ -1129,12 +1474,52 @@ impl History {
         Self {
             records: VecDeque::new(),
             catalog: BTreeSet::new(),
+            config,
+            retention_ms,
             dir,
             interner: NameInterner::default(),
             writer: Some(send),
             initial,
             last_saved: None,
             last_compact: 0,
+        }
+    }
+
+    #[cfg(test)]
+    fn new_in_memory() -> Self {
+        let (_loaded, initial) = mpsc::channel();
+        let config = HistoryRecordConfig::default();
+        let retention_ms = Arc::new(AtomicU64::new(config.retention_ms));
+        Self {
+            records: VecDeque::new(),
+            catalog: BTreeSet::new(),
+            config,
+            retention_ms,
+            dir: None,
+            interner: NameInterner::default(),
+            writer: None,
+            initial,
+            last_saved: None,
+            last_compact: 0,
+        }
+    }
+
+    pub fn config(&self) -> &HistoryRecordConfig {
+        &self.config
+    }
+
+    // Kept for the upcoming configurable History settings ("数据与历史") UI.
+    #[allow(dead_code)]
+    pub fn set_config(&mut self, cfg: HistoryRecordConfig) {
+        self.retention_ms.store(cfg.retention_ms, Ordering::Relaxed);
+        self.config = cfg;
+        if let Some(last_time) = self.records.back().map(|r| r.time) {
+            compact_memory_with(
+                &mut self.records,
+                last_time,
+                self.config.hot_detail_ms,
+                self.config.retention_ms,
+            );
         }
     }
 
@@ -1176,7 +1561,15 @@ impl History {
                     .flat_map(|r| r.metrics.iter().map(|(k, _)| k.clone())),
             );
             self.records = merged.into();
-            compact_memory(&mut self.records, record.time);
+            compact_memory_with(
+                &mut self.records,
+                record.time,
+                self.config.hot_detail_ms,
+                self.config.retention_ms,
+            );
+        }
+        if !self.config.enabled {
+            return;
         }
         self.interner.intern_record(&mut record);
         let due = self
@@ -1199,7 +1592,12 @@ impl History {
             self.records.push_back(record);
         }
         if time < self.last_compact || time - self.last_compact >= 30 * SECOND {
-            compact_memory(&mut self.records, time);
+            compact_memory_with(
+                &mut self.records,
+                time,
+                self.config.hot_detail_ms,
+                self.config.retention_ms,
+            );
             self.last_compact = time;
         }
     }
@@ -2004,5 +2402,475 @@ mod process_tests {
         assert_eq!(extract_json_time(r#"{"time":12.5}"#), None);
         assert_eq!(extract_json_time(r#"{"time":"123"}"#), None);
         assert_eq!(extract_json_time("bad"), None);
+    }
+
+    fn rich_sample() -> Sample {
+        let mut s = Sample::default();
+        s.cpu = Some(35.0);
+        s.kernel = Some(12.0);
+        s.memory_kib = 2048;
+        s.memory.committed = Some(4096);
+        s.memory.cached = 1024;
+        s.memory.reclaim = 256;
+        s.memory.unreclaim = 128;
+        s.rates = [Some(1000.0), Some(2000.0), Some(300.0), Some(400.0)];
+        s.hw.busy = Some(25.0);
+        s.hw.handles = "1234".to_owned();
+        s.hw.telemetry.power[0] = Some(45.0);
+        s.hw.telemetry.sensors.push(("Package".to_owned(), 62.0));
+        s.hw.telemetry.logical.insert(
+            0,
+            crate::cpu::Thread {
+                mhz: Some(3600.0),
+                ..Default::default()
+            },
+        );
+        let mut disk = crate::disk::Disk::default();
+        disk.model = "TestSSD".to_owned();
+        disk.temp = Some(41.0);
+        disk.point = crate::disk::Point {
+            read: Some(100.0),
+            write: Some(200.0),
+            active: Some(10.0),
+            response: Some(0.5),
+        };
+        s.hw.disks.insert("nvme0n1".to_owned(), disk);
+        let mut nic = crate::network::Adapter::default();
+        nic.name = "eth0".to_owned();
+        nic.point = crate::network::Point {
+            rx: Some(300.0),
+            tx: Some(400.0),
+        };
+        s.hw.nics.push(nic);
+        let mut proc_row = row(10, "worker", Some(15.0), Some(1024));
+        proc_row.gpu = Some(8.0);
+        proc_row.io = [Some(50.0), Some(75.0), Some(125.0)];
+        proc_row.threads = Some(4);
+        proc_row.fds = Some(32);
+        s.rows.push(proc_row);
+        s
+    }
+
+    #[test]
+    fn config_toggles_suppress_only_targeted_metrics_and_preserve_totals() {
+        let s = rich_sample();
+        let disk_dev = "TestSSD · nvme0n1";
+        let gpu_dev = "TestGPU · gpu0";
+
+        let disabled = HistoryRecordConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let empty = Record::from_sample_with_config(&s, 1000, true, &disabled);
+        assert!(empty.metrics.is_empty());
+        assert!(empty.processes.is_empty());
+
+        let totals_only = HistoryRecordConfig {
+            enabled: true,
+            processor_details: false,
+            sensors: false,
+            memory_details: false,
+            system_counts: false,
+            per_disk: false,
+            per_nic: false,
+            per_gpu: false,
+            battery_details: false,
+            process_disk_io: false,
+            process_gpu_and_counts: false,
+            max_processes_per_frame: Some(20),
+            hot_detail_ms: 300 * SECOND,
+            retention_ms: RETENTION,
+        };
+        let mut r = Record::from_sample_with_config(&s, 1000, true, &totals_only);
+        record_gpu_metrics(
+            gpu_dev,
+            Some(25.0),
+            Some(512 * 1024 * 1024),
+            Some(64 * 1024 * 1024),
+            Some(55.0),
+            Some(90.0),
+            Some(1800.0),
+            Some(1500),
+            Some(950),
+            &totals_only,
+            &mut r.metrics,
+        );
+        // System totals remain present.
+        assert_eq!(
+            r.value(&Metric::new(Group::Cpu, Kind::Usage, "")),
+            Some(35.0)
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::Memory, Kind::Used, "")),
+            Some(2048.0 * 1024.0)
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::Disk, Kind::Traffic, "")),
+            Some(3000.0)
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::Network, Kind::Traffic, "")),
+            Some(700.0)
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::Gpu, Kind::Usage, "")),
+            Some(25.0)
+        );
+
+        // Targeted category metrics are suppressed.
+        assert_eq!(r.value(&Metric::new(Group::Cpu, Kind::Kernel, "")), None);
+        assert_eq!(r.value(&Metric::new(Group::Cpu, Kind::Frequency, "")), None);
+        assert_eq!(r.value(&Metric::new(Group::Cpu, Kind::Power, "")), None);
+        assert_eq!(
+            r.value(&Metric::new(Group::Cpu, Kind::Temperature, "")),
+            None
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::Memory, Kind::Committed, "")),
+            None
+        );
+        assert_eq!(r.value(&Metric::new(Group::Memory, Kind::Cached, "")), None);
+        assert_eq!(
+            r.value(&Metric::new(Group::Memory, Kind::Reclaim, "")),
+            None
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::Memory, Kind::Unreclaim, "")),
+            None
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::Disk, Kind::Read, disk_dev)),
+            None
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::Disk, Kind::Temperature, disk_dev)),
+            None
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::Network, Kind::Read, "eth0")),
+            None
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::Gpu, Kind::Usage, gpu_dev)),
+            None
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::Gpu, Kind::Temperature, gpu_dev)),
+            None
+        );
+        assert_eq!(r.value(&Metric::new(Group::Gpu, Kind::Fan, gpu_dev)), None);
+        assert_eq!(
+            r.value(&Metric::new(Group::Gpu, Kind::Voltage, gpu_dev)),
+            None
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::System, Kind::Processes, "")),
+            None
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::System, Kind::Threads, "")),
+            None
+        );
+        assert_eq!(
+            r.value(&Metric::new(Group::System, Kind::Handles, "")),
+            None
+        );
+
+        // Enabling only `sensors` restores temperatures and GPU sensors without per-disk I/O or per-GPU usage.
+        let sensors_only = HistoryRecordConfig {
+            sensors: true,
+            ..totals_only.clone()
+        };
+        let mut rs = Record::from_sample_with_config(&s, 1000, false, &sensors_only);
+        record_gpu_metrics(
+            gpu_dev,
+            Some(25.0),
+            Some(512 * 1024 * 1024),
+            Some(64 * 1024 * 1024),
+            Some(55.0),
+            Some(90.0),
+            Some(1800.0),
+            Some(1500),
+            Some(950),
+            &sensors_only,
+            &mut rs.metrics,
+        );
+        assert_eq!(
+            rs.value(&Metric::new(Group::Cpu, Kind::Temperature, "")),
+            Some(62.0)
+        );
+        assert_eq!(
+            rs.value(&Metric::new(Group::Disk, Kind::Temperature, disk_dev)),
+            Some(41.0)
+        );
+        assert_eq!(
+            rs.value(&Metric::new(Group::Gpu, Kind::Temperature, gpu_dev)),
+            Some(55.0)
+        );
+        assert_eq!(
+            rs.value(&Metric::new(Group::Gpu, Kind::Power, gpu_dev)),
+            Some(90.0)
+        );
+        assert_eq!(
+            rs.value(&Metric::new(Group::Gpu, Kind::Frequency, gpu_dev)),
+            Some(1800.0)
+        );
+        assert_eq!(
+            rs.value(&Metric::new(Group::Gpu, Kind::Fan, gpu_dev)),
+            Some(1500.0)
+        );
+        assert_eq!(
+            rs.value(&Metric::new(Group::Gpu, Kind::Voltage, gpu_dev)),
+            Some(0.95)
+        );
+        assert_eq!(
+            rs.value(&Metric::new(Group::Disk, Kind::Read, disk_dev)),
+            None
+        );
+        assert_eq!(
+            rs.value(&Metric::new(Group::Gpu, Kind::Usage, gpu_dev)),
+            None
+        );
+
+        let per_gpu_only = HistoryRecordConfig {
+            per_gpu: true,
+            ..totals_only
+        };
+        let mut rg = Record::from_sample_with_config(&s, 1000, false, &per_gpu_only);
+        record_gpu_metrics(
+            gpu_dev,
+            Some(25.0),
+            Some(512 * 1024 * 1024),
+            Some(64 * 1024 * 1024),
+            Some(55.0),
+            Some(90.0),
+            Some(1800.0),
+            Some(1500),
+            Some(950),
+            &per_gpu_only,
+            &mut rg.metrics,
+        );
+        assert_eq!(
+            rg.value(&Metric::new(Group::Gpu, Kind::Usage, gpu_dev)),
+            Some(25.0)
+        );
+        assert_eq!(
+            rg.value(&Metric::new(Group::Gpu, Kind::Dedicated, gpu_dev)),
+            Some((512 * 1024 * 1024) as f64)
+        );
+        assert_eq!(
+            rg.value(&Metric::new(Group::Gpu, Kind::Shared, gpu_dev)),
+            Some((64 * 1024 * 1024) as f64)
+        );
+        assert_eq!(
+            rg.value(&Metric::new(Group::Gpu, Kind::Temperature, gpu_dev)),
+            None
+        );
+    }
+
+    #[test]
+    fn config_process_field_toggles_clear_io_gpu_and_counts() {
+        let s = rich_sample();
+
+        let no_io = HistoryRecordConfig {
+            process_disk_io: false,
+            ..Default::default()
+        };
+        let r_no_io = Record::from_sample_with_config(&s, 1000, true, &no_io);
+        assert_eq!(r_no_io.processes.len(), 1);
+        assert_eq!(r_no_io.processes[0].io, [None, None, None]);
+        assert_eq!(r_no_io.processes[0].gpu, Some(8.0));
+        assert_eq!(r_no_io.processes[0].threads, Some(4));
+        assert_eq!(r_no_io.processes[0].handles, Some(32));
+
+        let no_gpu_counts = HistoryRecordConfig {
+            process_gpu_and_counts: false,
+            ..Default::default()
+        };
+        let r_no_gpu = Record::from_sample_with_config(&s, 1000, true, &no_gpu_counts);
+        assert_eq!(r_no_gpu.processes.len(), 1);
+        assert_eq!(
+            r_no_gpu.processes[0].io,
+            [Some(50.0), Some(75.0), Some(125.0)]
+        );
+        assert_eq!(r_no_gpu.processes[0].gpu, None);
+        assert_eq!(r_no_gpu.processes[0].threads, None);
+        assert_eq!(r_no_gpu.processes[0].handles, None);
+    }
+
+    #[test]
+    fn config_max_processes_per_frame_captures_top_cpu_rss_io_gpu_and_unlimited() {
+        let mut s = Sample::default();
+        for i in 1..=30u32 {
+            let mut r = row(
+                i,
+                &format!("mid-{i}"),
+                Some(10.0 - i as f64 * 0.1),
+                Some(5000 - i as u64 * 10),
+            );
+            r.io = [Some(10.0), Some(10.0), Some(20.0)];
+            r.gpu = Some(1.0);
+            s.rows.push(r);
+        }
+        // Four distinct specialists that would be missed by a single-dimension sort.
+        let cpu_hog = row(101, "cpu-hog", Some(99.0), Some(10));
+        let rss_hog = row(102, "rss-hog", Some(0.1), Some(999_999));
+        let mut io_hog = row(103, "io-hog", Some(0.1), Some(10));
+        io_hog.io = [Some(500_000.0), Some(500_000.0), Some(1_000_000.0)];
+        let mut gpu_hog = row(104, "gpu-hog", Some(0.1), Some(10));
+        gpu_hog.gpu = Some(98.0);
+        s.rows.extend([cpu_hog, rss_hog, io_hog, gpu_hog]);
+
+        let default_cfg = HistoryRecordConfig::default();
+        assert_eq!(default_cfg.max_processes_per_frame, Some(20));
+        assert_eq!(default_cfg.hot_detail_ms, 300 * SECOND);
+        assert_eq!(default_cfg.retention_ms, RETENTION);
+
+        let capped = Record::from_sample_with_config(&s, 1000, true, &default_cfg);
+        assert_eq!(capped.processes.len(), 20);
+        let pids: HashSet<u32> = capped.processes.iter().map(|p| p.pid).collect();
+        assert!(pids.contains(&101), "missing top CPU process");
+        assert!(pids.contains(&102), "missing top RSS process");
+        assert!(pids.contains(&103), "missing top I/O process");
+        assert!(pids.contains(&104), "missing top GPU process");
+
+        let unlimited = HistoryRecordConfig {
+            max_processes_per_frame: None,
+            ..default_cfg
+        };
+        let all = Record::from_sample_with_config(&s, 1000, true, &unlimited);
+        assert_eq!(all.processes.len(), 34);
+    }
+
+    #[test]
+    fn history_respects_enabled_toggle_and_hot_detail_ms() {
+        let mut history = History::new_in_memory();
+        assert_eq!(history.config().hot_detail_ms, 300 * SECOND);
+
+        let make_rec = |time: u64| Record {
+            time,
+            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 1.0)],
+            processes: Vec::new(),
+        };
+
+        for sec in 0..=420u64 {
+            let mut rec = make_rec(sec * SECOND);
+            rec.processes.push(process(1, 1, Some(10.0)));
+            history.record(rec);
+        }
+        // Only the latest 300s hot window retains process lists after compaction.
+        let latest = 420 * SECOND;
+        assert!(
+            history
+                .records
+                .iter()
+                .filter(|r| r.time < latest - 300 * SECOND)
+                .all(|r| r.processes.is_empty())
+        );
+
+        let count_before_disable = history.records.len();
+        history.set_config(HistoryRecordConfig {
+            enabled: false,
+            hot_detail_ms: 60 * SECOND,
+            ..HistoryRecordConfig::default()
+        });
+        assert!(!history.config().enabled);
+        assert!(
+            history
+                .records
+                .iter()
+                .filter(|r| r.time < latest - 60 * SECOND)
+                .all(|r| r.processes.is_empty())
+        );
+        let count_after_compact = history.records.len();
+        assert!(count_after_compact <= count_before_disable);
+
+        history.record(make_rec(401 * SECOND));
+        assert_eq!(history.records.len(), count_after_compact);
+    }
+
+    #[test]
+    fn history_drains_initial_records_even_when_disabled() {
+        let (loaded_tx, initial_rx) = mpsc::channel();
+        let make_rec = |time: u64| Record {
+            time,
+            metrics: vec![(Metric::new(Group::Cpu, Kind::Usage, ""), 12.0)],
+            processes: Vec::new(),
+        };
+        loaded_tx.send(vec![make_rec(10 * SECOND)]).unwrap();
+
+        let config = HistoryRecordConfig {
+            enabled: false,
+            retention_ms: 48 * HOUR,
+            ..HistoryRecordConfig::default()
+        };
+        let retention_ms = Arc::new(AtomicU64::new(config.retention_ms));
+        let mut history = History {
+            records: VecDeque::new(),
+            catalog: BTreeSet::new(),
+            config,
+            retention_ms,
+            dir: None,
+            interner: NameInterner::default(),
+            writer: None,
+            initial: initial_rx,
+            last_saved: None,
+            last_compact: 0,
+        };
+
+        // Calling record() while disabled still merges initial disk records,
+        // without appending the new disabled sample.
+        history.record(make_rec(20 * SECOND));
+        assert_eq!(history.records.len(), 1);
+        assert_eq!(history.records[0].time, 10 * SECOND);
+        assert_eq!(history.retention_ms.load(Ordering::Relaxed), 48 * HOUR);
+
+        history.set_config(HistoryRecordConfig {
+            retention_ms: 72 * HOUR,
+            ..history.config().clone()
+        });
+        assert_eq!(history.retention_ms.load(Ordering::Relaxed), 72 * HOUR);
+    }
+
+    #[test]
+    fn select_top_processes_respects_io_and_gpu_toggles() {
+        let mut s = Sample::default();
+        // 25 ordinary processes with positive CPU & RSS, zero IO & GPU.
+        for i in 1..=25u32 {
+            s.rows.push(row(
+                i,
+                &format!("normal-{i}"),
+                Some(30.0 - i as f64),
+                Some(20_000 - i as u64 * 100),
+            ));
+        }
+        // An IO-only specialist and a GPU-only specialist (tiny RSS, zero CPU).
+        let mut io_only = row(201, "io-only", Some(0.0), Some(1));
+        io_only.io = [Some(100_000.0), Some(100_000.0), Some(200_000.0)];
+        let mut gpu_only = row(202, "gpu-only", Some(0.0), Some(1));
+        gpu_only.gpu = Some(95.0);
+        s.rows.extend([io_only, gpu_only]);
+
+        let no_io_gpu = HistoryRecordConfig {
+            process_disk_io: false,
+            process_gpu_and_counts: false,
+            max_processes_per_frame: Some(20),
+            ..HistoryRecordConfig::default()
+        };
+        let rec_no_io_gpu = Record::from_sample_with_config(&s, 1000, true, &no_io_gpu);
+        let pids_disabled: HashSet<u32> = rec_no_io_gpu.processes.iter().map(|p| p.pid).collect();
+        assert!(!pids_disabled.contains(&201));
+        assert!(!pids_disabled.contains(&202));
+
+        let with_io_gpu = HistoryRecordConfig {
+            process_disk_io: true,
+            process_gpu_and_counts: true,
+            max_processes_per_frame: Some(20),
+            ..HistoryRecordConfig::default()
+        };
+        let rec_with_io_gpu = Record::from_sample_with_config(&s, 1000, true, &with_io_gpu);
+        let pids_enabled: HashSet<u32> = rec_with_io_gpu.processes.iter().map(|p| p.pid).collect();
+        assert!(pids_enabled.contains(&201));
+        assert!(pids_enabled.contains(&202));
     }
 }

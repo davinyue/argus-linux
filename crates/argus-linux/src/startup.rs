@@ -399,6 +399,16 @@ impl StartupCollector {
         self.last_snapshot = Some((Instant::now(), snapshot.clone()));
         snapshot
     }
+
+    /// Clears cached publisher lookups, snapshot cache, and user timer state to release heap memory.
+    pub fn clear_caches(&mut self) {
+        self.publisher_cache.clear();
+        self.publisher_cache.shrink_to_fit();
+        self.last_snapshot = None;
+        self.user_timer_retry_after = None;
+        self.last_user_timers.clear();
+        self.last_user_timers.shrink_to_fit();
+    }
 }
 
 pub fn open_startup_location(path: &str) -> Result<(), ActionError> {
@@ -4664,5 +4674,54 @@ base-tool\tBase Team <base@example.org>
         );
         assert_eq!(valid_in_mem.note("autostart:user:b.desktop"), None);
         assert_eq!(valid_in_mem.rev(), 0);
+    }
+
+    #[test]
+    fn startup_collector_clear_caches_empties_all_cached_state() {
+        let mut collector = StartupCollector::new();
+        collector
+            .publisher_cache
+            .insert("/usr/bin/demo".to_owned(), Some("Demo Org".to_owned()));
+        let item = StartupItem {
+            id: "timer:user:demo.timer".to_owned(),
+            name: "Demo".to_owned(),
+            entry: "demo.timer".to_owned(),
+            publisher: None,
+            enabled: true,
+            blocked: None,
+            location: StartupLocation::UserTimer,
+            command: "/usr/bin/demo".to_owned(),
+            exec_path: Some("/usr/bin/demo".to_owned()),
+            exists: true,
+            file_location: None,
+            icon_key: None,
+            deletable: false,
+            delete_target: None,
+            toggle_target: ToggleTarget::Timer {
+                scope: ServiceScope::User,
+                unit: "demo.timer".to_owned(),
+                unit_file_state: "enabled".to_owned(),
+                is_static: false,
+            },
+        };
+        collector.last_user_timers.push(item.clone());
+        collector.user_timer_retry_after = Some(Instant::now());
+        collector.last_snapshot = Some((
+            Instant::now(),
+            StartupSnapshot {
+                items: vec![item],
+                enabled: 1,
+                total: 1,
+                loaded: true,
+                error: None,
+            },
+        ));
+
+        collector.clear_caches();
+
+        assert!(collector.publisher_cache.is_empty());
+        assert!(collector.last_snapshot.is_none());
+        assert!(collector.user_timer_retry_after.is_none());
+        assert!(collector.last_user_timers.is_empty());
     }
 }
