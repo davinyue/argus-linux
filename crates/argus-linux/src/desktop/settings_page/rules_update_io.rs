@@ -7,7 +7,7 @@ use crate::rules::{ProcessPriority, ProcessRule, count_matching_processes};
 use crate::updater::{
     AUTO_CHECK_INTERVAL_SECS, DownloadRoute, GITHUB_REPO_URL, MirrorProxy, ReleaseInfo,
     ReleaseNotesDocument, UpdateChannel, UpdateCheckOutcome, check_for_updates,
-    current_version_release_notes, download_and_verify_release, format_check_time, now_unix_secs,
+    download_and_verify_release, fetch_version_release, format_check_time, now_unix_secs,
     open_external_url, parse_release_notes_markdown, send_desktop_notification, today_local_date,
 };
 use std::path::PathBuf;
@@ -16,13 +16,32 @@ use std::path::PathBuf;
 pub(in super::super) struct ReleaseNotesModalState {
     pub(super) doc: ReleaseNotesDocument,
     pub(super) scroll: gpui::ScrollHandle,
+    request_id: Option<u64>,
+    fetch_failed: bool,
 }
 
 impl ReleaseNotesModalState {
-    pub(in super::super) fn current() -> Self {
+    pub(in super::super) fn loading(request_id: u64) -> Self {
+        Self::message("releaseNotesLoading", Some(request_id), false)
+    }
+
+    fn message(key: &str, request_id: Option<u64>, fetch_failed: bool) -> Self {
+        let version = env!("CARGO_PKG_VERSION").to_owned();
         Self {
-            doc: current_version_release_notes(),
+            doc: ReleaseNotesDocument {
+                html_url: format!(
+                    "{}/tag/linux-v{version}",
+                    crate::updater::GITHUB_RELEASES_URL
+                ),
+                version,
+                date: String::new(),
+                summary: tr(key).to_owned(),
+                features: Vec::new(),
+                fixes: Vec::new(),
+            },
             scroll: gpui::ScrollHandle::new(),
+            request_id,
+            fetch_failed,
         }
     }
 
@@ -47,6 +66,8 @@ impl ReleaseNotesModalState {
         Self {
             doc,
             scroll: gpui::ScrollHandle::new(),
+            request_id: None,
+            fetch_failed: false,
         }
     }
 }
@@ -62,7 +83,7 @@ pub(in super::super) struct UpdateRuntimeState {
     pub(in super::super) checking: bool,
     pub(in super::super) downloading: bool,
     pub(in super::super) available: Option<ReleaseInfo>,
-    pub(in super::super) current_remote: Option<ReleaseInfo>,
+    notes_request_id: u64,
     pub(in super::super) downloaded: Option<(PathBuf, bool)>,
     pub(in super::super) error: Option<String>,
 }
@@ -217,7 +238,7 @@ impl Monitor {
                 next.update.last_seen_version = Some(cur_ver.to_owned());
                 settings_changed = true;
                 if self.app_settings.update.show_release_notes {
-                    self.settings_ui.release_notes_modal = Some(ReleaseNotesModalState::current());
+                    self.open_current_release_notes(cx);
                 } else {
                     self.show_toast(
                         tr("updatedToVersionToast").replace("{version}", cur_ver),
@@ -257,6 +278,64 @@ impl Monitor {
                 self.start_update_check(true, cx);
             }
         }
+    }
+
+    pub(in super::super) fn open_current_release_notes(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.settings_ui.update_state;
+        state.notes_request_id = state.notes_request_id.wrapping_add(1);
+        let request_id = state.notes_request_id;
+        self.settings_ui.release_notes_modal = Some(ReleaseNotesModalState::loading(request_id));
+        let route = self.app_settings.update.download_route;
+        let mirror = self.app_settings.update.mirror;
+        cx.notify();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch_version_release(
+                env!("CARGO_PKG_VERSION"),
+                route,
+                mirror,
+            ));
+        });
+        cx.spawn(async move |view, cx| {
+            let result = loop {
+                match rx.try_recv() {
+                    Ok(result) => break result,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(80))
+                            .await;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        break Err("Release notes worker terminated".into());
+                    }
+                }
+            };
+            let _ = view.update(cx, |this, cx| {
+                if this
+                    .settings_ui
+                    .release_notes_modal
+                    .as_ref()
+                    .and_then(|m| m.request_id)
+                    != Some(request_id)
+                {
+                    return;
+                }
+                let modal = match result {
+                    Ok(release) => ReleaseNotesModalState::from_release(&release),
+                    Err(error) => {
+                        crate::logging::warn(
+                            "updater",
+                            &format!("release notes fetch failed: {error}"),
+                        );
+                        ReleaseNotesModalState::message("releaseNotesFetchFailed", None, true)
+                    }
+                };
+                this.settings_ui.release_notes_modal = Some(modal);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(in super::super) fn start_update_check(&mut self, silent: bool, cx: &mut Context<Self>) {
@@ -299,11 +378,10 @@ impl Monitor {
                     Ok(UpdateCheckOutcome::UpToDate {
                         checked_at,
                         source,
-                        current_release,
+                        current_release: _,
                     }) => {
                         this.settings_ui.update_state.available = None;
                         this.settings_ui.update_state.downloaded = None;
-                        this.settings_ui.update_state.current_remote = current_release;
                         this.settings_ui.update_state.error = None;
                         let mut next = this.app_settings.clone();
                         next.update.last_checked_at = Some(checked_at);
@@ -1119,16 +1197,7 @@ impl Monitor {
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_settings_anchored_overlay();
-                        let modal = this
-                            .settings_ui
-                            .update_state
-                            .current_remote
-                            .as_ref()
-                            .filter(|r| !r.body.trim().is_empty())
-                            .map(ReleaseNotesModalState::from_release)
-                            .unwrap_or_else(ReleaseNotesModalState::current);
-                        this.settings_ui.release_notes_modal = Some(modal);
-                        cx.notify();
+                        this.open_current_release_notes(cx);
                     })),
                 )
                 .child(
@@ -1816,6 +1885,23 @@ impl Monitor {
                                         let _ = open_external_url(&github_url);
                                     })),
                             )
+                            .when(modal.fetch_failed, |d| {
+                                d.child(
+                                    div()
+                                        .id("settings-release-notes-retry")
+                                        .px(spx(8.))
+                                        .py(spx(5.))
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .hover(move |h| h.bg(rgb(p.surface_hover)))
+                                        .text_size(fpx(12.5))
+                                        .text_color(rgb(p.ink))
+                                        .child(crate::i18n::get_str(LocaleFile::Common, "retry"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_current_release_notes(cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("settings-release-notes-close")

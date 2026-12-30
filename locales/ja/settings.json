@@ -392,6 +392,8 @@
   "releaseNotesFixes": "修正",
   "releaseNotesViewOnGitHub": "GitHub で見る",
   "releaseNotesEmptyRemote": "このバージョンの詳細な更新内容は公開されていません。GitHub でリリース詳細を確認してください。",
+  "releaseNotesLoading": "GitHub からリリースノートを取得中…",
+  "releaseNotesFetchFailed": "このバージョンのリリースノートを GitHub から取得できません。接続を確認するか、後でもう一度お試しください。",
   "importAndExport": "インポートとエクスポート",
   "configFile": "設定ファイル",
   "configFileHelp": "設定や表示の好みをファイルに書き出し、別の PC や再インストール後に取り込めます。インポート後に Argus は再起動します。",

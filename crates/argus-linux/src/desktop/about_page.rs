@@ -342,16 +342,7 @@ impl Monitor {
 
         let whats_new_btn = hero_btn("about-whats-new", tr("whatsNew"), None, false).on_click(
             cx.listener(|this, _, _, cx| {
-                let modal = this
-                    .settings_ui
-                    .update_state
-                    .current_remote
-                    .as_ref()
-                    .filter(|r| !r.body.trim().is_empty())
-                    .map(ReleaseNotesModalState::from_release)
-                    .unwrap_or_else(ReleaseNotesModalState::current);
-                this.settings_ui.release_notes_modal = Some(modal);
-                cx.notify();
+                this.open_current_release_notes(cx);
             }),
         );
 

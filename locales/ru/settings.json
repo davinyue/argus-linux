@@ -392,6 +392,8 @@
   "releaseNotesFixes": "Исправления",
   "releaseNotesViewOnGitHub": "Открыть на GitHub",
   "releaseNotesEmptyRemote": "Для этой версии нет подробного описания изменений. Полную информацию смотрите на GitHub.",
+  "releaseNotesLoading": "Получение описания версии с GitHub…",
+  "releaseNotesFetchFailed": "Не удалось получить описание этой версии с GitHub. Проверьте подключение или повторите попытку позже.",
   "importAndExport": "Импорт и экспорт",
   "configFile": "Файл конфигурации",
   "configFileHelp": "Экспортируйте настройки и параметры интерфейса в файл для резервной копии или переноса. После импорта Argus перезапустится.",

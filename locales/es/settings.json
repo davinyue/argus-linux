@@ -392,6 +392,8 @@
   "releaseNotesFixes": "Correcciones",
   "releaseNotesViewOnGitHub": "Ver en GitHub",
   "releaseNotesEmptyRemote": "No se publicaron notas detalladas para esta versión. Consulta la publicación completa en GitHub.",
+  "releaseNotesLoading": "Obteniendo las notas de GitHub…",
+  "releaseNotesFetchFailed": "No se pudieron obtener las notas de esta versión desde GitHub. Comprueba la conexión o inténtalo más tarde.",
   "importAndExport": "Importar y exportar",
   "configFile": "Archivo de configuración",
   "configFileHelp": "Exporta tus ajustes y preferencias a un archivo para respaldarlos o moverlos a otro equipo. Argus se reiniciará tras importar.",

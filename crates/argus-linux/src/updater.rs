@@ -337,7 +337,7 @@ struct GhRelease {
     tag_name: String,
     #[serde(default)]
     html_url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_release_body")]
     body: String,
     #[serde(default)]
     draft: bool,
@@ -347,6 +347,181 @@ struct GhRelease {
     published_at: String,
     #[serde(default)]
     assets: Vec<GhAsset>,
+}
+
+fn deserialize_release_body<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn parse_version_release(json: &str, version: &str) -> Result<ReleaseInfo, String> {
+    let release: GhRelease =
+        serde_json::from_str(json).map_err(|e| format!("Invalid GitHub release: {e}"))?;
+    let tag = format!("linux-v{version}");
+    if release.draft || release.tag_name != tag {
+        return Err("GitHub release does not match the requested version".into());
+    }
+    let (asset, checksums_url) = select_best_asset(&release.assets);
+    let url_prefix = format!("{GITHUB_RELEASES_URL}/tag/");
+    Ok(ReleaseInfo {
+        tag: tag.clone(),
+        version: version.to_owned(),
+        published_date: release
+            .published_at
+            .split('T')
+            .next()
+            .unwrap_or("")
+            .to_owned(),
+        html_url: if release.html_url.starts_with(&url_prefix) {
+            release.html_url
+        } else {
+            format!("{url_prefix}{tag}")
+        },
+        body: release.body,
+        prerelease: release.prerelease,
+        asset,
+        checksums_url,
+    })
+}
+
+fn release_compare_range(body: &str, tag: &str) -> Option<(String, String)> {
+    // GitHub sometimes publishes only a Full Changelog link when there are no PRs.
+    let mut lines = body.lines().map(str::trim).filter(|line| !line.is_empty());
+    let line = lines.next()?;
+    if lines.next().is_some() || !line.contains("Full Changelog") {
+        return None;
+    }
+    let url = line.split_whitespace().last()?;
+    let range = url.strip_prefix(&format!("{GITHUB_REPO_URL}/compare/"))?;
+    let (base, head) = range.split_once("...")?;
+    let valid_tag = |value: &str| {
+        value.starts_with("linux-v")
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+            && ReleaseVersion::parse(value).is_some()
+    };
+    (head == tag && valid_tag(base) && valid_tag(head)).then(|| (base.to_owned(), head.to_owned()))
+}
+
+#[derive(Deserialize)]
+struct ComparedCommit {
+    commit: ComparedCommitInfo,
+}
+
+#[derive(Deserialize)]
+struct ComparedCommitInfo {
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct ReleaseComparison {
+    total_commits: usize,
+    commits: Vec<ComparedCommit>,
+}
+
+fn format_compared_commits(commits: &[ComparedCommit]) -> String {
+    let mut features = Vec::new();
+    let mut fixes = Vec::new();
+    let mut changes = Vec::new();
+    for commit in commits {
+        let Some(subject) = commit
+            .commit
+            .message
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let kind = subject.split(['(', ':', '!']).next().unwrap_or("");
+        match kind {
+            "feat" => features.push(subject),
+            "fix" | "perf" => fixes.push(subject),
+            _ => changes.push(subject),
+        }
+    }
+    let mut sections = Vec::new();
+    for (heading, entries) in [
+        ("Features", features),
+        ("Fixes", fixes),
+        ("Changes", changes),
+    ] {
+        if !entries.is_empty() {
+            let lines = entries
+                .into_iter()
+                .map(|s| format!("- {s}"))
+                .collect::<Vec<_>>();
+            sections.push(format!("## {heading}\n{}", lines.join("\n")));
+        }
+    }
+    sections.join("\n\n")
+}
+
+fn enrich_link_only_release(release: &mut ReleaseInfo, route: DownloadRoute, mirror: MirrorProxy) {
+    let Some((base, head)) = release_compare_range(&release.body, &release.tag) else {
+        return;
+    };
+    let mut commits = Vec::new();
+    // Keep the original release link if the comparison cannot be fetched in full.
+    for page in 1..=10 {
+        let url = format!(
+            "https://api.github.com/repos/davinyue/argus-linux/compare/{base}...{head}?per_page=100&page={page}"
+        );
+        let comparison = candidate_download_urls(&url, route, mirror)
+            .into_iter()
+            .find_map(|(_, url)| {
+                http_get_text(&url, 12)
+                    .ok()
+                    .and_then(|body| serde_json::from_str::<ReleaseComparison>(&body).ok())
+            });
+        let Some(comparison) = comparison else { return };
+        let total = comparison.total_commits;
+        if total > 1000 || comparison.commits.is_empty() {
+            return;
+        }
+        commits.extend(comparison.commits);
+        if commits.len() >= total {
+            let notes = format_compared_commits(&commits);
+            if !notes.is_empty() {
+                release.body = notes;
+            }
+            return;
+        }
+    }
+}
+
+/// Fetch the installed version's release notes from GitHub using the configured route.
+pub fn fetch_version_release(
+    version: &str,
+    route: DownloadRoute,
+    mirror: MirrorProxy,
+) -> Result<ReleaseInfo, String> {
+    let version = ReleaseVersion::parse(version)
+        .ok_or_else(|| "Invalid release version".to_owned())?
+        .display_str();
+    let url =
+        format!("https://api.github.com/repos/davinyue/argus-linux/releases/tags/linux-v{version}");
+    let mut last_error = String::from("Unable to reach GitHub Releases");
+    for (source, url) in candidate_download_urls(&url, route, mirror) {
+        match http_get_text(&url, 12).and_then(|body| parse_version_release(&body, &version)) {
+            Ok(mut release) => {
+                enrich_link_only_release(&mut release, route, mirror);
+                return Ok(release);
+            }
+            Err(error) => {
+                // A GitHub 404 means this version has no published release.
+                if source == "GitHub" && error.contains("404") {
+                    return Err(error);
+                }
+                last_error = error;
+            }
+        }
+    }
+    Err(last_error)
 }
 
 fn current_deb_arch() -> &'static str {
@@ -668,8 +843,11 @@ pub fn check_for_updates(
     for (source, url) in attempts {
         match http_get_text(&url, 12) {
             Ok(body) => {
-                let (newer, current_release) =
+                let (mut newer, current_release) =
                     select_release_from_json(&body, current_version, channel)?;
+                if let Some(release) = &mut newer {
+                    enrich_link_only_release(release, route, mirror);
+                }
                 let checked_at = now_unix_secs();
                 return Ok(match newer {
                     Some(release) => UpdateCheckOutcome::Available {
@@ -1023,6 +1201,7 @@ pub fn parse_release_notes_markdown(
         Summary,
         Features,
         Fixes,
+        Changes,
     }
     let mut section = Section::Summary;
     let mut summary_lines = Vec::new();
@@ -1051,8 +1230,10 @@ pub fn parse_release_notes_markdown(
                 || h.contains("new")
             {
                 section = Section::Features;
-            } else if !summary_lines.is_empty() || !features.is_empty() {
-                section = Section::Fixes;
+            } else if h == "changes" || h == "变更" || h == "提交记录" || h == "commits" {
+                section = Section::Changes;
+            } else {
+                section = Section::Summary;
             }
             continue;
         }
@@ -1066,20 +1247,31 @@ pub fn parse_release_notes_markdown(
             match section {
                 Section::Features => features.push(card),
                 Section::Fixes => fixes.push(card),
+                Section::Changes => summary_lines.push(format!("• {item}")),
                 Section::Summary => features.push(card),
             }
             continue;
         }
 
-        if matches!(section, Section::Summary) {
-            summary_lines.push(strip_basic_markdown(line));
+        let text = strip_basic_markdown(line);
+        match section {
+            Section::Summary => summary_lines.push(text),
+            Section::Features => features.push(ReleaseNoteCard {
+                title: String::new(),
+                body: text,
+            }),
+            Section::Fixes => fixes.push(ReleaseNoteCard {
+                title: String::new(),
+                body: text,
+            }),
+            Section::Changes => summary_lines.push(text),
         }
     }
 
     ReleaseNotesDocument {
         version: version.to_owned(),
         date: date.to_owned(),
-        summary: summary_lines.join(" "),
+        summary: summary_lines.join("\n"),
         features,
         fixes,
         html_url: html_url.to_owned(),
@@ -1112,40 +1304,6 @@ fn split_markdown_item(item: &str) -> ReleaseNoteCard {
     }
 }
 
-/// Returns built-in structured release notes for the currently installed version.
-pub fn current_version_release_notes() -> ReleaseNotesDocument {
-    let version = env!("CARGO_PKG_VERSION").to_owned();
-    let is_zh = matches!(
-        crate::i18n::current_language(),
-        crate::i18n::ResolvedLanguage::ZhCn | crate::i18n::ResolvedLanguage::ZhTw
-    );
-    let url = format!("{GITHUB_RELEASES_URL}/tag/linux-v{version}");
-    let (summary, title, body) = if is_zh {
-        (
-            format!("v{version} 改善了 KDE X11 横向面板上任务栏监控的默认位置。"),
-            "缩小监控与系统托盘之间的空白",
-            "监控会随首个可见托盘图标的位置调整，保留手动偏移。无法识别图标时沿用原有估算方式。",
-        )
-    } else {
-        (
-            format!("v{version} improves default monitor placement on horizontal KDE X11 panels."),
-            "Reduced the gap between the monitor and the system tray",
-            "The monitor follows the first visible tray icon and keeps your manual offset. If detection fails, it uses the previous placement estimate.",
-        )
-    };
-    ReleaseNotesDocument {
-        version,
-        date: "2026-12-30".into(),
-        summary,
-        features: vec![],
-        fixes: vec![ReleaseNoteCard {
-            title: title.into(),
-            body: body.into(),
-        }],
-        html_url: url,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1162,6 +1320,66 @@ mod tests {
         assert_eq!(v1.display_str(), "0.0.3");
         assert_eq!(v2.display_str(), "0.0.4-beta.1");
         assert!(ReleaseVersion::parse("not-a-version").is_none());
+    }
+
+    #[test]
+    fn version_release_uses_only_matching_published_github_content() {
+        let json = r###"{"tag_name":"linux-v0.0.5","body":"## 修复\n- 修复拖动","published_at":"2026-12-30T10:00:00Z","html_url":"https://untrusted.example/release"}"###;
+        let release = parse_version_release(json, "0.0.5").unwrap();
+        assert_eq!(release.body, "## 修复\n- 修复拖动");
+        assert_eq!(release.published_date, "2026-12-30");
+        assert_eq!(
+            release.html_url,
+            format!("{GITHUB_RELEASES_URL}/tag/linux-v0.0.5")
+        );
+        assert!(parse_version_release(json, "0.0.4").is_err());
+        assert!(
+            parse_version_release(r#"{"tag_name":"linux-v0.0.5","draft":true}"#, "0.0.5").is_err()
+        );
+        assert!(
+            parse_version_release(r#"{"tag_name":"linux-v0.0.5","body":null}"#, "0.0.5")
+                .unwrap()
+                .body
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn link_only_release_can_use_github_comparison_commits() {
+        let body =
+            format!("**Full Changelog**: {GITHUB_REPO_URL}/compare/linux-v0.0.3...linux-v0.0.4");
+        assert_eq!(
+            release_compare_range(&body, "linux-v0.0.4"),
+            Some(("linux-v0.0.3".into(), "linux-v0.0.4".into()))
+        );
+        assert!(release_compare_range(&body, "linux-v0.0.5").is_none());
+        assert!(
+            release_compare_range(&format!("{body}\nDetailed notes"), "linux-v0.0.4").is_none()
+        );
+        assert!(
+            release_compare_range(
+                "**Full Changelog**: https://untrusted.example/compare/linux-v0.0.3...linux-v0.0.4",
+                "linux-v0.0.4"
+            )
+            .is_none()
+        );
+
+        let comparison: ReleaseComparison = serde_json::from_str(
+            r#"{
+            "total_commits":3,
+            "commits":[
+                {"commit":{"message":"feat(ui): add panel\nDetails"}},
+                {"commit":{"message":"fix: correct position"}},
+                {"commit":{"message":"docs: update guide"}}
+            ]
+        }"#,
+        )
+        .unwrap();
+        let notes = format_compared_commits(&comparison.commits);
+        let doc = parse_release_notes_markdown("0.0.4", "", &notes, GITHUB_RELEASES_URL);
+        assert_eq!(doc.features.len(), 1);
+        assert_eq!(doc.fixes.len(), 1);
+        assert!(doc.summary.contains("docs: update guide"));
     }
 
     #[test]

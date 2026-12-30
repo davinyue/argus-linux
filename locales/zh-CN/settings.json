@@ -392,6 +392,8 @@
   "releaseNotesFixes": "修复",
   "releaseNotesViewOnGitHub": "在 GitHub 上查看",
   "releaseNotesEmptyRemote": "该版本未提供详细更新说明，可前往 GitHub 查看完整发布信息。",
+  "releaseNotesLoading": "正在从 GitHub 获取更新说明…",
+  "releaseNotesFetchFailed": "无法从 GitHub 获取此版本的更新说明，请检查网络或稍后重试。",
   "importAndExport": "导入与导出",
   "configFile": "配置文件",
   "configFileHelp": "将设置与界面偏好导出为文件，可在其他电脑或重新安装后导入。导入后 Argus 将重新启动。",

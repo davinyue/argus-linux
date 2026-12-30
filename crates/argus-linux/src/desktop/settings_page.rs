@@ -5175,7 +5175,7 @@ mod tests {
         ui.shortcuts_modal = Some(ShortcutsModalState::new());
         ui.hotkey_recording = Some(HotkeyRecordingState::default());
         ui.clear_history_modal = true;
-        ui.release_notes_modal = Some(ReleaseNotesModalState::current());
+        ui.release_notes_modal = Some(ReleaseNotesModalState::loading(0));
         ui.rule_input_focused = true;
         assert!(ui.has_overlay());
         assert_eq!(

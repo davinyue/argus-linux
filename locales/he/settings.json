@@ -392,6 +392,8 @@
   "releaseNotesFixes": "תיקונים",
   "releaseNotesViewOnGitHub": "צפה ב-GitHub",
   "releaseNotesEmptyRemote": "לא פורסמו הערות גרסה מפורטות לגרסה זו. ניתן לצפות בפרסום המלא ב-GitHub.",
+  "releaseNotesLoading": "טוען את פרטי הגרסה מ-GitHub…",
+  "releaseNotesFetchFailed": "לא ניתן לקבל את פרטי הגרסה מ-GitHub. בדקו את החיבור או נסו שוב מאוחר יותר.",
   "importAndExport": "ייבוא וייצוא",
   "configFile": "קובץ תצורה",
   "configFileHelp": "ייצא את ההגדרות והעדפות הממשק לקובץ לצורך גיבוי או העברה למחשב אחר. Argus יופעל מחדש לאחר הייבוא.",

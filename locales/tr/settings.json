@@ -392,6 +392,8 @@
   "releaseNotesFixes": "Düzeltmeler",
   "releaseNotesViewOnGitHub": "GitHub'da görüntüle",
   "releaseNotesEmptyRemote": "Bu sürüm için ayrıntılı sürüm notu yayınlanmadı. Tam sürümü GitHub'da görüntüleyin.",
+  "releaseNotesLoading": "Sürüm notları GitHub’dan alınıyor…",
+  "releaseNotesFetchFailed": "Bu sürümün notları GitHub’dan alınamadı. Bağlantınızı kontrol edin veya daha sonra yeniden deneyin.",
   "importAndExport": "İçe ve Dışa Aktarma",
   "configFile": "Yapılandırma dosyası",
   "configFileHelp": "Ayarlarınızı ve arayüz tercihlerinizi yedeklemek veya başka bir bilgisayara taşımak için dosyaya aktarın. İçe aktarma sonrası Argus yeniden başlar.",
