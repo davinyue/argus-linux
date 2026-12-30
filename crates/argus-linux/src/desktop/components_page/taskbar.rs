@@ -3430,6 +3430,7 @@ pub(in crate::desktop) struct Taskbar {
     drag_start: Option<(f32, i16)>,
     drag_moved: bool,
     drag_offset: Option<i16>,
+    wayland: bool,
     active_hover: Option<HoverTarget>,
     detected_dark: Option<bool>,
     native: Option<NativeTaskbarX11>,
@@ -3872,15 +3873,19 @@ impl Taskbar {
         let Some((start_pos, base_offset)) = self.drag_start else {
             return;
         };
-        let Some((rx, ry)) = self
-            .native
-            .as_ref()
-            .and_then(|n| n.query_root_pointer(window.scale_factor()))
-        else {
-            return;
-        };
         let vertical = matches!(self.edge, Edge::Left | Edge::Right);
-        let cur = if vertical { ry } else { rx };
+        let cur = if self.wayland {
+            taskbar_pointer_axis(event.position, self.bar_bounds, vertical)
+        } else {
+            let Some((rx, ry)) = self
+                .native
+                .as_ref()
+                .and_then(|n| n.query_root_pointer(window.scale_factor()))
+            else {
+                return;
+            };
+            if vertical { ry } else { rx }
+        };
         let raw_delta = cur - start_pos;
         if !self.drag_moved && raw_delta.abs() < 5. {
             return;
@@ -4044,22 +4049,25 @@ impl Render for Taskbar {
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                     if let Some(m) = this.monitor.upgrade() {
                         cx.defer(move |cx| {
                             m.update(cx, |m, cx| m.close_taskbar_popup(cx));
                         });
                     }
-                    if this.native.is_none() {
-                        this.open_main(cx);
-                        return;
-                    }
-                    if let Some((rx, ry)) = this
-                        .native
-                        .as_ref()
-                        .and_then(|n| n.query_root_pointer(window.scale_factor()))
-                    {
-                        let axis_pos = if vertical { ry } else { rx };
+                    let axis_pos = if this.wayland {
+                        Some(taskbar_pointer_axis(
+                            event.position,
+                            this.bar_bounds,
+                            vertical,
+                        ))
+                    } else {
+                        this.native
+                            .as_ref()
+                            .and_then(|n| n.query_root_pointer(window.scale_factor()))
+                            .map(|(rx, ry)| if vertical { ry } else { rx })
+                    };
+                    if let Some(axis_pos) = axis_pos {
                         this.drag_start = Some((axis_pos, this.user_offset));
                         this.drag_moved = false;
                         this.drag_offset = None;
@@ -4483,7 +4491,6 @@ struct BarLayout {
     bar_count: usize,
     dimensions: (f32, f32),
     bounds: Bounds<Pixels>,
-    reserve: f32,
 }
 
 fn compute_bar_layout(
@@ -4550,10 +4557,10 @@ fn compute_bar_layout(
         bar_count,
         dimensions,
         bounds,
-        reserve,
     }
 }
 
+#[cfg(test)]
 fn screen_edge_inset(screen: &Screen, bounds: Bounds<Pixels>, edge: Edge) -> f32 {
     let left = f32::from(screen.area.origin.x);
     let top = f32::from(screen.area.origin.y);
@@ -4568,6 +4575,18 @@ fn screen_edge_inset(screen: &Screen, bounds: Bounds<Pixels>, edge: Edge) -> f32
         Edge::Right => right - x - f32::from(bounds.size.width),
     }
     .max(0.)
+}
+
+fn taskbar_pointer_axis(
+    position: gpui::Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    vertical: bool,
+) -> f32 {
+    if vertical {
+        f32::from(bounds.origin.y + position.y)
+    } else {
+        f32::from(bounds.origin.x + position.x)
+    }
 }
 
 fn hover_anchor_rect(
@@ -4706,52 +4725,20 @@ fn point_in_padded_bounds(pt: (f32, f32), bounds: Bounds<Pixels>, pad: f32) -> b
 }
 
 fn wayland_layer_options(
-    edge: Edge,
-    placement: TaskPlacement,
-    reserve: f32,
-    inset: f32,
+    screen: &Screen,
+    bounds: Bounds<Pixels>,
 ) -> gpui::layer_shell::LayerShellOptions {
     use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
-    let (anchor, margin) = match (edge, placement) {
-        (Edge::Bottom, TaskPlacement::Tray) => (
-            Anchor::BOTTOM | Anchor::RIGHT,
-            (px(0.), px(reserve), px(inset), px(0.)),
-        ),
-        (Edge::Bottom, TaskPlacement::Start) => (
-            Anchor::BOTTOM | Anchor::LEFT,
-            (px(0.), px(0.), px(inset), px(reserve)),
-        ),
-        (Edge::Top, TaskPlacement::Tray) => (
-            Anchor::TOP | Anchor::RIGHT,
-            (px(inset), px(reserve), px(0.), px(0.)),
-        ),
-        (Edge::Top, TaskPlacement::Start) => (
-            Anchor::TOP | Anchor::LEFT,
-            (px(inset), px(0.), px(0.), px(reserve)),
-        ),
-        (Edge::Left, TaskPlacement::Tray) => (
-            Anchor::LEFT | Anchor::BOTTOM,
-            (px(0.), px(0.), px(reserve), px(inset)),
-        ),
-        (Edge::Left, TaskPlacement::Start) => (
-            Anchor::LEFT | Anchor::TOP,
-            (px(reserve), px(0.), px(0.), px(inset)),
-        ),
-        (Edge::Right, TaskPlacement::Tray) => (
-            Anchor::RIGHT | Anchor::BOTTOM,
-            (px(0.), px(inset), px(reserve), px(0.)),
-        ),
-        (Edge::Right, TaskPlacement::Start) => (
-            Anchor::RIGHT | Anchor::TOP,
-            (px(reserve), px(inset), px(0.), px(0.)),
-        ),
-    };
+    // Top-left anchors allow the existing layer-shell position API to move the
+    // surface without destroying the pointer grab during a drag.
+    let x = bounds.origin.x - screen.area.origin.x;
+    let y = bounds.origin.y - screen.area.origin.y;
     LayerShellOptions {
         namespace: "argus-taskbar-monitor".into(),
         layer: Layer::Overlay,
-        anchor,
+        anchor: Anchor::TOP | Anchor::LEFT,
         exclusive_zone: Some(px(-1.)),
-        margin: Some(margin),
+        margin: Some((y, px(0.), px(0.), x)),
         keyboard_interactivity: KeyboardInteractivity::None,
         ..Default::default()
     }
@@ -5237,10 +5224,7 @@ impl Monitor {
         }
         self.components_ui.task_offset_preview = offset;
         cx.notify();
-        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-        if !wayland {
-            self.update_taskbar(cx);
-        }
+        self.update_taskbar(cx);
     }
 
     fn commit_taskbar_offset(&mut self, offset: i16, cx: &mut Context<Self>) {
@@ -5323,15 +5307,7 @@ impl Monitor {
         });
         let surface_key = if wayland {
             let layout = wayland_layout.as_ref().unwrap();
-            let inset = screen_edge_inset(&screen, layout.bounds, layout.edge);
-            serde_json::to_string(&(
-                &screen.key,
-                layout.edge,
-                s.placement,
-                (layout.reserve * 10.).round() as i32,
-                (inset * 10.).round() as i32,
-            ))
-            .unwrap_or_default()
+            serde_json::to_string(&(&screen.key, layout.edge, s.placement)).unwrap_or_default()
         } else {
             screen.key.clone()
         };
@@ -5449,8 +5425,16 @@ impl Monitor {
                             }
                         }
                     }
-                } else if bar.bar_bounds.size != layout.bounds.size {
-                    window.resize(layout.bounds.size);
+                } else {
+                    if bar.bar_bounds.origin != layout.bounds.origin {
+                        window.set_layer_shell_position(point(
+                            layout.bounds.origin.x - current_screen.area.origin.x,
+                            layout.bounds.origin.y - current_screen.area.origin.y,
+                        ));
+                    }
+                    if bar.bar_bounds.size != layout.bounds.size {
+                        window.resize(layout.bounds.size);
+                    }
                 }
                 bar.settings = layout.render_settings;
                 bar.items = layout.items;
@@ -5567,12 +5551,7 @@ impl Monitor {
             ..Default::default()
         };
         if wayland {
-            let mut layer = wayland_layer_options(
-                layout.edge,
-                s.placement,
-                layout.reserve,
-                screen_edge_inset(&screen, layout.bounds, layout.edge),
-            );
+            let mut layer = wayland_layer_options(&screen, layout.bounds);
             if is_kde_wayland() {
                 // KWin treats this scope as a dock, which survives Show Desktop.
                 layer.namespace = "dock".into();
@@ -5636,7 +5615,11 @@ impl Monitor {
                                 let _ = m.update(cx, |m, cx| m.update_taskbar(cx));
                             }
                             cx.background_executor()
-                                .timer(Duration::from_secs(if failures > 0 { 10 } else { 2 }))
+                                .timer(Duration::from_millis(if failures > 0 {
+                                    10_000
+                                } else {
+                                    500
+                                }))
                                 .await;
                         }
                     }))
@@ -5687,6 +5670,7 @@ impl Monitor {
                     drag_start: None,
                     drag_moved: false,
                     drag_offset: None,
+                    wayland,
                     active_hover: None,
                     detected_dark,
                     native,
@@ -5878,7 +5862,6 @@ mod tests {
             dark: None,
         };
         let layout = compute_bar_layout(&scr, &settings, &[], Some(panel), 10, None);
-        assert_eq!(layout.reserve, 633.);
         assert_eq!(layout.bounds.origin.x + layout.bounds.size.width, px(2287.));
     }
 
@@ -6140,71 +6123,22 @@ plugin=org.kde.plasma.digitalclock
     }
 
     #[test]
-    fn wayland_layer_options_uses_native_edge_anchors() {
+    fn wayland_layer_position_and_pointer_follow_screen_coordinates() {
         use gpui::layer_shell::Anchor;
-        let cases = [
-            (
-                Edge::Bottom,
-                TaskPlacement::Tray,
-                180.,
-                Anchor::BOTTOM | Anchor::RIGHT,
-                (0., 180., 0., 0.),
-            ),
-            (
-                Edge::Bottom,
-                TaskPlacement::Start,
-                20.,
-                Anchor::BOTTOM | Anchor::LEFT,
-                (0., 0., 0., 20.),
-            ),
-            (
-                Edge::Top,
-                TaskPlacement::Tray,
-                170.,
-                Anchor::TOP | Anchor::RIGHT,
-                (0., 170., 0., 0.),
-            ),
-            (
-                Edge::Top,
-                TaskPlacement::Start,
-                10.,
-                Anchor::TOP | Anchor::LEFT,
-                (0., 0., 0., 10.),
-            ),
-            (
-                Edge::Left,
-                TaskPlacement::Tray,
-                175.,
-                Anchor::LEFT | Anchor::BOTTOM,
-                (0., 0., 175., 0.),
-            ),
-            (
-                Edge::Left,
-                TaskPlacement::Start,
-                15.,
-                Anchor::LEFT | Anchor::TOP,
-                (15., 0., 0., 0.),
-            ),
-            (
-                Edge::Right,
-                TaskPlacement::Tray,
-                185.,
-                Anchor::RIGHT | Anchor::BOTTOM,
-                (0., 0., 185., 0.),
-            ),
-            (
-                Edge::Right,
-                TaskPlacement::Start,
-                25.,
-                Anchor::RIGHT | Anchor::TOP,
-                (25., 0., 0., 0.),
-            ),
-        ];
-        for (edge, place, reserve, expected_anchor, (t, r, b, l)) in cases {
-            let opts = wayland_layer_options(edge, place, reserve, 0.);
-            assert_eq!(opts.anchor, expected_anchor);
-            assert_eq!(opts.margin, Some((px(t), px(r), px(b), px(l))));
-        }
+        let screen = screen();
+        let bounds = Bounds::new(point(px(1120.), px(1020.)), size(px(200.), px(36.)));
+        let options = wayland_layer_options(&screen, bounds);
+        assert_eq!(options.anchor, Anchor::TOP | Anchor::LEFT);
+        assert_eq!(options.margin, Some((px(1020.), px(0.), px(0.), px(120.))));
+        let pointer = point(px(30.), px(10.));
+        assert_eq!(taskbar_pointer_axis(pointer, bounds, false), 1150.);
+        assert_eq!(taskbar_pointer_axis(pointer, bounds, true), 1030.);
+        let moved = Bounds::new(point(px(1140.), px(1020.)), bounds.size);
+        // Moving the surface under a stationary pointer must not change the drag coordinate.
+        assert_eq!(
+            taskbar_pointer_axis(point(px(10.), px(10.)), moved, false),
+            1150.
+        );
     }
 
     #[test]
