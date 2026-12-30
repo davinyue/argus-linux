@@ -1,6 +1,6 @@
 mod onboarding;
 
-use super::settings_page::{self, ReleaseNotesModalState, action_button};
+use super::settings_page::{self, ReleaseNotesModalState, UpdatePhase, action_button};
 use super::surface::glyph_colored;
 use super::theme::{fpx, mono_font, palette, spx, ui_scale};
 use super::*;
@@ -284,7 +284,7 @@ impl Monitor {
         let p = palette();
         let scale = ui_scale();
         let update_state = &self.settings_ui.update_state;
-        let update_busy = update_state.checking || update_state.downloading;
+        let update_busy = update_state.is_busy();
 
         let version_line = tr("versionChannel")
             .replace("{version}", env!("CARGO_PKG_VERSION"))
@@ -348,7 +348,7 @@ impl Monitor {
 
         let check_updates_btn = hero_btn(
             "about-check-updates",
-            if update_state.checking {
+            if update_state.phase == UpdatePhase::Checking {
                 tr("checkingUpdates")
             } else {
                 tr("checkUpdates")
@@ -371,100 +371,189 @@ impl Monitor {
 
         let update_status_row = if update_state.available.is_some()
             || update_state.downloaded.is_some()
+            || update_state.notice.is_some()
             || update_state.error.is_some()
-        {
-            let (status_text, is_err): (String, bool) = if let Some((ref path, verified)) =
-                update_state.downloaded
-            {
-                let msg = if verified {
-                    crate::settings::tr("updateDownloadedVerified")
-                } else {
-                    crate::settings::tr("updateDownloadedSaved")
-                };
-                (msg.replace("{path}", &path.to_string_lossy()), false)
-            } else if let Some(ref rel) = update_state.available {
-                (
-                    crate::settings::tr("updateAvailableTitle").replace("{version}", &rel.version),
+            || matches!(
+                update_state.phase,
+                UpdatePhase::Downloading | UpdatePhase::Installing | UpdatePhase::Restarting
+            ) {
+            let (status_text, is_err): (String, bool) = match update_state.phase {
+                UpdatePhase::Downloading => {
+                    (crate::settings::tr("updateDownloading").to_owned(), false)
+                }
+                UpdatePhase::Installing => (
+                    crate::settings::tr("updateInstallingHint").to_owned(),
                     false,
-                )
-            } else if let Some(ref err) = update_state.error {
-                (
-                    crate::settings::tr("updateErrorDetail").replace("{error}", err),
-                    true,
-                )
-            } else {
-                (String::new(), false)
+                ),
+                UpdatePhase::Restarting => {
+                    (crate::settings::tr("updateRestarting").to_owned(), false)
+                }
+                UpdatePhase::Idle | UpdatePhase::Checking => {
+                    if let Some(ref err) = update_state.error {
+                        (
+                            crate::settings::tr("updateErrorDetail").replace("{error}", err),
+                            true,
+                        )
+                    } else if let Some(ref notice) = update_state.notice {
+                        (notice.clone(), false)
+                    } else if let Some(ref dl) = update_state.downloaded
+                        && (!dl.supports_auto_install || !dl.verified)
+                    {
+                        let msg = if dl.verified {
+                            crate::settings::tr("updateDownloadedVerified")
+                        } else {
+                            crate::settings::tr("updateDownloadedSaved")
+                        };
+                        (msg.replace("{path}", &dl.path.to_string_lossy()), false)
+                    } else if let Some(ref rel) = update_state.available {
+                        (
+                            crate::settings::tr("updateAvailableTitle")
+                                .replace("{version}", &rel.version),
+                            false,
+                        )
+                    } else {
+                        (String::new(), false)
+                    }
+                }
             };
 
             let mut actions = horizontal().flex_shrink_0().gap(spx(8.)).items_center();
-            if let Some((ref path, _)) = update_state.downloaded {
-                let open_path = path.to_string_lossy().into_owned();
-                actions = actions.child(
-                    action_button(
-                        "about-update-open-dir",
-                        crate::settings::tr("updateOpenDownloadDir"),
-                        false,
-                        Some("folder"),
-                    )
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        let target = open_path.clone();
-                        cx.spawn(async move |view, cx| {
-                            let res = cx
-                                .background_executor()
-                                .spawn(async move { crate::services::open_file_location(&target) })
-                                .await;
-                            if let Err(err) = res {
-                                let _ = view.update(cx, |this, cx| {
-                                    crate::logging::warn(
-                                        "update",
-                                        &format!("failed to open download folder: {err}"),
-                                    );
-                                    this.show_toast(
-                                        crate::settings::tr("updateErrorDetail")
-                                            .replace("{error}", &err),
-                                        true,
-                                        cx,
-                                    );
-                                });
+            if let Some(ref rel) = update_state.available {
+                let auto_install = crate::updater::supports_deb_auto_install(rel);
+                let matching_dl = update_state
+                    .downloaded
+                    .as_ref()
+                    .filter(|dl| dl.version == rel.version);
+                let manual_only_downloaded =
+                    matching_dl.is_some_and(|dl| !dl.supports_auto_install || !dl.verified);
+
+                if !manual_only_downloaded {
+                    let rel_for_notes = rel.clone();
+                    actions = actions.child(
+                        action_button(
+                            "about-update-view-notes",
+                            crate::settings::tr("updateViewNewNotes"),
+                            update_state.phase == UpdatePhase::Restarting,
+                            None,
+                        )
+                        .when(
+                            update_state.phase != UpdatePhase::Restarting,
+                            |d| {
+                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.settings_ui.release_notes_modal =
+                                        Some(ReleaseNotesModalState::from_release(&rel_for_notes));
+                                    cx.notify();
+                                }))
+                            },
+                        ),
+                    );
+                }
+
+                if let Some(dl) = matching_dl {
+                    let open_path = dl.path.to_string_lossy().into_owned();
+                    actions = actions.child(
+                        action_button(
+                            "about-update-open-dir",
+                            crate::settings::tr("updateOpenDownloadDir"),
+                            update_busy,
+                            Some("folder"),
+                        )
+                        .when(!update_busy, |d| {
+                            d.on_click(cx.listener(move |_, _, _, cx| {
+                                let target = open_path.clone();
+                                cx.spawn(async move |view, cx| {
+                                    let res = cx
+                                        .background_executor()
+                                        .spawn(async move {
+                                            crate::services::open_file_location(&target)
+                                        })
+                                        .await;
+                                    if let Err(err) = res {
+                                        let _ = view.update(cx, |this, cx| {
+                                            crate::logging::warn(
+                                                "update",
+                                                &format!("failed to open download folder: {err}"),
+                                            );
+                                            this.show_toast(
+                                                crate::settings::tr("updateErrorDetail")
+                                                    .replace("{error}", &err),
+                                                true,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .detach();
+                            }))
+                        }),
+                    );
+                }
+
+                if rel.asset.is_some() && !manual_only_downloaded {
+                    let primary_label = match update_state.phase {
+                        UpdatePhase::Downloading => crate::settings::tr("updateDownloading"),
+                        UpdatePhase::Installing => crate::settings::tr("updateInstalling"),
+                        UpdatePhase::Restarting => crate::settings::tr("updateRestarting"),
+                        UpdatePhase::Idle | UpdatePhase::Checking => {
+                            if auto_install {
+                                crate::settings::tr("updateInstallNow")
+                            } else {
+                                crate::settings::tr("updateDownloadNow")
                             }
-                        })
-                        .detach();
-                    })),
-                );
-            } else if let Some(ref rel) = update_state.available {
-                let rel_for_notes = rel.clone();
-                actions = actions.child(
-                    action_button(
-                        "about-update-view-notes",
-                        crate::settings::tr("updateViewNewNotes"),
-                        false,
-                        None,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings_ui.release_notes_modal =
-                            Some(ReleaseNotesModalState::from_release(&rel_for_notes));
-                        cx.notify();
-                    })),
-                );
-                if rel.asset.is_some() {
+                        }
+                    };
                     actions = actions.child(
                         action_button(
                             "about-update-download",
-                            if update_state.downloading {
-                                crate::settings::tr("updateDownloading")
-                            } else {
-                                crate::settings::tr("updateDownloadNow")
-                            },
+                            primary_label,
                             update_busy,
                             Some("download"),
                         )
                         .when(!update_busy, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| {
-                                this.start_update_download(cx);
+                                this.start_update_action(cx);
                             }))
                         }),
                     );
                 }
+            } else if let Some(ref dl) = update_state.downloaded {
+                let open_path = dl.path.to_string_lossy().into_owned();
+                actions = actions.child(
+                    action_button(
+                        "about-update-open-dir",
+                        crate::settings::tr("updateOpenDownloadDir"),
+                        update_busy,
+                        Some("folder"),
+                    )
+                    .when(!update_busy, |d| {
+                        d.on_click(cx.listener(move |_, _, _, cx| {
+                            let target = open_path.clone();
+                            cx.spawn(async move |view, cx| {
+                                let res = cx
+                                    .background_executor()
+                                    .spawn(
+                                        async move { crate::services::open_file_location(&target) },
+                                    )
+                                    .await;
+                                if let Err(err) = res {
+                                    let _ = view.update(cx, |this, cx| {
+                                        crate::logging::warn(
+                                            "update",
+                                            &format!("failed to open download folder: {err}"),
+                                        );
+                                        this.show_toast(
+                                            crate::settings::tr("updateErrorDetail")
+                                                .replace("{error}", &err),
+                                            true,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })
+                            .detach();
+                        }))
+                    }),
+                );
             }
 
             Some(

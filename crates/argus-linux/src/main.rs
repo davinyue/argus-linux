@@ -112,6 +112,15 @@ fn main() {
         }
         return;
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(updater::INSTALL_UPDATE))
+    {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+        if let Err(error) = updater::install_deb_from_cli(&args) {
+            eprintln!("Update installation failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let mut options = tray::LaunchOptions::from_env_and_args();
     options.enable_tray &= components::Settings::load().tray;
     let instance_lock = match tray::acquire_single_instance(options.hidden, options.toggle) {

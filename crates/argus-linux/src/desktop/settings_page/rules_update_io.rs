@@ -5,10 +5,12 @@ use crate::config_io::{
 };
 use crate::rules::{ProcessPriority, ProcessRule, count_matching_processes};
 use crate::updater::{
-    AUTO_CHECK_INTERVAL_SECS, DownloadRoute, GITHUB_REPO_URL, MirrorProxy, ReleaseInfo,
-    ReleaseNotesDocument, UpdateChannel, UpdateCheckOutcome, check_for_updates,
-    download_and_verify_release, fetch_version_release, format_check_time, now_unix_secs,
-    open_external_url, parse_release_notes_markdown, send_desktop_notification, today_local_date,
+    AUTO_CHECK_INTERVAL_SECS, DownloadRoute, DownloadedRelease, GITHUB_REPO_URL,
+    InstallUpdateOutcome, MirrorProxy, ReleaseInfo, ReleaseNotesDocument, UpdateChannel,
+    UpdateCheckOutcome, check_for_updates, download_and_verify_release, fetch_version_release,
+    format_check_time, install_downloaded_deb, now_unix_secs, open_external_url,
+    parse_release_notes_markdown, send_desktop_notification, sha256_file_hex,
+    supports_deb_auto_install, today_local_date,
 };
 use std::path::PathBuf;
 
@@ -80,14 +82,87 @@ pub(in super::super) struct ImportConfirmModalState {
     pub(super) bundle: ConfigExportBundle,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in super::super) enum UpdatePhase {
+    #[default]
+    Idle,
+    Checking,
+    Downloading,
+    Installing,
+    Restarting,
+}
+
+#[derive(Clone, Debug)]
+pub(in super::super) struct DownloadedPackage {
+    pub(in super::super) version: String,
+    pub(in super::super) path: PathBuf,
+    pub(in super::super) sha256: String,
+    pub(in super::super) verified: bool,
+    pub(in super::super) supports_auto_install: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(in super::super) struct UpdateRuntimeState {
-    pub(in super::super) checking: bool,
-    pub(in super::super) downloading: bool,
+    pub(in super::super) phase: UpdatePhase,
+    request_id: u64,
     pub(in super::super) available: Option<ReleaseInfo>,
     notes_request_id: u64,
-    pub(in super::super) downloaded: Option<(PathBuf, bool)>,
+    pub(in super::super) downloaded: Option<DownloadedPackage>,
+    pub(in super::super) notice: Option<String>,
     pub(in super::super) error: Option<String>,
+    pub(in super::super) last_error_from_install: bool,
+}
+
+impl UpdateRuntimeState {
+    pub(in super::super) fn is_busy(&self) -> bool {
+        self.phase != UpdatePhase::Idle
+    }
+
+    pub(in super::super) fn is_installing_or_restarting(&self) -> bool {
+        matches!(
+            self.phase,
+            UpdatePhase::Installing | UpdatePhase::Restarting
+        )
+    }
+
+    fn next_request_id(&mut self) -> u64 {
+        self.request_id = self.request_id.wrapping_add(1);
+        self.request_id
+    }
+
+    pub(in super::super) fn clear_results(&mut self) {
+        self.available = None;
+        self.downloaded = None;
+        self.notice = None;
+        self.error = None;
+        self.last_error_from_install = false;
+    }
+
+    /// Invalidates any in-flight check/download when switching update channels.
+    pub(in super::super) fn reset_for_channel_change(&mut self) {
+        if self.is_installing_or_restarting() {
+            return;
+        }
+        self.next_request_id();
+        self.phase = UpdatePhase::Idle;
+        self.clear_results();
+    }
+}
+
+fn should_keep_downloaded_for_release(
+    dl: &DownloadedPackage,
+    release: &ReleaseInfo,
+    auto_install: bool,
+) -> bool {
+    let same_asset = release
+        .asset
+        .as_ref()
+        .and_then(|a| std::path::Path::new(&a.name).file_name())
+        == dl.path.file_name();
+    dl.version == release.version
+        && dl.supports_auto_install == auto_install
+        && (dl.verified || release.checksums_url.is_none())
+        && same_asset
 }
 
 pub(super) fn priority_label(priority: ProcessPriority) -> &'static str {
@@ -341,12 +416,15 @@ impl Monitor {
     }
 
     pub(in super::super) fn start_update_check(&mut self, silent: bool, cx: &mut Context<Self>) {
-        if self.settings_ui.update_state.checking || self.settings_ui.update_state.downloading {
+        if self.settings_ui.update_state.is_busy() {
             return;
         }
-        self.settings_ui.update_state.checking = true;
+        let req_id = self.settings_ui.update_state.next_request_id();
+        self.settings_ui.update_state.phase = UpdatePhase::Checking;
         if !silent {
+            self.settings_ui.update_state.notice = None;
             self.settings_ui.update_state.error = None;
+            self.settings_ui.update_state.last_error_from_install = false;
         }
         let channel = self.app_settings.update.channel;
         let route = self.app_settings.update.download_route;
@@ -373,7 +451,13 @@ impl Monitor {
                 }
             };
             let _ = view.update(cx, |this, cx| {
-                this.settings_ui.update_state.checking = false;
+                if this.settings_ui.update_state.request_id != req_id
+                    || this.app_settings.update.channel != channel
+                {
+                    this.about_ui.manual_check_pending = false;
+                    return;
+                }
+                this.settings_ui.update_state.phase = UpdatePhase::Idle;
                 let from_about = this.about_ui.manual_check_pending;
                 this.about_ui.manual_check_pending = false;
                 match result {
@@ -382,9 +466,7 @@ impl Monitor {
                         source,
                         current_release: _,
                     }) => {
-                        this.settings_ui.update_state.available = None;
-                        this.settings_ui.update_state.downloaded = None;
-                        this.settings_ui.update_state.error = None;
+                        this.settings_ui.update_state.clear_results();
                         let mut next = this.app_settings.clone();
                         next.update.last_checked_at = Some(checked_at);
                         next.update.last_checked_source = Some(source.clone());
@@ -400,9 +482,22 @@ impl Monitor {
                         release,
                     }) => {
                         let ver = release.version.clone();
+                        let auto_install = supports_deb_auto_install(&release);
+                        let keep_downloaded = this
+                            .settings_ui
+                            .update_state
+                            .downloaded
+                            .as_ref()
+                            .is_some_and(|dl| {
+                                should_keep_downloaded_for_release(dl, &release, auto_install)
+                            });
+                        if !keep_downloaded {
+                            this.settings_ui.update_state.downloaded = None;
+                        }
                         this.settings_ui.update_state.available = Some(release);
-                        this.settings_ui.update_state.downloaded = None;
+                        this.settings_ui.update_state.notice = None;
                         this.settings_ui.update_state.error = None;
+                        this.settings_ui.update_state.last_error_from_install = false;
                         let mut next = this.app_settings.clone();
                         next.update.last_checked_at = Some(checked_at);
                         next.update.last_checked_source = Some(source.clone());
@@ -437,7 +532,9 @@ impl Monitor {
                             );
                         }
                         if !silent {
+                            this.settings_ui.update_state.notice = None;
                             this.settings_ui.update_state.error = Some(err);
+                            this.settings_ui.update_state.last_error_from_install = false;
                         }
                     }
                 }
@@ -447,19 +544,93 @@ impl Monitor {
         .detach();
     }
 
-    pub(in super::super) fn start_update_download(&mut self, cx: &mut Context<Self>) {
-        if self.settings_ui.update_state.downloading || self.settings_ui.update_state.checking {
+    pub(in super::super) fn start_update_action(&mut self, cx: &mut Context<Self>) {
+        if self.settings_ui.update_state.is_busy() {
             return;
         }
         let Some(release) = self.settings_ui.update_state.available.clone() else {
             return;
         };
-        self.settings_ui.update_state.downloading = true;
+        let channel = self.app_settings.update.channel;
+        let req_id = self.settings_ui.update_state.next_request_id();
+        let auto_install = supports_deb_auto_install(&release);
+        let cached = self
+            .settings_ui
+            .update_state
+            .downloaded
+            .clone()
+            .filter(|dl| {
+                auto_install
+                    && dl.verified
+                    && should_keep_downloaded_for_release(dl, &release, auto_install)
+            });
+
+        self.settings_ui.update_state.notice = None;
         self.settings_ui.update_state.error = None;
+        self.settings_ui.update_state.last_error_from_install = false;
+
+        if let Some(cached) = cached {
+            self.settings_ui.update_state.phase = UpdatePhase::Installing;
+            cx.notify();
+
+            let path = cached.path.clone();
+            let expected = cached.sha256.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let valid = sha256_file_hex(&path)
+                    .is_ok_and(|actual| actual.eq_ignore_ascii_case(&expected));
+                let _ = tx.send(valid);
+            });
+            cx.spawn(async move |view, cx| {
+                let valid = loop {
+                    match rx.try_recv() {
+                        Ok(res) => break res,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(50))
+                                .await;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break false,
+                    }
+                };
+                let _ = view.update(cx, |this, cx| {
+                    if this.settings_ui.update_state.request_id != req_id
+                        || this.app_settings.update.channel != channel
+                    {
+                        return;
+                    }
+                    if valid {
+                        this.run_deb_install(req_id, cached.path, cached.sha256, cx);
+                    } else {
+                        this.settings_ui.update_state.downloaded = None;
+                        this.run_update_download(req_id, channel, release, auto_install, cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+
+        self.run_update_download(req_id, channel, release, auto_install, cx);
+    }
+
+    fn run_update_download(
+        &mut self,
+        req_id: u64,
+        channel: UpdateChannel,
+        release: ReleaseInfo,
+        auto_install: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_ui.update_state.phase = UpdatePhase::Downloading;
+        self.settings_ui.update_state.notice = None;
+        self.settings_ui.update_state.error = None;
+        self.settings_ui.update_state.last_error_from_install = false;
         let route = self.app_settings.update.download_route;
         let mirror = self.app_settings.update.mirror;
         cx.notify();
 
+        let version = release.version.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(download_and_verify_release(&release, route, mirror));
@@ -479,17 +650,134 @@ impl Monitor {
                 }
             };
             let _ = view.update(cx, |this, cx| {
-                this.settings_ui.update_state.downloading = false;
+                if this.settings_ui.update_state.request_id != req_id
+                    || this.app_settings.update.channel != channel
+                {
+                    return;
+                }
                 match result {
-                    Ok((path, verified)) => {
-                        this.settings_ui.update_state.downloaded = Some((path, verified));
-                        this.settings_ui.update_state.error = None;
+                    Ok(DownloadedRelease {
+                        path,
+                        sha256,
+                        verified,
+                    }) => {
+                        this.settings_ui.update_state.downloaded = Some(DownloadedPackage {
+                            version,
+                            path: path.clone(),
+                            sha256: sha256.clone(),
+                            verified,
+                            supports_auto_install: auto_install,
+                        });
+                        if !auto_install {
+                            this.settings_ui.update_state.phase = UpdatePhase::Idle;
+                            this.settings_ui.update_state.error = None;
+                            cx.notify();
+                        } else if !verified {
+                            this.settings_ui.update_state.phase = UpdatePhase::Idle;
+                            this.settings_ui.update_state.error =
+                                Some(tr("updateInstallNoChecksum").to_owned());
+                            this.settings_ui.update_state.last_error_from_install = true;
+                            cx.notify();
+                        } else {
+                            this.run_deb_install(req_id, path, sha256, cx);
+                        }
                     }
                     Err(err) => {
+                        crate::logging::warn("updater", &format!("update download failed: {err}"));
+                        this.settings_ui.update_state.phase = UpdatePhase::Idle;
                         this.settings_ui.update_state.error = Some(err);
+                        this.settings_ui.update_state.last_error_from_install = false;
+                        cx.notify();
                     }
                 }
-                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_deb_install(
+        &mut self,
+        req_id: u64,
+        path: PathBuf,
+        sha256: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_ui.update_state.phase = UpdatePhase::Installing;
+        self.settings_ui.update_state.notice = None;
+        self.settings_ui.update_state.error = None;
+        self.settings_ui.update_state.last_error_from_install = false;
+        cx.notify();
+
+        let install_path = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(install_downloaded_deb(&install_path, &sha256));
+        });
+        cx.spawn(async move |view, cx| {
+            let result = loop {
+                match rx.try_recv() {
+                    Ok(res) => break res,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(100))
+                            .await;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        break Err("Update installer worker terminated".into());
+                    }
+                }
+            };
+            let _ = view.update(cx, |this, cx| {
+                if this.settings_ui.update_state.request_id != req_id {
+                    return;
+                }
+                match result {
+                    Ok(InstallUpdateOutcome::Installed { relaunch_exe }) => {
+                        let _ = std::fs::remove_file(&path);
+                        this.settings_ui.update_state.downloaded = None;
+                        this.settings_ui.update_state.phase = UpdatePhase::Restarting;
+                        this.settings_ui.update_state.notice = None;
+                        this.settings_ui.update_state.error = None;
+                        this.settings_ui.update_state.last_error_from_install = false;
+                        cx.notify();
+
+                        if let Err(err) = this.relaunch_after_update(&relaunch_exe, cx) {
+                            crate::logging::warn(
+                                "updater",
+                                &format!("update installed but relaunch failed: {err}"),
+                            );
+                            this.settings_ui.update_state.phase = UpdatePhase::Idle;
+                            this.settings_ui.update_state.available = None;
+                            this.settings_ui.update_state.notice =
+                                Some(tr("updateInstallManualRestart").to_owned());
+                            this.show_toast(tr("updateInstallManualRestart").to_owned(), false, cx);
+                            cx.notify();
+                        }
+                    }
+                    Ok(InstallUpdateOutcome::Cancelled) => {
+                        crate::logging::info(
+                            "updater",
+                            "update installation authorization cancelled",
+                        );
+                        this.settings_ui.update_state.phase = UpdatePhase::Idle;
+                        this.settings_ui.update_state.error = None;
+                        this.settings_ui.update_state.last_error_from_install = false;
+                        this.settings_ui.update_state.notice =
+                            Some(tr("updateInstallCancelled").to_owned());
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        crate::logging::warn(
+                            "updater",
+                            &format!("update installation failed: {err}"),
+                        );
+                        this.settings_ui.update_state.phase = UpdatePhase::Idle;
+                        this.settings_ui.update_state.notice = None;
+                        this.settings_ui.update_state.error = Some(err);
+                        this.settings_ui.update_state.last_error_from_install = true;
+                        cx.notify();
+                    }
+                }
             });
         })
         .detach();
@@ -974,34 +1262,48 @@ impl Monitor {
                 ],
             )
         {
-            let title_text: String = if st.checking {
-                tr("updateChecking").to_owned()
-            } else if st.downloading {
-                tr("updateDownloading").to_owned()
-            } else if let Some(ref rel) = st.available {
-                if st.downloaded.is_some() {
-                    tr("updateDownloadedTitle").replace("{version}", &rel.version)
-                } else {
-                    tr("updateAvailableTitle").replace("{version}", &rel.version)
+            let title_text: String = match st.phase {
+                UpdatePhase::Checking => tr("updateChecking").to_owned(),
+                UpdatePhase::Downloading => tr("updateDownloading").to_owned(),
+                UpdatePhase::Installing => tr("updateInstalling").to_owned(),
+                UpdatePhase::Restarting => tr("updateRestarting").to_owned(),
+                UpdatePhase::Idle => {
+                    if let Some(ref rel) = st.available {
+                        if let Some(ref dl) = st.downloaded
+                            && !dl.supports_auto_install
+                        {
+                            tr("updateDownloadedTitle").replace("{version}", &rel.version)
+                        } else if st.error.is_some() && st.last_error_from_install {
+                            tr("updateInstallFailedTitle").to_owned()
+                        } else {
+                            tr("updateAvailableTitle").replace("{version}", &rel.version)
+                        }
+                    } else if st.error.is_some() {
+                        tr("updateCheckFailedTitle").to_owned()
+                    } else {
+                        tr("updateUpToDate").to_owned()
+                    }
                 }
-            } else if st.error.is_some() {
-                tr("updateCheckFailedTitle").to_owned()
-            } else {
-                tr("updateUpToDate").to_owned()
             };
 
             let line1 = tr("updateCurrentVersionLine")
                 .replace("{version}", env!("CARGO_PKG_VERSION"))
                 .replace("{channel}", channel_label(u.channel));
 
-            let line2: String = if let Some((ref path, verified)) = st.downloaded {
-                if verified {
-                    tr("updateDownloadedVerified").replace("{path}", &path.to_string_lossy())
-                } else {
-                    tr("updateDownloadedSaved").replace("{path}", &path.to_string_lossy())
-                }
+            let line2: String = if st.phase == UpdatePhase::Installing {
+                tr("updateInstallingHint").to_owned()
+            } else if st.phase == UpdatePhase::Restarting {
+                tr("updateRestarting").to_owned()
             } else if let Some(ref err) = st.error {
                 tr("updateErrorDetail").replace("{error}", err)
+            } else if let Some(ref notice) = st.notice {
+                notice.clone()
+            } else if let Some(ref dl) = st.downloaded {
+                if dl.verified {
+                    tr("updateDownloadedVerified").replace("{path}", &dl.path.to_string_lossy())
+                } else {
+                    tr("updateDownloadedSaved").replace("{path}", &dl.path.to_string_lossy())
+                }
             } else if let Some(checked_at) = u.last_checked_at {
                 let source = u.last_checked_source.as_deref().unwrap_or("GitHub");
                 tr("updateLastChecked")
@@ -1011,73 +1313,141 @@ impl Monitor {
                 tr("updateNeverChecked").to_owned()
             };
 
-            let busy = st.checking || st.downloading;
+            let busy = st.is_busy();
             let mut right_btns = horizontal().flex_shrink_0().gap(spx(8.));
 
-            if let Some((ref path, _)) = st.downloaded {
-                let open_path = path.to_string_lossy().into_owned();
-                right_btns = right_btns.child(
-                    action_button(
-                        "settings-update-open-downloaded",
-                        tr("updateOpenDownloadDir"),
-                        false,
-                        Some("folder"),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let target = open_path.clone();
-                        cx.spawn(async move |view, cx| {
-                            let res = cx
-                                .background_executor()
-                                .spawn(async move { crate::services::open_file_location(&target) })
-                                .await;
-                            if let Err(err) = res {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.settings_ui.update_state.error = Some(err);
-                                    cx.notify();
-                                });
+            if let Some(ref rel) = st.available {
+                let auto_install = supports_deb_auto_install(rel);
+                let matching_dl = st
+                    .downloaded
+                    .as_ref()
+                    .filter(|dl| dl.version == rel.version);
+                let manual_only_downloaded =
+                    matching_dl.is_some_and(|dl| !dl.supports_auto_install || !dl.verified);
+
+                if !manual_only_downloaded {
+                    let rel_for_notes = rel.clone();
+                    right_btns = right_btns.child(
+                        action_button(
+                            "settings-update-view-new-notes",
+                            tr("updateViewNewNotes"),
+                            st.phase == UpdatePhase::Restarting,
+                            None,
+                        )
+                        .when(st.phase != UpdatePhase::Restarting, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_settings_anchored_overlay();
+                                this.settings_ui.release_notes_modal =
+                                    Some(ReleaseNotesModalState::from_release(&rel_for_notes));
+                                cx.notify();
+                            }))
+                        }),
+                    );
+                }
+
+                if let Some(dl) = matching_dl {
+                    let open_path = dl.path.to_string_lossy().into_owned();
+                    right_btns = right_btns.child(
+                        action_button(
+                            "settings-update-open-downloaded",
+                            tr("updateOpenDownloadDir"),
+                            busy,
+                            Some("folder"),
+                        )
+                        .when(!busy, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                let target = open_path.clone();
+                                cx.spawn(async move |view, cx| {
+                                    let res = cx
+                                        .background_executor()
+                                        .spawn(async move {
+                                            crate::services::open_file_location(&target)
+                                        })
+                                        .await;
+                                    if let Err(err) = res {
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.show_toast(
+                                                tr("updateErrorDetail").replace("{error}", &err),
+                                                true,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .detach();
+                                let _ = this;
+                            }))
+                        }),
+                    );
+                }
+
+                if rel.asset.is_some() && !manual_only_downloaded {
+                    let primary_label = match st.phase {
+                        UpdatePhase::Downloading => tr("updateDownloading"),
+                        UpdatePhase::Installing => tr("updateInstalling"),
+                        UpdatePhase::Restarting => tr("updateRestarting"),
+                        UpdatePhase::Idle | UpdatePhase::Checking => {
+                            if auto_install {
+                                tr("updateInstallNow")
+                            } else {
+                                tr("updateDownloadNow")
                             }
-                        })
-                        .detach();
-                        let _ = this;
-                    })),
-                );
-            } else if let Some(ref rel) = st.available {
-                let rel_for_notes = rel.clone();
-                right_btns = right_btns.child(
-                    action_button(
-                        "settings-update-view-new-notes",
-                        tr("updateViewNewNotes"),
-                        false,
-                        None,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_settings_anchored_overlay();
-                        this.settings_ui.release_notes_modal =
-                            Some(ReleaseNotesModalState::from_release(&rel_for_notes));
-                        cx.notify();
-                    })),
-                );
-                if rel.asset.is_some() {
+                        }
+                    };
                     right_btns = right_btns.child(
                         action_button(
                             "settings-update-download",
-                            tr("updateDownloadNow"),
+                            primary_label,
                             busy,
                             Some("download"),
                         )
                         .when(!busy, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| {
-                                this.start_update_download(cx);
+                                this.start_update_action(cx);
                             }))
                         }),
                     );
                 }
+            } else if let Some(ref dl) = st.downloaded {
+                let open_path = dl.path.to_string_lossy().into_owned();
+                right_btns = right_btns.child(
+                    action_button(
+                        "settings-update-open-downloaded",
+                        tr("updateOpenDownloadDir"),
+                        busy,
+                        Some("folder"),
+                    )
+                    .when(!busy, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            let target = open_path.clone();
+                            cx.spawn(async move |view, cx| {
+                                let res = cx
+                                    .background_executor()
+                                    .spawn(
+                                        async move { crate::services::open_file_location(&target) },
+                                    )
+                                    .await;
+                                if let Err(err) = res {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.show_toast(
+                                            tr("updateErrorDetail").replace("{error}", &err),
+                                            true,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })
+                            .detach();
+                            let _ = this;
+                        }))
+                    }),
+                );
             }
 
             right_btns = right_btns.child(
                 action_button(
                     "settings-update-check",
-                    if st.checking {
+                    if st.phase == UpdatePhase::Checking {
                         tr("updateChecking")
                     } else {
                         tr("updateCheckNow")
@@ -1242,6 +1612,7 @@ impl Monitor {
             );
             let bounds_cell = Rc::new(Cell::new(Bounds::default()));
             let bounds_click = bounds_cell.clone();
+            let channel_locked = st.is_installing_or_restarting();
             let trigger = dropdown_trigger(
                 "settings-update-channel",
                 channel_label(u.channel),
@@ -1250,22 +1621,25 @@ impl Monitor {
                 "chevron_down",
                 bounds_cell,
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.commit_settings_number_input(cx);
-                this.blur_settings_search();
-                if matches!(
-                    this.settings_ui.overlay,
-                    Some(SettingsOverlay::UpdateChannelMenu { .. })
-                ) {
-                    this.settings_ui.overlay = None;
-                } else {
-                    this.settings_ui.overlay = Some(SettingsOverlay::UpdateChannelMenu {
-                        bounds: bounds_click.get(),
-                        viewport: window.viewport_size(),
-                    });
-                }
-                cx.notify();
-            }));
+            .when(channel_locked, |d| d.opacity(0.55))
+            .when(!channel_locked, |d| {
+                d.on_click(cx.listener(move |this, _, window, cx| {
+                    this.commit_settings_number_input(cx);
+                    this.blur_settings_search();
+                    if matches!(
+                        this.settings_ui.overlay,
+                        Some(SettingsOverlay::UpdateChannelMenu { .. })
+                    ) {
+                        this.settings_ui.overlay = None;
+                    } else {
+                        this.settings_ui.overlay = Some(SettingsOverlay::UpdateChannelMenu {
+                            bounds: bounds_click.get(),
+                            viewport: window.viewport_size(),
+                        });
+                    }
+                    cx.notify();
+                }))
+            });
             cards.push(
                 settings_card(
                     "sparkles",
@@ -1565,6 +1939,10 @@ impl Monitor {
                     cx,
                     |this, ch, _, cx| {
                         this.settings_ui.overlay = None;
+                        if this.settings_ui.update_state.is_installing_or_restarting() {
+                            cx.notify();
+                            return;
+                        }
                         if this.app_settings.update.channel != ch
                             || this.settings_ui.error == Some("saveError")
                         {
@@ -1572,9 +1950,7 @@ impl Monitor {
                             let mut next = this.app_settings.clone();
                             next.update.channel = ch;
                             if this.save_app_settings(next) && channel_changed {
-                                this.settings_ui.update_state.available = None;
-                                this.settings_ui.update_state.downloaded = None;
-                                this.settings_ui.update_state.error = None;
+                                this.settings_ui.update_state.reset_for_channel_change();
                             }
                         }
                         cx.notify();
@@ -2171,5 +2547,81 @@ mod tests {
         let mut upgrading = AppSettings::default();
         upgrading.update.last_seen_version = Some("0.0.2".into());
         assert!(!should_open_first_launch_onboarding(&upgrading));
+    }
+
+    #[test]
+    fn channel_change_invalidates_inflight_check_and_download_requests() {
+        let mut st = UpdateRuntimeState::default();
+        let req1 = st.next_request_id();
+        st.phase = UpdatePhase::Downloading;
+        st.notice = Some("pending".into());
+        st.reset_for_channel_change();
+        assert_ne!(st.request_id, req1);
+        assert_eq!(st.phase, UpdatePhase::Idle);
+        assert!(st.notice.is_none());
+
+        // Installing/restarting cannot be cancelled by a channel switch.
+        let req2 = st.next_request_id();
+        st.phase = UpdatePhase::Installing;
+        st.reset_for_channel_change();
+        assert_eq!(st.request_id, req2);
+        assert_eq!(st.phase, UpdatePhase::Installing);
+    }
+
+    #[test]
+    fn downloaded_cache_invalidation_detects_added_checksums_and_replaced_assets() {
+        let release_deb = ReleaseInfo {
+            tag: "linux-v0.0.6".into(),
+            version: "0.0.6".into(),
+            published_date: String::new(),
+            html_url: crate::updater::GITHUB_RELEASES_URL.into(),
+            body: String::new(),
+            prerelease: false,
+            asset: Some(crate::updater::ReleaseAsset {
+                name: "argus-linux_0.0.6_amd64.deb".into(),
+                download_url: "https://github.com/davinyue/argus-linux/releases/download/linux-v0.0.6/argus-linux_0.0.6_amd64.deb".into(),
+                size: 1234,
+            }),
+            checksums_url: Some(
+                "https://github.com/davinyue/argus-linux/releases/download/linux-v0.0.6/SHA256SUMS.txt"
+                    .into(),
+            ),
+        };
+
+        let verified_dl = DownloadedPackage {
+            version: "0.0.6".into(),
+            path: PathBuf::from("/tmp/argus-linux_0.0.6_amd64.deb"),
+            sha256: "a".repeat(64),
+            verified: true,
+            supports_auto_install: true,
+        };
+        assert!(should_keep_downloaded_for_release(
+            &verified_dl,
+            &release_deb,
+            true
+        ));
+
+        // Previously unverified download must be invalidated once checksums appear on the release.
+        let mut unverified_dl = verified_dl.clone();
+        unverified_dl.verified = false;
+        assert!(!should_keep_downloaded_for_release(
+            &unverified_dl,
+            &release_deb,
+            true
+        ));
+
+        // Previously downloaded tarball must be invalidated if a .deb is now available.
+        let tar_dl = DownloadedPackage {
+            version: "0.0.6".into(),
+            path: PathBuf::from("/tmp/argus-linux-0.0.6-linux-x86_64.tar.gz"),
+            sha256: "a".repeat(64),
+            verified: true,
+            supports_auto_install: false,
+        };
+        assert!(!should_keep_downloaded_for_release(
+            &tar_dl,
+            &release_deb,
+            true
+        ));
     }
 }

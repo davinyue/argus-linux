@@ -1,7 +1,7 @@
 mod data_history;
 mod rules_update_io;
 
-pub(super) use rules_update_io::{ReleaseNotesModalState, channel_label, route_label};
+pub(super) use rules_update_io::{ReleaseNotesModalState, UpdatePhase, channel_label, route_label};
 
 use super::surface::glyph_colored;
 use super::theme::{self, fpx, palette, row_height, spx, ui_scale};

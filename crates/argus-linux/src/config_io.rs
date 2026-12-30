@@ -6,7 +6,10 @@ use std::{
     collections::HashMap,
     fs::{self, OpenOptions},
     io::Write,
-    os::unix::fs::OpenOptionsExt,
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
@@ -397,22 +400,58 @@ pub fn pick_import_path(title: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
-/// Spawns a detached relauncher that waits briefly for the current process to release the
-/// single-instance lock, then re-execs the current Argus binary.
-pub fn schedule_relaunch() -> Result<(), String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
-    let exe_str = exe
+/// Strips the Linux `/proc/self/exe` `" (deleted)"` suffix when the running binary was replaced on disk.
+pub fn normalize_relaunch_exe(exe: &Path) -> PathBuf {
+    let raw = exe.to_string_lossy();
+    if let Some(stripped) = raw.strip_suffix(" (deleted)") {
+        PathBuf::from(stripped)
+    } else {
+        exe.to_path_buf()
+    }
+}
+
+/// Spawns a detached relauncher that waits for the current PID to exit and release its
+/// single-instance lock before exec'ing `target_exe`.
+pub fn schedule_relaunch_exe(target_exe: &Path) -> Result<(), String> {
+    if !target_exe.is_absolute() {
+        return Err("Relaunch executable path must be absolute".into());
+    }
+    let meta = fs::metadata(target_exe)
+        .map_err(|e| format!("Failed to locate relaunch executable: {e}"))?;
+    if !meta.file_type().is_file() {
+        return Err("Relaunch executable is not a regular file".into());
+    }
+    if (meta.permissions().mode() & 0o111) == 0 {
+        return Err("Relaunch executable is not marked executable".into());
+    }
+    let exe_str = target_exe
         .to_str()
-        .ok_or_else(|| "Current executable path is not valid UTF-8".to_owned())?;
+        .ok_or_else(|| "Relaunch executable path is not valid UTF-8".to_owned())?;
+    let current_pid = std::process::id().to_string();
     Command::new("/bin/sh")
-        .args(["-c", "sleep 0.45 && exec \"$1\"", "_", exe_str])
+        .args([
+            "-c",
+            "trap '' HUP; pid=\"$1\"; exe=\"$2\"; i=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$i\" -lt 150 ]; do sleep 0.1; i=$((i + 1)); done; trap - HUP; exec \"$exe\"",
+            "_",
+            &current_pid,
+            exe_str,
+        ])
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Failed to schedule Argus restart: {e}"))?;
     Ok(())
+}
+
+/// Spawns a detached relauncher that waits for the current process to exit and release the
+/// single-instance lock, then re-execs the current Argus binary.
+pub fn schedule_relaunch() -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
+    let target = normalize_relaunch_exe(&exe);
+    schedule_relaunch_exe(&target)
 }
 
 #[cfg(test)]
@@ -527,5 +566,27 @@ mod tests {
         assert!(read_import_file(&bad_path).is_err());
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn normalize_relaunch_exe_and_validation_reject_invalid_targets() {
+        assert_eq!(
+            normalize_relaunch_exe(Path::new("/usr/bin/argus-linux (deleted)")),
+            PathBuf::from("/usr/bin/argus-linux")
+        );
+        assert_eq!(
+            normalize_relaunch_exe(Path::new("/usr/bin/argus-linux")),
+            PathBuf::from("/usr/bin/argus-linux")
+        );
+        assert!(schedule_relaunch_exe(Path::new("relative/argus-linux")).is_err());
+        assert!(schedule_relaunch_exe(Path::new("/nonexistent/argus-linux-test-bin")).is_err());
+        assert!(schedule_relaunch_exe(&std::env::temp_dir()).is_err());
+
+        let non_exec =
+            std::env::temp_dir().join(format!("argus-relaunch-non-exec-{}", std::process::id()));
+        fs::write(&non_exec, b"not executable").unwrap();
+        fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(schedule_relaunch_exe(&non_exec).is_err());
+        let _ = fs::remove_file(&non_exec);
     }
 }

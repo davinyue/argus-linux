@@ -1,13 +1,15 @@
-//! Application update checking, mirror routing, SHA-256 verification, release notes, and notifications.
+//! Application update checking, mirror routing, SHA-256 verification, release notes, installation, and notifications.
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
     collections::HashMap,
-    fs::{self, File},
-    io::Read,
-    os::unix::fs::DirBuilderExt,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
+    env,
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Component, Path, PathBuf},
+    process::{Command, Output, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -16,6 +18,17 @@ pub const GITHUB_RELEASES_URL: &str = "https://github.com/davinyue/argus-linux/r
 pub const GITHUB_API_RELEASES_URL: &str =
     "https://api.github.com/repos/davinyue/argus-linux/releases?per_page=15";
 pub const AUTO_CHECK_INTERVAL_SECS: u64 = 24 * 3600;
+pub const INSTALL_UPDATE: &str = "--install-update";
+
+const PACKAGED_EXE_PATH: &str = "/usr/bin/argus-linux";
+const PKEXEC_PATH: &str = "/usr/bin/pkexec";
+const APT_GET_PATH: &str = "/usr/bin/apt-get";
+const DPKG_PATH: &str = "/usr/bin/dpkg";
+const DPKG_DEB_PATH: &str = "/usr/bin/dpkg-deb";
+const UPDATE_INSTALL_LOCK_PATH: &str = "/run/argus-update-install.lock";
+const EXPECTED_DEB_PACKAGE: &str = "argus-linux";
+const MAX_DEB_BYTES: u64 = 256 * 1024 * 1024;
+const STAGING_CREATE_ATTEMPTS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -553,18 +566,57 @@ fn is_trusted_github_asset_url(url: &str) -> bool {
         || url.starts_with("https://objects.githubusercontent.com/")
 }
 
+fn is_checksums_asset_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("SHA256SUMS.txt") || name.eq_ignore_ascii_case("SHA256SUMS")
+}
+
+/// Returns `true` when `name` refers to a Debian `.deb` package filename.
+pub fn is_deb_filename(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".deb")
+}
+
+/// Returns `true` when `release` has a `.deb` asset and this host has the tools required for
+/// unattended `.deb` installation (`dpkg`, `dpkg-deb`, dpkg database, and root or `pkexec`).
+pub fn supports_deb_auto_install(release: &ReleaseInfo) -> bool {
+    supports_deb_auto_install_with(
+        release,
+        Path::new(DPKG_PATH).is_file(),
+        Path::new(DPKG_DEB_PATH).is_file(),
+        Path::new("/var/lib/dpkg/status").is_file(),
+        is_euid_root(),
+        Path::new(PKEXEC_PATH).is_file(),
+    )
+}
+
+fn supports_deb_auto_install_with(
+    release: &ReleaseInfo,
+    has_dpkg: bool,
+    has_dpkg_deb: bool,
+    has_dpkg_status: bool,
+    is_root: bool,
+    has_pkexec: bool,
+) -> bool {
+    release
+        .asset
+        .as_ref()
+        .is_some_and(|a| is_deb_filename(&a.name))
+        && has_dpkg
+        && has_dpkg_deb
+        && has_dpkg_status
+        && (is_root || has_pkexec)
+}
+
 fn select_best_asset(assets: &[GhAsset]) -> (Option<ReleaseAsset>, Option<String>) {
     let checksums_url = assets
         .iter()
         .find(|a| {
-            a.name.eq_ignore_ascii_case("SHA256SUMS")
-                && is_trusted_github_asset_url(&a.browser_download_url)
+            is_checksums_asset_name(&a.name) && is_trusted_github_asset_url(&a.browser_download_url)
         })
         .map(|a| a.browser_download_url.clone());
 
     let deb_arch = current_deb_arch();
     let tar_arch = current_tar_arch();
-    let prefer_deb = Path::new("/usr/bin/dpkg").exists();
+    let prefer_deb = Path::new(DPKG_PATH).exists();
 
     let pick_deb = || {
         assets.iter().find(|a| {
@@ -1072,12 +1124,27 @@ impl Sha256 {
     }
 }
 
-/// Downloads the release asset and verifies its SHA-256 digest against `SHA256SUMS` when available.
+/// Result of downloading a release asset into the local updates cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadedRelease {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub verified: bool,
+}
+
+/// Outcome of attempting to install a downloaded `.deb` update package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallUpdateOutcome {
+    Installed { relaunch_exe: PathBuf },
+    Cancelled,
+}
+
+/// Downloads the release asset and verifies its SHA-256 digest against `SHA256SUMS(.txt)` when available.
 pub fn download_and_verify_release(
     release: &ReleaseInfo,
     route: DownloadRoute,
     mirror: MirrorProxy,
-) -> Result<(PathBuf, bool), String> {
+) -> Result<DownloadedRelease, String> {
     let asset = release
         .asset
         .as_ref()
@@ -1112,6 +1179,10 @@ pub fn download_and_verify_release(
         return Err(last_err);
     }
 
+    let actual = sha256_file_hex(&tmp).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })?;
+
     let mut verified = false;
     if let Some(sums_url) = &release.checksums_url {
         // Prefer direct GitHub first for SHA256SUMS so a third-party mirror cannot forge both
@@ -1120,14 +1191,17 @@ pub fn download_and_verify_release(
             DownloadRoute::ProxyFirst => DownloadRoute::Auto,
             other => other,
         };
-        let mut sums_text = None;
-        for (_, url) in candidate_download_urls(sums_url, sums_route, mirror) {
-            if let Ok(text) = http_get_text(&url, 15) {
-                sums_text = Some(text);
+        let candidates = candidate_download_urls(sums_url, sums_route, mirror);
+        let mut primary_sums: Option<(String, String)> = None;
+        let mut primary_idx = 0usize;
+        for (idx, (source, url)) in candidates.iter().enumerate() {
+            if let Ok(text) = http_get_text(url, 15) {
+                primary_sums = Some((source.clone(), text));
+                primary_idx = idx;
                 break;
             }
         }
-        let sums = sums_text.ok_or_else(|| {
+        let (sums_source, sums) = primary_sums.ok_or_else(|| {
             let _ = fs::remove_file(&tmp);
             "Failed to download SHA256SUMS for verification".to_owned()
         })?;
@@ -1136,7 +1210,30 @@ pub fn download_and_verify_release(
             let _ = fs::remove_file(&tmp);
             format!("SHA256SUMS does not contain an entry for {safe_name}")
         })?;
-        let actual = sha256_file_hex(&tmp)?;
+
+        // When GitHub was unreachable and SHA256SUMS came from a third-party mirror, cross-check
+        // against another independent mirror if reachable so a single compromised mirror cannot
+        // forge both the package and checksum file unnoticed.
+        if sums_source != "GitHub" {
+            for (alt_source, alt_url) in candidates.iter().skip(primary_idx + 1) {
+                if alt_source == &sums_source {
+                    continue;
+                }
+                if let Ok(alt_text) = http_get_text(alt_url, 6) {
+                    let alt_map = parse_sha256sums(&alt_text);
+                    if let Some(alt_expected) = alt_map.get(safe_name) {
+                        if alt_expected != expected {
+                            let _ = fs::remove_file(&tmp);
+                            return Err(format!(
+                                "SHA256SUMS mismatch between {sums_source} and {alt_source}"
+                            ));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
         if actual != *expected {
             let _ = fs::remove_file(&tmp);
             return Err("SHA-256 verification mismatch".into());
@@ -1148,7 +1245,535 @@ pub fn download_and_verify_release(
         let _ = fs::remove_file(&tmp);
         format!("Failed to finalize download: {e}")
     })?;
-    Ok((dest, verified))
+    Ok(DownloadedRelease {
+        path: dest,
+        sha256: actual,
+        verified,
+    })
+}
+
+fn is_valid_sha256_hex(hex: &str) -> bool {
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_euid_root() -> bool {
+    fs::read_to_string("/proc/self/status")
+        .unwrap_or_default()
+        .lines()
+        .any(|l| l.starts_with("Uid:") && l.split_whitespace().nth(2) == Some("0"))
+}
+
+fn validate_deb_source_path(path: &Path) -> Result<&str, String> {
+    if !path.is_absolute() {
+        return Err("Update package path must be absolute".into());
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err("Update package path must not contain parent directory traversal".into());
+    }
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| "Update package path is not valid UTF-8".to_owned())?;
+    if path_str.is_empty() || path_str.chars().any(char::is_control) {
+        return Err("Update package path contains invalid characters".into());
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Update package filename is missing".to_owned())?;
+    if !is_deb_filename(file_name) {
+        return Err("Update package must be a .deb file".into());
+    }
+    Ok(path_str)
+}
+
+fn validate_current_exe_for_pkexec(exe: &Path) -> Result<PathBuf, String> {
+    const EXPIRED_EXE_MSG: &str =
+        "Current Argus binary was updated or removed; please restart Argus and try again";
+    if exe.to_string_lossy().ends_with(" (deleted)") {
+        return Err(EXPIRED_EXE_MSG.to_owned());
+    }
+    let Ok(meta) = fs::metadata(exe) else {
+        return Err(EXPIRED_EXE_MSG.to_owned());
+    };
+    if !meta.file_type().is_file() {
+        return Err(EXPIRED_EXE_MSG.to_owned());
+    }
+    Ok(exe.to_path_buf())
+}
+
+fn is_pkexec_cancelled(exit_code: Option<i32>, stderr: &str) -> bool {
+    // Once our `--install-update` entrypoint prints its prefix, polkit authorization succeeded.
+    if stderr.contains("Update installation failed:") {
+        return false;
+    }
+    if exit_code == Some(126) {
+        return true;
+    }
+    if !matches!(exit_code, Some(127)) {
+        return false;
+    }
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("dismissed")
+        || lower.contains("cancel")
+        || lower.contains("authentication dialogue was closed")
+}
+
+fn resolve_relaunch_exe_after_deb_install(pre_install_exe: Option<&Path>) -> PathBuf {
+    resolve_relaunch_exe_with_packaged(Path::new(PACKAGED_EXE_PATH), pre_install_exe)
+}
+
+fn resolve_relaunch_exe_with_packaged(
+    packaged_exe: &Path,
+    pre_install_exe: Option<&Path>,
+) -> PathBuf {
+    if fs::metadata(packaged_exe).is_ok_and(|m| m.file_type().is_file()) {
+        return packaged_exe.to_path_buf();
+    }
+    if let Some(prev) = pre_install_exe {
+        let normalized = crate::config_io::normalize_relaunch_exe(prev);
+        if fs::metadata(&normalized).is_ok_and(|m| m.file_type().is_file()) {
+            return normalized;
+        }
+    }
+    packaged_exe.to_path_buf()
+}
+
+fn summarize_command_error(program: &str, output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let raw = if !stderr.is_empty() { stderr } else { stdout };
+    if raw.is_empty() {
+        return format!("{program} exited with {}", output.status);
+    }
+    let focused: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && (line.starts_with("E:")
+                    || line.starts_with("dpkg: error")
+                    || line.starts_with("Update installation failed:"))
+        })
+        .collect();
+    let summary = if !focused.is_empty() {
+        focused
+            .into_iter()
+            .map(|line| {
+                line.strip_prefix("Update installation failed:")
+                    .map(str::trim)
+                    .unwrap_or(line)
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    } else {
+        raw.lines()
+            .rev()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .take(3)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    const MAX_CHARS: usize = 300;
+    if summary.chars().count() > MAX_CHARS {
+        let truncated: String = summary.chars().take(MAX_CHARS).collect();
+        format!("{truncated}…")
+    } else {
+        summary
+    }
+}
+
+/// Elevates via `pkexec` (or runs directly when already root) to install a verified `.deb` package.
+pub fn install_downloaded_deb(
+    deb_path: &Path,
+    expected_sha256: &str,
+) -> Result<InstallUpdateOutcome, String> {
+    validate_deb_source_path(deb_path)?;
+    if !is_valid_sha256_hex(expected_sha256) {
+        return Err("Invalid expected SHA-256 digest".into());
+    }
+    let expected_lower = expected_sha256.to_ascii_lowercase();
+    let pre_install_exe = env::current_exe().ok();
+
+    if is_euid_root() {
+        install_deb_as_root(deb_path, Some(&expected_lower))?;
+        return Ok(InstallUpdateOutcome::Installed {
+            relaunch_exe: resolve_relaunch_exe_after_deb_install(pre_install_exe.as_deref()),
+        });
+    }
+
+    if !Path::new(PKEXEC_PATH).is_file() {
+        return Err("pkexec is not available to request administrator authorization".into());
+    }
+    let exe =
+        env::current_exe().map_err(|e| format!("Failed to locate current executable: {e}"))?;
+    let exe = validate_current_exe_for_pkexec(&exe)?;
+
+    let output = Command::new(PKEXEC_PATH)
+        .arg(&exe)
+        .arg(INSTALL_UPDATE)
+        .arg(deb_path)
+        .arg("--sha256")
+        .arg(&expected_lower)
+        .env_remove("LC_ALL")
+        .env("LC_MESSAGES", "C")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Failed to start pkexec: {e}"))?;
+
+    if output.status.success() {
+        return Ok(InstallUpdateOutcome::Installed {
+            relaunch_exe: resolve_relaunch_exe_after_deb_install(Some(&exe)),
+        });
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if is_pkexec_cancelled(output.status.code(), &stderr) {
+        return Ok(InstallUpdateOutcome::Cancelled);
+    }
+    Err(summarize_command_error(PKEXEC_PATH, &output))
+}
+
+fn parse_install_deb_cli_args(args: &[OsString]) -> Result<(PathBuf, Option<String>), String> {
+    match args {
+        [path] => {
+            let deb_path = PathBuf::from(path);
+            validate_deb_source_path(&deb_path)?;
+            Ok((deb_path, None))
+        }
+        [path, flag, hex] if flag == "--sha256" => {
+            let deb_path = PathBuf::from(path);
+            validate_deb_source_path(&deb_path)?;
+            let hex_str = hex
+                .to_str()
+                .filter(|s| is_valid_sha256_hex(s))
+                .ok_or_else(|| "Invalid --sha256 argument".to_owned())?;
+            Ok((deb_path, Some(hex_str.to_ascii_lowercase())))
+        }
+        _ => Err("Usage: argus-linux --install-update <deb-path> [--sha256 <hex>]".into()),
+    }
+}
+
+/// CLI entrypoint for `argus-linux --install-update <deb-path> [--sha256 <hex>]`.
+pub fn install_deb_from_cli(args: &[OsString]) -> Result<(), String> {
+    let (deb_path, expected_sha256) = parse_install_deb_cli_args(args)?;
+    install_deb_as_root(&deb_path, expected_sha256.as_deref())
+}
+
+fn open_update_install_lock(lock_path: &Path) -> Result<File, String> {
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(lock_path)
+        .map_err(|e| format!("Failed to open update install lock: {e}"))?;
+    let meta = lock.metadata().map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("Update install lock path is not a regular file".into());
+    }
+    lock.try_lock()
+        .map_err(|_| "Another Argus update installation is already running".to_owned())?;
+    Ok(lock)
+}
+
+fn resolve_install_caller_uid() -> Result<u32, String> {
+    let raw = env::var("PKEXEC_UID")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| env::var("SUDO_UID").ok().filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| "0".to_owned());
+    raw.trim()
+        .parse::<u32>()
+        .map_err(|_| format!("Invalid caller UID in environment: {raw}"))
+}
+
+struct StagingDirGuard(PathBuf);
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn stage_deb_from_source(
+    source_path: &Path,
+    expected_owner_uid: Option<u32>,
+    expected_sha256: Option<&str>,
+    staging_root: &Path,
+    max_bytes: u64,
+) -> Result<(StagingDirGuard, PathBuf), String> {
+    validate_deb_source_path(source_path)?;
+    if let Some(hex) = expected_sha256
+        && !is_valid_sha256_hex(hex)
+    {
+        return Err("Invalid expected SHA-256 digest".into());
+    }
+
+    let mut src = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(source_path)
+        .map_err(|e| format!("Failed to open update package: {e}"))?;
+    let meta = src
+        .metadata()
+        .map_err(|e| format!("Failed to inspect update package: {e}"))?;
+    if !meta.file_type().is_file() {
+        return Err("Update package is not a regular file".into());
+    }
+    if meta.len() == 0 {
+        return Err("Update package is empty".into());
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "Update package exceeds size limit ({max_bytes} bytes)"
+        ));
+    }
+    if (meta.mode() & 0o002) != 0 {
+        return Err("Refusing world-writable update package".into());
+    }
+    if let Some(caller_uid) = expected_owner_uid
+        && meta.uid() != 0
+        && meta.uid() != caller_uid
+    {
+        return Err("Refusing update package owned by an unexpected user".into());
+    }
+
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let mut created_dir = None;
+    for attempt in 0..STAGING_CREATE_ATTEMPTS {
+        let candidate = staging_root.join(format!("argus-update-{pid}-{nanos}-{attempt}"));
+        match fs::DirBuilder::new().mode(0o755).create(&candidate) {
+            Ok(()) => {
+                created_dir = Some(candidate);
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("Failed to create update staging directory: {err}")),
+        }
+    }
+    let stage_dir = created_dir
+        .ok_or_else(|| "Failed to allocate unique update staging directory".to_owned())?;
+    let guard = StagingDirGuard(stage_dir.clone());
+    fs::set_permissions(&stage_dir, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("Failed to set staging directory permissions: {e}"))?;
+
+    let staged_deb = stage_dir.join("argus-linux.deb");
+    let mut dst = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&staged_deb)
+        .map_err(|e| format!("Failed to create staged update package: {e}"))?;
+
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut copied = 0u64;
+    loop {
+        let n = src
+            .read(&mut buf)
+            .map_err(|e| format!("Failed to read update package: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        copied = copied.saturating_add(n as u64);
+        if copied > max_bytes {
+            return Err(format!(
+                "Update package exceeded size limit ({max_bytes} bytes)"
+            ));
+        }
+        hasher.update(&buf[..n]);
+        dst.write_all(&buf[..n])
+            .map_err(|e| format!("Failed to stage update package: {e}"))?;
+    }
+    if copied == 0 {
+        return Err("Update package is empty".into());
+    }
+    dst.sync_all()
+        .map_err(|e| format!("Failed to flush staged update package: {e}"))?;
+    dst.set_permissions(fs::Permissions::from_mode(0o644))
+        .map_err(|e| format!("Failed to set staged package permissions: {e}"))?;
+
+    if let Some(expected) = expected_sha256 {
+        let digest = hasher.finalize();
+        let mut actual = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write;
+            let _ = write!(&mut actual, "{b:02x}");
+        }
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err("Staged update package SHA-256 mismatch".into());
+        }
+    }
+
+    Ok((guard, staged_deb))
+}
+
+fn validate_deb_control_output(output: &str, expected_arch: &str) -> Result<(), String> {
+    let mut lines = output.lines().map(str::trim);
+    let package = lines
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing Package field in .deb metadata".to_owned())?;
+    let arch = lines
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing Architecture field in .deb metadata".to_owned())?;
+    let version = lines
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing Version field in .deb metadata".to_owned())?;
+    if lines.any(|line| !line.is_empty()) {
+        return Err("Unexpected extra metadata lines in .deb package".into());
+    }
+    if package != EXPECTED_DEB_PACKAGE {
+        return Err(format!(
+            "Refusing to install unrelated Debian package `{package}`"
+        ));
+    }
+    if arch != expected_arch && arch != "all" {
+        return Err(format!(
+            "Package architecture `{arch}` does not match host `{expected_arch}`"
+        ));
+    }
+    if ReleaseVersion::parse(version).is_none() {
+        return Err(format!("Invalid package version `{version}`"));
+    }
+    Ok(())
+}
+
+fn run_root_pkg_command(program: &str, args: &[&str]) -> Result<Output, String> {
+    Command::new(program)
+        .args(args)
+        .current_dir("/")
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("HOME", "/root")
+        .env("LC_MESSAGES", "C")
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Failed to execute {program}: {e}"))
+}
+
+fn validate_staged_deb_metadata(staged_deb: &Path) -> Result<(), String> {
+    if !Path::new(DPKG_DEB_PATH).is_file() {
+        return Err("dpkg-deb is not available to validate the update package".into());
+    }
+    let staged_str = staged_deb
+        .to_str()
+        .ok_or_else(|| "Staged update path is not valid UTF-8".to_owned())?;
+    let output = run_root_pkg_command(
+        DPKG_DEB_PATH,
+        &[
+            "--show",
+            "--showformat=${Package}\n${Architecture}\n${Version}\n",
+            staged_str,
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(summarize_command_error(DPKG_DEB_PATH, &output));
+    }
+    let text = String::from_utf8(output.stdout)
+        .map_err(|e| format!("Invalid UTF-8 in .deb metadata: {e}"))?;
+    validate_deb_control_output(&text, current_deb_arch())
+}
+
+fn should_retry_apt_without_sources(error_text: &str) -> bool {
+    let lower = error_text.to_ascii_lowercase();
+    lower.contains("malformed")
+        || lower.contains("sources.list")
+        || lower.contains("the list of sources could not be read")
+        || lower.contains("source list")
+        || lower.contains(".sources")
+}
+
+fn install_deb_as_root(deb_path: &Path, expected_sha256: Option<&str>) -> Result<(), String> {
+    if !is_euid_root() {
+        return Err("Requires root privileges to install update package".into());
+    }
+    let _lock = open_update_install_lock(Path::new(UPDATE_INSTALL_LOCK_PATH))?;
+    let caller_uid = resolve_install_caller_uid()?;
+    let (_staging_guard, staged_deb) = stage_deb_from_source(
+        deb_path,
+        Some(caller_uid),
+        expected_sha256,
+        Path::new("/tmp"),
+        MAX_DEB_BYTES,
+    )?;
+    validate_staged_deb_metadata(&staged_deb)?;
+
+    let staged_str = staged_deb
+        .to_str()
+        .ok_or_else(|| "Staged update path is not valid UTF-8".to_owned())?;
+
+    if Path::new(APT_GET_PATH).is_file() {
+        let output = run_root_pkg_command(
+            APT_GET_PATH,
+            &[
+                "-y",
+                "--no-remove",
+                "--no-install-recommends",
+                "-o",
+                "DPkg::Lock::Timeout=30",
+                "install",
+                staged_str,
+            ],
+        )?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let raw_combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let first_err = summarize_command_error(APT_GET_PATH, &output);
+        if should_retry_apt_without_sources(&raw_combined) {
+            let fallback = run_root_pkg_command(
+                APT_GET_PATH,
+                &[
+                    "-y",
+                    "--no-remove",
+                    "--no-install-recommends",
+                    "-o",
+                    "Dir::Etc::sourcelist=/dev/null",
+                    "-o",
+                    "Dir::Etc::sourceparts=-",
+                    "-o",
+                    "DPkg::Lock::Timeout=30",
+                    "install",
+                    staged_str,
+                ],
+            )?;
+            if fallback.status.success() {
+                return Ok(());
+            }
+            return Err(summarize_command_error(APT_GET_PATH, &fallback));
+        }
+        return Err(first_err);
+    }
+
+    if Path::new(DPKG_PATH).is_file() {
+        let output = run_root_pkg_command(DPKG_PATH, &["-i", staged_str])?;
+        if output.status.success() {
+            return Ok(());
+        }
+        return Err(summarize_command_error(DPKG_PATH, &output));
+    }
+
+    Err("Neither apt-get nor dpkg is available on this system".into())
 }
 
 /// Sends a standard FreeDesktop desktop notification via `org.freedesktop.Notifications`.
@@ -1617,5 +2242,284 @@ mod tests {
         assert_eq!(doc.features[0].title, "规则引擎");
         assert_eq!(doc.fixes.len(), 1);
         assert_eq!(doc.fixes[0].title, "内存优化");
+    }
+
+    #[test]
+    fn select_release_matches_sha256sums_txt_and_rejects_untrusted_checksums() {
+        let payload = r#"[
+            {
+                "tag_name":"linux-v0.0.6",
+                "prerelease":false,
+                "draft":false,
+                "published_at":"2026-12-30T10:00:00Z",
+                "body":"release notes",
+                "assets":[
+                    {"name":"argus-linux_0.0.6_amd64.deb","browser_download_url":"https://github.com/davinyue/argus-linux/releases/download/linux-v0.0.6/argus-linux_0.0.6_amd64.deb","size":1234},
+                    {"name":"argus-linux_0.0.6_arm64.deb","browser_download_url":"https://github.com/davinyue/argus-linux/releases/download/linux-v0.0.6/argus-linux_0.0.6_arm64.deb","size":1234},
+                    {"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/davinyue/argus-linux/releases/download/linux-v0.0.6/SHA256SUMS.txt","size":128}
+                ]
+            }
+        ]"#;
+        let (newer, _) = select_release_from_json(payload, "0.0.5", UpdateChannel::Stable).unwrap();
+        let rel = newer.unwrap();
+        assert_eq!(
+            rel.checksums_url.as_deref(),
+            Some(
+                "https://github.com/davinyue/argus-linux/releases/download/linux-v0.0.6/SHA256SUMS.txt"
+            )
+        );
+
+        let untrusted = r#"[
+            {
+                "tag_name":"linux-v0.0.6",
+                "prerelease":false,
+                "draft":false,
+                "published_at":"2026-12-30T10:00:00Z",
+                "body":"release notes",
+                "assets":[
+                    {"name":"SHA256SUMS.txt","browser_download_url":"https://evil.example/SHA256SUMS.txt","size":128}
+                ]
+            }
+        ]"#;
+        let (newer_untrusted, _) =
+            select_release_from_json(untrusted, "0.0.5", UpdateChannel::Stable).unwrap();
+        assert!(newer_untrusted.unwrap().checksums_url.is_none());
+    }
+
+    #[test]
+    fn install_deb_cli_args_and_control_metadata_validation() {
+        let valid_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let args = vec![
+            OsString::from("/tmp/argus-linux_0.0.6_amd64.deb"),
+            OsString::from("--sha256"),
+            OsString::from(valid_sha.to_ascii_uppercase()),
+        ];
+        let (path, sha) = parse_install_deb_cli_args(&args).unwrap();
+        assert_eq!(path, PathBuf::from("/tmp/argus-linux_0.0.6_amd64.deb"));
+        assert_eq!(sha.as_deref(), Some(valid_sha));
+
+        let bare = vec![OsString::from("/tmp/argus-linux_0.0.6_amd64.deb")];
+        assert_eq!(
+            parse_install_deb_cli_args(&bare),
+            Ok((PathBuf::from("/tmp/argus-linux_0.0.6_amd64.deb"), None))
+        );
+
+        assert!(parse_install_deb_cli_args(&[]).is_err());
+        assert!(parse_install_deb_cli_args(&[OsString::from("relative.deb")]).is_err());
+        assert!(parse_install_deb_cli_args(&[OsString::from("/tmp/../escape.deb")]).is_err());
+        assert!(parse_install_deb_cli_args(&[OsString::from("/tmp/not-a-deb.tar.gz")]).is_err());
+        assert!(
+            parse_install_deb_cli_args(&[
+                OsString::from("/tmp/argus-linux.deb"),
+                OsString::from("--sha256"),
+                OsString::from("short"),
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_install_deb_cli_args(&[
+                OsString::from("/tmp/argus-linux.deb"),
+                OsString::from("--unknown"),
+                OsString::from(valid_sha),
+            ])
+            .is_err()
+        );
+
+        assert!(validate_deb_control_output("argus-linux\namd64\n0.0.6\n", "amd64").is_ok());
+        assert!(validate_deb_control_output("argus-linux\nall\n0.0.6-beta.1\n", "arm64").is_ok());
+        assert!(validate_deb_control_output("other-pkg\namd64\n0.0.6\n", "amd64").is_err());
+        assert!(validate_deb_control_output("argus-linux\narm64\n0.0.6\n", "amd64").is_err());
+        assert!(validate_deb_control_output("argus-linux\namd64\nnot-semver\n", "amd64").is_err());
+        assert!(validate_deb_control_output("argus-linux\namd64\n", "amd64").is_err());
+        assert!(
+            validate_deb_control_output("argus-linux\namd64\n0.0.6\nextra\n", "amd64").is_err()
+        );
+    }
+
+    #[test]
+    fn stage_deb_enforces_security_boundaries_and_cleans_up() {
+        use std::os::unix::fs::symlink;
+
+        let base = env::temp_dir().join(format!(
+            "argus-updater-stage-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let src = base.join("argus-linux_0.0.6_amd64.deb");
+        fs::write(&src, b"abc").unwrap();
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o644)).unwrap();
+        let owner_uid = fs::metadata(&src).unwrap().uid();
+        let abc_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+        let staged_dir_path = {
+            let (guard, staged_deb) =
+                stage_deb_from_source(&src, Some(owner_uid), Some(abc_sha), &base, 1024).unwrap();
+            assert_eq!(fs::read(&staged_deb).unwrap(), b"abc");
+            assert_eq!(fs::metadata(&staged_deb).unwrap().mode() & 0o777, 0o644);
+            assert_eq!(fs::metadata(&guard.0).unwrap().mode() & 0o777, 0o755);
+            guard.0.clone()
+        };
+        assert!(!staged_dir_path.exists());
+
+        // Mismatched SHA-256 is rejected and temporary staging dir is removed on error.
+        assert!(
+            stage_deb_from_source(
+                &src,
+                Some(owner_uid),
+                Some("0000000000000000000000000000000000000000000000000000000000000000"),
+                &base,
+                1024,
+            )
+            .is_err()
+        );
+
+        // Symlink source is rejected via O_NOFOLLOW.
+        let link = base.join("link.deb");
+        symlink(&src, &link).unwrap();
+        assert!(stage_deb_from_source(&link, Some(owner_uid), Some(abc_sha), &base, 1024).is_err());
+
+        // World-writable source is rejected.
+        let ww = base.join("world-writable.deb");
+        fs::write(&ww, b"abc").unwrap();
+        fs::set_permissions(&ww, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(stage_deb_from_source(&ww, Some(owner_uid), Some(abc_sha), &base, 1024).is_err());
+
+        // Unexpected owner UID is rejected (when non-root).
+        if owner_uid != 0 {
+            let other_uid = owner_uid.saturating_add(1);
+            assert!(
+                stage_deb_from_source(&src, Some(other_uid), Some(abc_sha), &base, 1024).is_err()
+            );
+        }
+
+        // Named pipe (FIFO) must fail immediately via O_NONBLOCK instead of blocking root lock.
+        let fifo = base.join("pipe.deb");
+        let c_fifo = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        assert!(stage_deb_from_source(&fifo, Some(owner_uid), None, &base, 1024).is_err());
+
+        // Empty and oversized files are rejected.
+        let empty = base.join("empty.deb");
+        fs::write(&empty, b"").unwrap();
+        assert!(stage_deb_from_source(&empty, Some(owner_uid), None, &base, 1024).is_err());
+        assert!(stage_deb_from_source(&src, Some(owner_uid), Some(abc_sha), &base, 2).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pkexec_cancel_relaunch_resolution_and_apt_fallback_helpers() {
+        assert!(is_pkexec_cancelled(Some(126), ""));
+        assert!(is_pkexec_cancelled(
+            Some(127),
+            "Error executing command as another user: Request dismissed"
+        ));
+        assert!(is_pkexec_cancelled(
+            Some(127),
+            "The authentication dialogue was closed"
+        ));
+        assert!(!is_pkexec_cancelled(
+            Some(1),
+            "Update installation failed: systemd job canceled"
+        ));
+        assert!(!is_pkexec_cancelled(
+            Some(1),
+            "dpkg: error processing archive"
+        ));
+
+        let deb_release = ReleaseInfo {
+            tag: "linux-v0.0.6".into(),
+            version: "0.0.6".into(),
+            published_date: String::new(),
+            html_url: GITHUB_RELEASES_URL.into(),
+            body: String::new(),
+            prerelease: false,
+            asset: Some(ReleaseAsset {
+                name: "argus-linux_0.0.6_amd64.deb".into(),
+                download_url: "https://github.com/davinyue/argus-linux/releases/download/linux-v0.0.6/argus-linux_0.0.6_amd64.deb".into(),
+                size: 1234,
+            }),
+            checksums_url: None,
+        };
+        assert!(supports_deb_auto_install_with(
+            &deb_release,
+            true,
+            true,
+            true,
+            false,
+            true
+        ));
+        assert!(supports_deb_auto_install_with(
+            &deb_release,
+            true,
+            true,
+            true,
+            true,
+            false
+        ));
+        assert!(!supports_deb_auto_install_with(
+            &deb_release,
+            true,
+            true,
+            true,
+            false,
+            false
+        ));
+        assert!(!supports_deb_auto_install_with(
+            &deb_release,
+            true,
+            false,
+            true,
+            false,
+            true
+        ));
+        assert!(!supports_deb_auto_install_with(
+            &deb_release,
+            true,
+            true,
+            false,
+            false,
+            true
+        ));
+
+        assert!(should_retry_apt_without_sources(
+            "E: Malformed entry 1 in list file /etc/apt/sources.list.d/bad.list"
+        ));
+        assert!(should_retry_apt_without_sources(
+            "E: Conflicting values set for option Signed-By\nE: The list of sources could not be read."
+        ));
+        assert!(should_retry_apt_without_sources(
+            "E: Invalid syntax in /etc/apt/sources.list.d/thirdparty.sources"
+        ));
+        assert!(!should_retry_apt_without_sources(
+            "E: Unable to lock the administration directory"
+        ));
+
+        let base = env::temp_dir().join(format!("argus-relaunch-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let packaged = base.join("argus-linux");
+        let fallback = base.join("local-argus");
+        fs::write(&fallback, b"bin").unwrap();
+
+        let deleted_fallback = PathBuf::from(format!("{} (deleted)", fallback.display()));
+        assert_eq!(
+            resolve_relaunch_exe_with_packaged(&packaged, Some(&deleted_fallback)),
+            fallback
+        );
+
+        fs::write(&packaged, b"packaged").unwrap();
+        assert_eq!(
+            resolve_relaunch_exe_with_packaged(&packaged, Some(&deleted_fallback)),
+            packaged
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -799,6 +799,9 @@ impl Monitor {
             ],
             cx,
             |this, ch, _, cx| {
+                if this.settings_ui.update_state.is_installing_or_restarting() {
+                    return;
+                }
                 if this.app_settings.update.channel != ch
                     || this.settings_ui.error == Some("saveError")
                 {
@@ -806,9 +809,7 @@ impl Monitor {
                     let mut next = this.app_settings.clone();
                     next.update.channel = ch;
                     if this.save_app_settings(next) && changed {
-                        this.settings_ui.update_state.available = None;
-                        this.settings_ui.update_state.downloaded = None;
-                        this.settings_ui.update_state.error = None;
+                        this.settings_ui.update_state.reset_for_channel_change();
                     }
                     cx.notify();
                 }

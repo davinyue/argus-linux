@@ -944,6 +944,25 @@ impl Monitor {
         }
     }
 
+    pub(super) fn relaunch_after_update(
+        &mut self,
+        target_exe: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        crate::logging::info(
+            "updater",
+            &format!(
+                "relaunching Argus after update via {}",
+                target_exe.display()
+            ),
+        );
+        crate::config_io::schedule_relaunch_exe(target_exe)?;
+        self.global_hotkey.shutdown();
+        self.tray.shutdown();
+        cx.quit();
+        Ok(())
+    }
+
     fn on_window_shown(&mut self, cx: &mut Context<Self>) {
         self.window_open = true;
         self.window_active = true;
