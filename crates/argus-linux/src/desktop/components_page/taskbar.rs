@@ -326,6 +326,7 @@ enum Edge {
 
 #[derive(Clone, Copy, Debug)]
 struct PanelInfo {
+    tray_reserve: Option<f32>,
     edge: Edge,
     area: Bounds<Pixels>,
     dark: Option<bool>,
@@ -900,6 +901,7 @@ impl NativeTaskbarX11 {
         bar_bounds: Option<Bounds<Pixels>>,
         dragging: bool,
         need_dark: bool,
+        tray_count: Option<usize>,
     ) -> Option<PanelInfo> {
         if !dragging {
             let _ = self.drain_dock_events();
@@ -908,8 +910,18 @@ impl NativeTaskbarX11 {
         if dragging && let Some((_, cached)) = &self.last_panel {
             return *cached;
         }
+        // A notification can change the visible tray without changing the panel geometry.
+        let ttl = if tray_count.is_some()
+            && self
+                .last_panel
+                .is_some_and(|(_, p)| p.is_some_and(|p| p.tray_reserve.is_some()))
+        {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(2)
+        };
         if let Some((ts, cached)) = &self.last_panel
-            && now.saturating_duration_since(*ts) < Duration::from_secs(2)
+            && now.saturating_duration_since(*ts) < ttl
             && (!need_dark || cached.is_none_or(|p| p.dark.is_some()))
         {
             return *cached;
@@ -924,6 +936,7 @@ impl NativeTaskbarX11 {
             bar_bounds,
             prev_dark,
             need_dark,
+            tray_count,
         );
         self.watch_dock(found.map(|(_, win)| win));
         let info = found.map(|(info, _)| info);
@@ -1483,6 +1496,7 @@ fn derive_panel_strip_with_hints(
         PanelInfo {
             edge,
             area: Bounds::new(point(px(cx), px(cy)), size(px(cw), px(ch))),
+            tray_reserve: None,
             dark: None,
         },
         visual_resolved,
@@ -1615,6 +1629,77 @@ fn sample_drawable_luminances(
     }
     let msb_first = conn.setup().image_byte_order == ImageOrder::MSB_FIRST;
     collect_luminances_32bpp(&reply.data, msb_first, require_opaque && reply.depth == 32)
+}
+
+// Look for a run of empty panel followed by an icon near the estimated tray boundary.
+// Compare each column vertically so light, dark and coloured icons work alike.
+fn tray_icon_start(pixels: &[u8], width: usize, scale: f32) -> Option<usize> {
+    let mut blank = 0;
+    let mut start = None;
+    let mut ink = 0;
+    let min_blank = (24. * scale).round() as usize;
+    let min_ink = (4. * scale).round() as usize;
+    for x in 0..width {
+        let mut low = [255; 4];
+        let mut high = [0; 4];
+        for row in pixels.chunks_exact(width * 4) {
+            for c in 0..4 {
+                let v = row[x * 4 + c];
+                low[c] = low[c].min(v);
+                high[c] = high[c].max(v);
+            }
+        }
+        if (0..4).any(|c| high[c] - low[c] >= 48) {
+            if blank >= min_blank {
+                start = Some(x);
+                ink = 0;
+            }
+            blank = 0;
+            ink += 1;
+            if let Some(first) = start
+                && ink >= min_ink
+                && x - first < (12. * scale).round() as usize
+            {
+                return Some(first);
+            }
+        } else {
+            blank += 1;
+        }
+    }
+    None
+}
+
+fn sample_tray_reserve(
+    conn: &RustConnection,
+    win: u32,
+    (dx, dy, dw, dh): (i32, i32, u16, u16),
+    panel: PanelInfo,
+    scale: f32,
+    estimate: f32,
+) -> Option<f32> {
+    // Read the dock itself, never the composited desktop containing our own monitor.
+    let right = f32::from(panel.area.origin.x + panel.area.size.width) * scale - dx as f32;
+    let center = f32::from(panel.area.origin.y + panel.area.size.height / 2.) * scale - dy as f32;
+    let expected = right - estimate * scale;
+    let height = (f32::from(panel.area.size.height) * 0.75 * scale).round() as u16;
+    let rect = (
+        (expected - 88. * scale).round() as i32,
+        (center - f32::from(height) / 2.).round() as i32,
+        (176. * scale).round() as u16,
+        height,
+    );
+    let (x, y, w, h) = clamp_sample_rect(dw, dh, rect)?;
+    let reply = conn
+        .get_image(ImageFormat::Z_PIXMAP, win, x, y, w, h, u32::MAX)
+        .ok()?
+        .reply()
+        .ok()?;
+    if !matches!(reply.depth, 24 | 32) || reply.data.len() != usize::from(w) * usize::from(h) * 4 {
+        return None;
+    }
+    let first = f32::from(x) + tray_icon_start(&reply.data, usize::from(w), scale)? as f32;
+    // Ignore unrelated panel widgets outside a two-icon correction range.
+    ((first - expected).abs() <= 64. * scale).then_some((right - first) / scale + 6.)
 }
 
 fn bounds_intersect(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
@@ -1793,6 +1878,7 @@ fn x11_panel_with(
     bar_bounds: Option<Bounds<Pixels>>,
     prev_dark: Option<bool>,
     need_dark: bool,
+    tray_count: Option<usize>,
 ) -> Option<(PanelInfo, u32)> {
     let scale = screen.scale;
     if scale <= 0. {
@@ -1932,6 +2018,23 @@ fn x11_panel_with(
                 conn, root, root_phys, win, dock_phys, info, bar_bounds, scale, prev_dark,
             );
         }
+        if let Some(count) = tray_count
+            && matches!(info.edge, Edge::Top | Edge::Bottom)
+            && let Some(kde) = kde_panel_info(info.edge, screen.primary)
+            && kde
+                .tray_side_applets
+                .iter()
+                .any(|id| id == "org.kde.plasma.systemtray")
+        {
+            let estimate = kde_panel_reserve(
+                &kde,
+                false,
+                TaskPlacement::Tray,
+                count,
+                f32::from(info.area.size.height),
+            );
+            info.tray_reserve = sample_tray_reserve(conn, win, dock_phys, info, scale, estimate);
+        }
         (info, win)
     })
 }
@@ -1940,11 +2043,14 @@ fn x11_panel_initial(
     screen: &Screen,
     bar_bounds: Option<Bounds<Pixels>>,
     need_dark: bool,
+    tray_count: Option<usize>,
 ) -> Option<(PanelInfo, u32)> {
     let (conn, index) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots.get(index)?.root;
     let atoms = X11Atoms::intern(&conn)?;
-    x11_panel_with(&conn, root, &atoms, screen, 0, bar_bounds, None, need_dark)
+    x11_panel_with(
+        &conn, root, &atoms, screen, 0, bar_bounds, None, need_dark, tray_count,
+    )
 }
 
 fn x11_panel(
@@ -1953,11 +2059,12 @@ fn x11_panel(
     bar_bounds: Option<Bounds<Pixels>>,
     dragging: bool,
     need_dark: bool,
+    tray_count: Option<usize>,
 ) -> Option<PanelInfo> {
     if let Some(native) = native {
-        return native.cached_panel(screen, bar_bounds, dragging, need_dark);
+        return native.cached_panel(screen, bar_bounds, dragging, need_dark, tray_count);
     }
-    x11_panel_initial(screen, bar_bounds, need_dark).map(|(info, _)| info)
+    x11_panel_initial(screen, bar_bounds, need_dark, tray_count).map(|(info, _)| info)
 }
 
 fn detect_desktop_panel_dark_from(
@@ -4167,14 +4274,19 @@ fn compute_bar_layout(
             f32::from(p.area.size.height)
         }
     });
-    let auto_reserve = estimate_auto_reserve(
-        edge,
-        settings.placement,
-        sni_count,
-        thickness,
-        length,
-        screen.primary,
-    );
+    let auto_reserve = panel
+        .filter(|p| p.edge == edge && settings.placement == TaskPlacement::Tray)
+        .and_then(|p| p.tray_reserve)
+        .unwrap_or_else(|| {
+            estimate_auto_reserve(
+                edge,
+                settings.placement,
+                sni_count,
+                thickness,
+                length,
+                screen.primary,
+            )
+        });
     let reserve = total_reserve(auto_reserve, settings.offset);
     let (render_settings, paired, fallback_height) = fit_style(settings, vertical, thickness);
     let row_font = effective_row_font(&render_settings, paired, thickness);
@@ -4904,6 +5016,7 @@ impl Monitor {
             .unwrap_or(user_offset);
         let data = task_items(self);
         let sni_count = self.tray.sni_item_count();
+        let tray_count = (s.placement == TaskPlacement::Tray).then_some(sni_count);
         let dragging = self.components_ui.task_offset_dragging
             || self.components_ui.task_offset_preview.is_some();
         let cached_screens = self
@@ -4996,6 +5109,7 @@ impl Monitor {
                         Some(bar.bar_bounds),
                         dragging,
                         need_dark,
+                        tray_count,
                     )
                 };
                 let layout = compute_bar_layout(&current_screen, &s, &data, panel, sni_count);
@@ -5124,7 +5238,7 @@ impl Monitor {
         let initial_panel = if wayland {
             None
         } else {
-            x11_panel_initial(&screen, None, need_dark)
+            x11_panel_initial(&screen, None, need_dark, tray_count)
         };
         let panel = initial_panel.map(|(info, _)| info);
         let initial_dock = initial_panel.map(|(_, win)| win);
@@ -5352,6 +5466,7 @@ mod tests {
         let bottom_panel = PanelInfo {
             edge: Edge::Bottom,
             area: Bounds::new(point(px(1000.), px(1036.)), size(px(1920.), px(44.))),
+            tray_reserve: None,
             dark: None,
         };
         let (edge, centered) = placement(&scr, &s, Some(bottom_panel), (200., 32.), 160.);
@@ -5362,6 +5477,7 @@ mod tests {
         let left_panel = PanelInfo {
             edge: Edge::Left,
             area: Bounds::new(point(px(1000.), px(0.)), size(px(56.), px(1080.))),
+            tray_reserve: None,
             dark: None,
         };
         let left_s = TaskbarSettings {
@@ -5380,6 +5496,51 @@ mod tests {
         assert_eq!(f32::from(p.origin.y + p.size.height), 1036.);
         assert_eq!(f32::from(p.size.width), 336.);
         assert_eq!(f32::from(p.origin.x), 2492.);
+    }
+
+    #[test]
+    fn tray_boundary_tracks_notification_visibility_and_scale() {
+        for scale in [1usize, 2] {
+            let width = 176 * scale;
+            let mut pixels = vec![48; width * 4 * 16];
+            assert_eq!(tray_icon_start(&pixels, width, scale as f32), None);
+            for first in [128, 98] {
+                for x in first * scale..(first + 18) * scale {
+                    pixels[(width * 8 + x) * 4] = 220;
+                }
+                assert_eq!(
+                    tray_icon_start(&pixels, width, scale as f32),
+                    Some(first * scale)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tray_boundary_rejects_noise_and_crowded_panels() {
+        let mut pixels = vec![200; 176 * 4 * 16];
+        pixels[100 * 4] = 0;
+        assert_eq!(tray_icon_start(&pixels, 176, 1.), None);
+        pixels[..176 * 4].fill(0);
+        assert_eq!(tray_icon_start(&pixels, 176, 1.), None);
+    }
+
+    #[test]
+    fn measured_tray_reserve_precedes_manual_offset() {
+        let scr = screen();
+        let settings = TaskbarSettings {
+            offset: -10,
+            ..TaskbarSettings::default()
+        };
+        let panel = PanelInfo {
+            edge: Edge::Bottom,
+            area: Bounds::new(point(px(1000.), px(1036.)), size(px(1920.), px(44.))),
+            tray_reserve: Some(643.),
+            dark: None,
+        };
+        let layout = compute_bar_layout(&scr, &settings, &[], Some(panel), 10);
+        assert_eq!(layout.reserve, 633.);
+        assert_eq!(layout.bounds.origin.x + layout.bounds.size.width, px(2287.));
     }
 
     #[test]
@@ -6221,6 +6382,7 @@ plugin=org.kde.plasma.digitalclock
         let panel = PanelInfo {
             edge: Edge::Bottom,
             area: Bounds::new(point(px(0.), px(1036.)), size(px(1920.), px(44.))),
+            tray_reserve: None,
             dark: None,
         };
         let bar = Bounds::new(point(px(1000.), px(1042.)), size(px(260.), px(32.)));
