@@ -634,6 +634,226 @@ struct CachedKdeConfig {
 
 static KDE_CONFIG_CACHE: Mutex<Option<CachedKdeConfig>> = Mutex::new(None);
 
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+struct PlasmaRect {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+struct PlasmaWidget {
+    #[serde(rename = "type")]
+    kind: String,
+    geometry: PlasmaRect,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+struct PlasmaPanel {
+    location: String,
+    screen: PlasmaRect,
+    thickness: f32,
+    floating: bool,
+    alignment: String,
+    offset: f32,
+    minimum: f32,
+    maximum: f32,
+    widgets: Vec<PlasmaWidget>,
+}
+
+static WAYLAND_PLASMA_PANELS: Mutex<Vec<PlasmaPanel>> = Mutex::new(Vec::new());
+
+fn is_kde_wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+        && std::env::var_os("XDG_CURRENT_DESKTOP")
+            .is_some_and(|v| v.to_string_lossy().to_ascii_uppercase().contains("KDE"))
+}
+
+async fn read_plasma_panels(connection: &zbus::Connection) -> Option<Vec<PlasmaPanel>> {
+    // Plasma exposes widget geometry on Wayland through its scripting API.
+    // Only read properties; never change the user's panel configuration.
+    const SCRIPT: &str = r#"print(JSON.stringify(panels().map(function(p) {
+        return {location:p.location, screen:screenGeometry(p.screen),
+            thickness:p.formFactor === "vertical" ? p.width : p.height,
+            floating:p.floating, alignment:p.alignment, offset:p.offset,
+            minimum:p.minimumLength, maximum:p.maximumLength,
+            widgets:p.widgets().map(function(w) { return {type:w.type, geometry:w.geometry}; })};
+    })))"#;
+    let reply = connection
+        .call_method(
+            Some("org.kde.plasmashell"),
+            "/PlasmaShell",
+            Some("org.kde.PlasmaShell"),
+            "evaluateScript",
+            &(SCRIPT,),
+        )
+        .await
+        .ok()?;
+    let json: String = reply.body().deserialize().ok()?;
+    serde_json::from_str(&json).ok()
+}
+
+async fn poll_plasma_panels(
+    connection: Option<zbus::Connection>,
+) -> (Option<zbus::Connection>, Option<Vec<PlasmaPanel>>) {
+    let connection = match connection {
+        Some(connection) => connection,
+        None => {
+            let Ok(builder) = zbus::connection::Builder::session() else {
+                return (None, None);
+            };
+            let Ok(connection) = builder.method_timeout(Duration::from_secs(2)).build().await
+            else {
+                return (None, None);
+            };
+            connection
+        }
+    };
+    let panels = read_plasma_panels(&connection).await;
+    (panels.as_ref().map(|_| connection), panels)
+}
+
+fn plasma_panel_gap(panel: &PlasmaPanel, edge: Edge) -> f32 {
+    if !panel.floating {
+        return 0.;
+    }
+    let vertical = matches!(edge, Edge::Left | Edge::Right);
+    let leading = panel
+        .widgets
+        .iter()
+        .filter_map(|widget| {
+            let rect = &widget.geometry;
+            let (position, extent) = if vertical {
+                (rect.x, rect.width)
+            } else {
+                (rect.y, rect.height)
+            };
+            // Applets are centered within the panel's thickness. Prefer the one
+            // spanning the thickness to avoid rounding from small icons.
+            (extent > 0.).then_some((extent, position - (panel.thickness - extent) / 2.))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, position)| position);
+    let Some(leading) = leading else { return 8. };
+    // Plasma keeps the layer surface's fixed padding even when it retracts
+    // the floating panel. Widget scene coordinates move as floatingness changes.
+    // The default Plasma padding is 8 logical pixels on each side.
+    match edge {
+        Edge::Top | Edge::Left => leading.clamp(0., 8.),
+        Edge::Bottom | Edge::Right => (16. - leading).clamp(0., 8.),
+    }
+}
+
+fn plasma_panel_position(
+    panels: &[PlasmaPanel],
+    screen: &Screen,
+    edge: Edge,
+    placement: TaskPlacement,
+) -> Option<(PanelInfo, f32)> {
+    let location = match edge {
+        Edge::Bottom => "bottom",
+        Edge::Top => "top",
+        Edge::Left => "left",
+        Edge::Right => "right",
+    };
+    let sx = f32::from(screen.area.origin.x);
+    let sy = f32::from(screen.area.origin.y);
+    let sw = f32::from(screen.area.size.width);
+    let sh = f32::from(screen.area.size.height);
+    let panel = panels.iter().find(|p| {
+        p.location == location
+            && (p.screen.x - sx).abs() < 2.
+            && (p.screen.y - sy).abs() < 2.
+            && (p.screen.width - sw).abs() < 2.
+            && (p.screen.height - sh).abs() < 2.
+            && p.thickness >= 16.
+    })?;
+    let vertical = matches!(edge, Edge::Left | Edge::Right);
+    let length = if vertical { sh } else { sw };
+    let axis = |r: &PlasmaRect| {
+        if vertical {
+            (r.y, r.height)
+        } else {
+            (r.x, r.width)
+        }
+    };
+    let widgets: Vec<_> = panel
+        .widgets
+        .iter()
+        .filter(|w| {
+            let (_, extent) = axis(&w.geometry);
+            extent > 0.
+        })
+        .collect();
+    let first = widgets
+        .iter()
+        .map(|w| axis(&w.geometry).0)
+        .reduce(f32::min)?;
+    let last = widgets
+        .iter()
+        .map(|w| {
+            let (start, extent) = axis(&w.geometry);
+            start + extent
+        })
+        .reduce(f32::max)?;
+    // Widget coordinates are local to the panel. Account for a shorter, aligned panel.
+    let panel_length = (last + first).clamp(
+        panel.minimum.max(1.).min(length),
+        panel.maximum.max(panel.minimum).min(length).max(1.),
+    );
+    let panel_start = match panel.alignment.as_str() {
+        "left" | "top" => 0.,
+        "right" | "bottom" => length - panel_length,
+        _ => (length - panel_length) / 2.,
+    } + panel.offset;
+    let boundary = match placement {
+        TaskPlacement::Tray => widgets
+            .iter()
+            .find(|w| w.kind == "org.kde.plasma.systemtray")
+            .map(|w| axis(&w.geometry).0)?,
+        TaskPlacement::Start => widgets
+            .iter()
+            .find(|w| {
+                matches!(
+                    w.kind.as_str(),
+                    "org.kde.plasma.icontasks"
+                        | "org.kde.plasma.taskmanager"
+                        | "org.kde.plasma.panelspacer"
+                )
+            })
+            .map(|w| axis(&w.geometry).0)?,
+    } + panel_start;
+    let reserve = match placement {
+        TaskPlacement::Tray => length - boundary + 6.,
+        TaskPlacement::Start => boundary + 6.,
+    }
+    .clamp(0., length);
+    let thickness = panel.thickness.min(if vertical { sw } else { sh });
+    let gap = plasma_panel_gap(panel, edge);
+    let area = match edge {
+        Edge::Bottom => Bounds::new(
+            point(px(sx), px(sy + sh - gap - thickness)),
+            size(px(sw), px(thickness)),
+        ),
+        Edge::Top => Bounds::new(point(px(sx), px(sy + gap)), size(px(sw), px(thickness))),
+        Edge::Left => Bounds::new(point(px(sx + gap), px(sy)), size(px(thickness), px(sh))),
+        Edge::Right => Bounds::new(
+            point(px(sx + sw - gap - thickness), px(sy)),
+            size(px(thickness), px(sh)),
+        ),
+    };
+    Some((
+        PanelInfo {
+            edge,
+            area,
+            tray_reserve: None,
+            dark: None,
+        },
+        reserve,
+    ))
+}
+
 fn kde_panel_info(edge: Edge, primary_screen: bool) -> Option<KdePanelInfo> {
     let is_kde = std::env::var_os("XDG_CURRENT_DESKTOP")
         .is_some_and(|v| v.to_string_lossy().to_ascii_uppercase().contains("KDE"));
@@ -3810,6 +4030,7 @@ impl Render for Taskbar {
         let font_px = px(self.row_font);
         let vertical = matches!(self.edge, Edge::Left | Edge::Right);
         let paired = self.paired;
+        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
         let mut bar = if vertical {
             column().items_center()
         } else if paired {
@@ -3874,6 +4095,7 @@ impl Render for Taskbar {
                 match col {
                     PairedColumn::Stacked { idx, item } => {
                         let target = HoverTarget::from_metric(&item.metric);
+                        let move_target = target.clone();
                         let hovered = active_hover.is_some_and(|h| h == &target);
                         bar = bar.child(
                             Self::cell(
@@ -3887,11 +4109,14 @@ impl Render for Taskbar {
                                 false,
                             )
                             .id(("tb-cell", idx))
-                            .on_hover(cx.listener(
-                                move |this, is_hovered, _, cx| {
-                                    this.hover_cell(idx, target.clone(), *is_hovered, cx);
-                                },
-                            )),
+                            .on_hover(cx.listener(move |this, is_hovered, _, cx| {
+                                this.hover_cell(idx, target.clone(), *is_hovered, cx);
+                            }))
+                            .when(wayland, |d| {
+                                d.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                    this.hover_cell(idx, move_target.clone(), true, cx);
+                                }))
+                            }),
                         );
                     }
                     PairedColumn::Pair { top, bottom } => {
@@ -3905,6 +4130,7 @@ impl Render for Taskbar {
                         let mut col_div = column().gap(px(2.));
                         for (cell_id, i) in std::iter::once(top).chain(bottom) {
                             let target = HoverTarget::from_metric(&i.metric);
+                            let move_target = target.clone();
                             let hovered = active_hover.is_some_and(|h| h == &target);
                             col_div = col_div.child(
                                 Self::cell(
@@ -3918,11 +4144,14 @@ impl Render for Taskbar {
                                     false,
                                 )
                                 .id(("tb-cell", cell_id))
-                                .on_hover(cx.listener(
-                                    move |this, is_hovered, _, cx| {
-                                        this.hover_cell(cell_id, target.clone(), *is_hovered, cx);
-                                    },
-                                )),
+                                .on_hover(cx.listener(move |this, is_hovered, _, cx| {
+                                    this.hover_cell(cell_id, target.clone(), *is_hovered, cx);
+                                }))
+                                .when(wayland, |d| {
+                                    d.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                        this.hover_cell(cell_id, move_target.clone(), true, cx);
+                                    }))
+                                }),
                             );
                         }
                         bar = bar.child(col_div);
@@ -3932,6 +4161,7 @@ impl Render for Taskbar {
         } else {
             bar = bar.children(visible.iter().enumerate().map(|(idx, i)| {
                 let target = HoverTarget::from_metric(&i.metric);
+                let move_target = target.clone();
                 let hovered = active_hover.is_some_and(|h| h == &target);
                 Self::cell(
                     &self.settings,
@@ -3947,6 +4177,11 @@ impl Render for Taskbar {
                 .on_hover(cx.listener(move |this, is_hovered, _, cx| {
                     this.hover_cell(idx, target.clone(), *is_hovered, cx);
                 }))
+                .when(wayland, |d| {
+                    d.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        this.hover_cell(idx, move_target.clone(), true, cx);
+                    }))
+                })
             }));
         }
         if visible.len() < self.items.len() {
@@ -4257,6 +4492,7 @@ fn compute_bar_layout(
     data: &[TaskItem],
     panel: Option<PanelInfo>,
     sni_count: usize,
+    reserve_override: Option<f32>,
 ) -> BarLayout {
     let edge = requested_edge(settings.edge)
         .or_else(|| panel.map(|p| p.edge))
@@ -4274,9 +4510,12 @@ fn compute_bar_layout(
             f32::from(p.area.size.height)
         }
     });
-    let auto_reserve = panel
-        .filter(|p| p.edge == edge && settings.placement == TaskPlacement::Tray)
-        .and_then(|p| p.tray_reserve)
+    let auto_reserve = reserve_override
+        .or_else(|| {
+            panel
+                .filter(|p| p.edge == edge && settings.placement == TaskPlacement::Tray)
+                .and_then(|p| p.tray_reserve)
+        })
         .unwrap_or_else(|| {
             estimate_auto_reserve(
                 edge,
@@ -4313,6 +4552,22 @@ fn compute_bar_layout(
         bounds,
         reserve,
     }
+}
+
+fn screen_edge_inset(screen: &Screen, bounds: Bounds<Pixels>, edge: Edge) -> f32 {
+    let left = f32::from(screen.area.origin.x);
+    let top = f32::from(screen.area.origin.y);
+    let right = left + f32::from(screen.area.size.width);
+    let bottom = top + f32::from(screen.area.size.height);
+    let x = f32::from(bounds.origin.x);
+    let y = f32::from(bounds.origin.y);
+    match edge {
+        Edge::Bottom => bottom - y - f32::from(bounds.size.height),
+        Edge::Top => y - top,
+        Edge::Left => x - left,
+        Edge::Right => right - x - f32::from(bounds.size.width),
+    }
+    .max(0.)
 }
 
 fn hover_anchor_rect(
@@ -4454,40 +4709,41 @@ fn wayland_layer_options(
     edge: Edge,
     placement: TaskPlacement,
     reserve: f32,
+    inset: f32,
 ) -> gpui::layer_shell::LayerShellOptions {
     use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
     let (anchor, margin) = match (edge, placement) {
         (Edge::Bottom, TaskPlacement::Tray) => (
             Anchor::BOTTOM | Anchor::RIGHT,
-            (px(0.), px(reserve), px(0.), px(0.)),
+            (px(0.), px(reserve), px(inset), px(0.)),
         ),
         (Edge::Bottom, TaskPlacement::Start) => (
             Anchor::BOTTOM | Anchor::LEFT,
-            (px(0.), px(0.), px(0.), px(reserve)),
+            (px(0.), px(0.), px(inset), px(reserve)),
         ),
         (Edge::Top, TaskPlacement::Tray) => (
             Anchor::TOP | Anchor::RIGHT,
-            (px(0.), px(reserve), px(0.), px(0.)),
+            (px(inset), px(reserve), px(0.), px(0.)),
         ),
         (Edge::Top, TaskPlacement::Start) => (
             Anchor::TOP | Anchor::LEFT,
-            (px(0.), px(0.), px(0.), px(reserve)),
+            (px(inset), px(0.), px(0.), px(reserve)),
         ),
         (Edge::Left, TaskPlacement::Tray) => (
             Anchor::LEFT | Anchor::BOTTOM,
-            (px(0.), px(0.), px(reserve), px(0.)),
+            (px(0.), px(0.), px(reserve), px(inset)),
         ),
         (Edge::Left, TaskPlacement::Start) => (
             Anchor::LEFT | Anchor::TOP,
-            (px(reserve), px(0.), px(0.), px(0.)),
+            (px(reserve), px(0.), px(0.), px(inset)),
         ),
         (Edge::Right, TaskPlacement::Tray) => (
             Anchor::RIGHT | Anchor::BOTTOM,
-            (px(0.), px(0.), px(reserve), px(0.)),
+            (px(0.), px(inset), px(reserve), px(0.)),
         ),
         (Edge::Right, TaskPlacement::Start) => (
             Anchor::RIGHT | Anchor::TOP,
-            (px(reserve), px(0.), px(0.), px(0.)),
+            (px(reserve), px(inset), px(0.), px(0.)),
         ),
     };
     LayerShellOptions {
@@ -4551,56 +4807,22 @@ fn wayland_popup_options(
 }
 
 fn wayland_popup_layer_options(
-    edge: Edge,
-    placement: TaskPlacement,
-    reserve: f32,
-    bar_size: gpui::Size<Pixels>,
+    screen: &Screen,
+    bounds: Bounds<Pixels>,
 ) -> gpui::layer_shell::LayerShellOptions {
     use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
-    let perp = match edge {
-        Edge::Bottom | Edge::Top => f32::from(bar_size.height) + 6.,
-        Edge::Left | Edge::Right => f32::from(bar_size.width) + 6.,
-    };
-    let (anchor, margin) = match (edge, placement) {
-        (Edge::Bottom, TaskPlacement::Tray) => (
-            Anchor::BOTTOM | Anchor::RIGHT,
-            (px(0.), px(reserve), px(perp), px(0.)),
-        ),
-        (Edge::Bottom, TaskPlacement::Start) => (
-            Anchor::BOTTOM | Anchor::LEFT,
-            (px(0.), px(0.), px(perp), px(reserve)),
-        ),
-        (Edge::Top, TaskPlacement::Tray) => (
-            Anchor::TOP | Anchor::RIGHT,
-            (px(perp), px(reserve), px(0.), px(0.)),
-        ),
-        (Edge::Top, TaskPlacement::Start) => (
-            Anchor::TOP | Anchor::LEFT,
-            (px(perp), px(0.), px(0.), px(reserve)),
-        ),
-        (Edge::Right, TaskPlacement::Tray) => (
-            Anchor::RIGHT | Anchor::BOTTOM,
-            (px(0.), px(perp), px(reserve), px(0.)),
-        ),
-        (Edge::Right, TaskPlacement::Start) => (
-            Anchor::RIGHT | Anchor::TOP,
-            (px(reserve), px(perp), px(0.), px(0.)),
-        ),
-        (Edge::Left, TaskPlacement::Tray) => (
-            Anchor::LEFT | Anchor::BOTTOM,
-            (px(0.), px(0.), px(reserve), px(perp)),
-        ),
-        (Edge::Left, TaskPlacement::Start) => (
-            Anchor::LEFT | Anchor::TOP,
-            (px(reserve), px(0.), px(0.), px(perp)),
-        ),
-    };
+    let x = f32::from(bounds.origin.x - screen.area.origin.x);
+    let y = f32::from(bounds.origin.y - screen.area.origin.y);
     LayerShellOptions {
         namespace: "argus-taskbar-popup".into(),
-        layer: Layer::Overlay,
-        anchor,
+        layer: if is_kde_wayland() {
+            Layer::Top
+        } else {
+            Layer::Overlay
+        },
+        anchor: Anchor::TOP | Anchor::LEFT,
         exclusive_zone: Some(px(-1.)),
-        margin: Some(margin),
+        margin: Some((px(y), px(0.), px(0.), px(x))),
         keyboard_interactivity: KeyboardInteractivity::None,
         ..Default::default()
     }
@@ -4650,6 +4872,21 @@ impl Monitor {
 
     fn taskbar_enter_cell(&mut self, cell_id: usize, target: HoverTarget, cx: &mut Context<Self>) {
         if self.components_ui.task_offset_dragging {
+            return;
+        }
+        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        if wayland && self.taskbar_hover.bar_hovered && self.taskbar_hover.bar_cell == Some(cell_id)
+        {
+            return;
+        }
+        // GPUI may retain a hit-test position after the pointer leaves a Wayland
+        // surface. Only accept entries while the compositor reports it hovered.
+        if wayland
+            && !self.taskbar.is_some_and(|bar| {
+                bar.update(cx, |_, w, _| w.is_window_hovered())
+                    .unwrap_or(false)
+            })
+        {
             return;
         }
         let seq = self.taskbar_hover.enter_cell(cell_id);
@@ -4824,6 +5061,12 @@ impl Monitor {
                 } else if size_changed {
                     window.resize(pbounds.size);
                 }
+                if wayland && use_layer && moved {
+                    window.set_layer_shell_position(point(
+                        pbounds.origin.x - screen.area.origin.x,
+                        pbounds.origin.y - screen.area.origin.y,
+                    ));
+                }
                 cx.notify();
             });
             if updated.is_ok() {
@@ -4843,27 +5086,6 @@ impl Monitor {
         }
 
         let tried_anchored_popup = wayland && !use_layer;
-        let offset = self
-            .components_ui
-            .task_offset_preview
-            .unwrap_or(self.component_settings.taskbar.offset);
-        let sni_count = self.tray.sni_item_count();
-        let length = if vertical {
-            f32::from(screen.area.size.height)
-        } else {
-            f32::from(screen.area.size.width)
-        };
-        let reserve = total_reserve(
-            estimate_auto_reserve(
-                edge,
-                settings.placement,
-                sni_count,
-                self.components_ui.taskbar_panel_thickness,
-                length,
-                screen.primary,
-            ),
-            offset,
-        );
         let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(pbounds)),
             display_id: Some(screen.display),
@@ -4890,12 +5112,8 @@ impl Monitor {
                     edge,
                 ));
             } else {
-                options.kind = WindowKind::LayerShell(wayland_popup_layer_options(
-                    edge,
-                    settings.placement,
-                    reserve,
-                    bar_bounds.size,
-                ));
+                options.kind =
+                    WindowKind::LayerShell(wayland_popup_layer_options(&screen, pbounds));
             }
         } else {
             options.kind = WindowKind::PopUp;
@@ -4946,6 +5164,9 @@ impl Monitor {
                 match result {
                     Ok(h) if h.update(cx, |_, _, _| ()).is_ok() => {
                         m.taskbar_popup = Some(h);
+                        if wayland {
+                            m.watch_wayland_popup_hover(generation, cx);
+                        }
                         if latest_target != opened_target {
                             m.show_taskbar_hover_popup(latest_target, false, cx);
                         }
@@ -4961,6 +5182,47 @@ impl Monitor {
                     }
                 }
             });
+        })
+        .detach();
+    }
+
+    fn watch_wayland_popup_hover(&mut self, generation: u64, cx: &mut Context<Self>) {
+        // Wayland cannot query the global pointer. Check the compositor's hover status
+        // for both surfaces, including the gap between the bar and its popup.
+        cx.spawn(async move |view, cx| {
+            let mut outside = 0;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                let result = view.update(cx, |m, cx| {
+                    if m.taskbar_popup_generation != generation {
+                        return None;
+                    }
+                    let popup = m.taskbar_popup?;
+                    let over_popup = popup
+                        .update(cx, |_, w, _| w.is_window_hovered())
+                        .unwrap_or(false);
+                    let over_bar = m.taskbar.is_some_and(|bar| {
+                        bar.update(cx, |_, w, _| w.is_window_hovered())
+                            .unwrap_or(false)
+                    });
+                    if over_bar || over_popup {
+                        outside = 0;
+                    } else {
+                        outside += 1;
+                    }
+                    if outside >= 2 {
+                        m.close_taskbar_popup_inner(true, cx);
+                        None
+                    } else {
+                        Some(())
+                    }
+                });
+                if !matches!(result, Ok(Some(()))) {
+                    break;
+                }
+            }
         })
         .detach();
     }
@@ -5035,21 +5297,39 @@ impl Monitor {
             return;
         };
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-        let surface_key = if wayland {
-            let edge = requested_edge(s.edge).unwrap_or(Edge::Bottom);
-            let len = if matches!(edge, Edge::Left | Edge::Right) {
-                f32::from(screen.area.size.height)
+        let wayland_panel = if is_kde_wayland() {
+            let panels = WAYLAND_PLASMA_PANELS.lock().unwrap();
+            let edges = if let Some(edge) = requested_edge(s.edge) {
+                vec![edge]
             } else {
-                f32::from(screen.area.size.width)
+                vec![Edge::Bottom, Edge::Top, Edge::Left, Edge::Right]
             };
-            let auto_reserve =
-                estimate_auto_reserve(edge, s.placement, sni_count, None, len, screen.primary);
+            edges
+                .into_iter()
+                .find_map(|edge| plasma_panel_position(&panels, &screen, edge, s.placement))
+        } else {
+            None
+        };
+        let wayland_reserve = wayland_panel.map(|(_, reserve)| reserve);
+        let wayland_layout = wayland.then(|| {
+            compute_bar_layout(
+                &screen,
+                &s,
+                &data,
+                wayland_panel.map(|(p, _)| p),
+                sni_count,
+                wayland_reserve,
+            )
+        });
+        let surface_key = if wayland {
+            let layout = wayland_layout.as_ref().unwrap();
+            let inset = screen_edge_inset(&screen, layout.bounds, layout.edge);
             serde_json::to_string(&(
                 &screen.key,
-                edge,
+                layout.edge,
                 s.placement,
-                s.offset,
-                auto_reserve.round() as i32,
+                (layout.reserve * 10.).round() as i32,
+                (inset * 10.).round() as i32,
             ))
             .unwrap_or_default()
         } else {
@@ -5101,7 +5381,7 @@ impl Monitor {
                 }
                 let need_dark = s.appearance == TaskAppearance::Auto;
                 let panel = if wayland {
-                    None
+                    wayland_panel.map(|(p, _)| p)
                 } else {
                     x11_panel(
                         &current_screen,
@@ -5112,7 +5392,14 @@ impl Monitor {
                         tray_count,
                     )
                 };
-                let layout = compute_bar_layout(&current_screen, &s, &data, panel, sni_count);
+                let layout = compute_bar_layout(
+                    &current_screen,
+                    &s,
+                    &data,
+                    panel,
+                    sni_count,
+                    wayland_reserve,
+                );
                 let detected_dark = if !need_dark {
                     None
                 } else if wayland {
@@ -5240,9 +5527,13 @@ impl Monitor {
         } else {
             x11_panel_initial(&screen, None, need_dark, tray_count)
         };
-        let panel = initial_panel.map(|(info, _)| info);
+        let panel = if wayland {
+            wayland_panel.map(|(p, _)| p)
+        } else {
+            initial_panel.map(|(info, _)| info)
+        };
         let initial_dock = initial_panel.map(|(_, win)| win);
-        let layout = compute_bar_layout(&screen, &s, &data, panel, sni_count);
+        let layout = compute_bar_layout(&screen, &s, &data, panel, sni_count, wayland_reserve);
         let detected_dark = if !need_dark {
             None
         } else if wayland {
@@ -5276,11 +5567,20 @@ impl Monitor {
             ..Default::default()
         };
         if wayland {
-            options.kind = WindowKind::LayerShell(wayland_layer_options(
+            let mut layer = wayland_layer_options(
                 layout.edge,
                 s.placement,
                 layout.reserve,
-            ));
+                screen_edge_inset(&screen, layout.bounds, layout.edge),
+            );
+            if is_kde_wayland() {
+                // KWin treats this scope as a dock, which survives Show Desktop.
+                layer.namespace = "dock".into();
+                // Keep the monitor above normal windows while allowing fullscreen
+                // capture surfaces to cover it. Overlay would draw over them.
+                layer.layer = gpui::layer_shell::Layer::Top;
+            }
+            options.kind = WindowKind::LayerShell(layer);
         } else {
             options.kind = WindowKind::PopUp;
         }
@@ -5305,34 +5605,73 @@ impl Monitor {
             };
             window.set_window_title("Argus Taskbar Monitor");
             cx.new(|cx: &mut Context<Taskbar>| {
-                let dock_watch = (!wayland).then(|| {
-                    cx.spawn(async move |view, cx| {
+                let dock_watch = if is_kde_wayland() {
+                    Some(cx.spawn(async move |view, cx| {
+                        let mut connection = None;
+                        let mut failures = 0;
                         loop {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(120))
+                            let (next_connection, panels) = cx
+                                .background_executor()
+                                .spawn(poll_plasma_panels(connection.take()))
                                 .await;
-                            let trigger = view.update(cx, |bar, _| {
-                                if bar.drag_start.is_some() {
-                                    return None;
-                                }
-                                let changed = bar
-                                    .native
-                                    .as_mut()
-                                    .is_some_and(NativeTaskbarX11::drain_dock_events);
-                                changed.then(|| bar.monitor.clone())
-                            });
-                            match trigger {
-                                Ok(Some(monitor)) => {
-                                    if let Some(m) = monitor.upgrade() {
-                                        let _ = m.update(cx, |m, cx| m.update_taskbar(cx));
+                            connection = next_connection;
+                            failures = if panels.is_some() { 0 } else { failures + 1 };
+                            let changed = {
+                                let mut cached = WAYLAND_PLASMA_PANELS.lock().unwrap();
+                                match panels {
+                                    Some(panels) if *cached != panels => {
+                                        *cached = panels;
+                                        true
                                     }
+                                    None if failures >= 3 && !cached.is_empty() => {
+                                        cached.clear();
+                                        true
+                                    }
+                                    _ => false,
                                 }
-                                Ok(None) => {}
-                                Err(_) => break,
+                            };
+                            let monitor = view.update(cx, |bar, _| bar.monitor.clone());
+                            let Ok(monitor) = monitor else { break };
+                            if changed && let Some(m) = monitor.upgrade() {
+                                let _ = m.update(cx, |m, cx| m.update_taskbar(cx));
                             }
+                            cx.background_executor()
+                                .timer(Duration::from_secs(if failures > 0 { 10 } else { 2 }))
+                                .await;
                         }
+                    }))
+                } else if !wayland {
+                    Some({
+                        cx.spawn(async move |view, cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(120))
+                                    .await;
+                                let trigger = view.update(cx, |bar, _| {
+                                    if bar.drag_start.is_some() {
+                                        return None;
+                                    }
+                                    let changed = bar
+                                        .native
+                                        .as_mut()
+                                        .is_some_and(NativeTaskbarX11::drain_dock_events);
+                                    changed.then(|| bar.monitor.clone())
+                                });
+                                match trigger {
+                                    Ok(Some(monitor)) => {
+                                        if let Some(m) = monitor.upgrade() {
+                                            let _ = m.update(cx, |m, cx| m.update_taskbar(cx));
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(_) => break,
+                                }
+                            }
+                        })
                     })
-                });
+                } else {
+                    None
+                };
                 Taskbar {
                     settings: layout.render_settings,
                     items: layout.items,
@@ -5538,7 +5877,7 @@ mod tests {
             tray_reserve: Some(643.),
             dark: None,
         };
-        let layout = compute_bar_layout(&scr, &settings, &[], Some(panel), 10);
+        let layout = compute_bar_layout(&scr, &settings, &[], Some(panel), 10, None);
         assert_eq!(layout.reserve, 633.);
         assert_eq!(layout.bounds.origin.x + layout.bounds.size.width, px(2287.));
     }
@@ -5862,91 +6201,169 @@ plugin=org.kde.plasma.digitalclock
             ),
         ];
         for (edge, place, reserve, expected_anchor, (t, r, b, l)) in cases {
-            let opts = wayland_layer_options(edge, place, reserve);
+            let opts = wayland_layer_options(edge, place, reserve, 0.);
             assert_eq!(opts.anchor, expected_anchor);
             assert_eq!(opts.margin, Some((px(t), px(r), px(b), px(l))));
         }
     }
 
     #[test]
-    fn wayland_popup_options_and_layer_fallback_cover_all_edges_and_placements() {
+    fn wayland_popup_options_and_layer_fallback_cover_all_edges() {
         use gpui::layer_shell::Anchor;
         use gpui::popup::{PopupAnchor, PopupGravity};
-        let bar_sz = size(px(200.), px(36.));
-        let edges = [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right];
-        let placements = [TaskPlacement::Tray, TaskPlacement::Start];
-
-        for edge in edges {
-            let (anchor, gravity, offset) = wayland_popup_geometry(edge);
-            match edge {
-                Edge::Bottom => {
-                    assert_eq!(anchor, PopupAnchor::Top);
-                    assert_eq!(gravity, PopupGravity::Top);
-                    assert_eq!(offset, point(px(0.), px(-6.)));
-                }
-                Edge::Top => {
-                    assert_eq!(anchor, PopupAnchor::Bottom);
-                    assert_eq!(gravity, PopupGravity::Bottom);
-                    assert_eq!(offset, point(px(0.), px(6.)));
-                }
-                Edge::Right => {
-                    assert_eq!(anchor, PopupAnchor::Left);
-                    assert_eq!(gravity, PopupGravity::Left);
-                    assert_eq!(offset, point(px(-6.), px(0.)));
-                }
-                Edge::Left => {
-                    assert_eq!(anchor, PopupAnchor::Right);
-                    assert_eq!(gravity, PopupGravity::Right);
-                    assert_eq!(offset, point(px(6.), px(0.)));
-                }
-            }
-            for place in placements {
-                let reserve = if place == TaskPlacement::Tray {
-                    172.
-                } else {
-                    12.
-                };
-                let layer = wayland_popup_layer_options(edge, place, reserve, bar_sz);
-                let perp = match edge {
-                    Edge::Bottom | Edge::Top => 42.,
-                    Edge::Left | Edge::Right => 206.,
-                };
-                match (edge, place) {
-                    (Edge::Bottom, TaskPlacement::Tray) => {
-                        assert_eq!(layer.anchor, Anchor::BOTTOM | Anchor::RIGHT);
-                        assert_eq!(layer.margin, Some((px(0.), px(reserve), px(perp), px(0.))));
-                    }
-                    (Edge::Bottom, TaskPlacement::Start) => {
-                        assert_eq!(layer.anchor, Anchor::BOTTOM | Anchor::LEFT);
-                        assert_eq!(layer.margin, Some((px(0.), px(0.), px(perp), px(reserve))));
-                    }
-                    (Edge::Top, TaskPlacement::Tray) => {
-                        assert_eq!(layer.anchor, Anchor::TOP | Anchor::RIGHT);
-                        assert_eq!(layer.margin, Some((px(perp), px(reserve), px(0.), px(0.))));
-                    }
-                    (Edge::Top, TaskPlacement::Start) => {
-                        assert_eq!(layer.anchor, Anchor::TOP | Anchor::LEFT);
-                        assert_eq!(layer.margin, Some((px(perp), px(0.), px(0.), px(reserve))));
-                    }
-                    (Edge::Right, TaskPlacement::Tray) => {
-                        assert_eq!(layer.anchor, Anchor::RIGHT | Anchor::BOTTOM);
-                        assert_eq!(layer.margin, Some((px(0.), px(perp), px(reserve), px(0.))));
-                    }
-                    (Edge::Right, TaskPlacement::Start) => {
-                        assert_eq!(layer.anchor, Anchor::RIGHT | Anchor::TOP);
-                        assert_eq!(layer.margin, Some((px(reserve), px(perp), px(0.), px(0.))));
-                    }
-                    (Edge::Left, TaskPlacement::Tray) => {
-                        assert_eq!(layer.anchor, Anchor::LEFT | Anchor::BOTTOM);
-                        assert_eq!(layer.margin, Some((px(0.), px(0.), px(reserve), px(perp))));
-                    }
-                    (Edge::Left, TaskPlacement::Start) => {
-                        assert_eq!(layer.anchor, Anchor::LEFT | Anchor::TOP);
-                        assert_eq!(layer.margin, Some((px(reserve), px(0.), px(0.), px(perp))));
-                    }
-                }
-            }
+        for (edge, anchor, gravity, offset) in [
+            (
+                Edge::Bottom,
+                PopupAnchor::Top,
+                PopupGravity::Top,
+                point(px(0.), px(-6.)),
+            ),
+            (
+                Edge::Top,
+                PopupAnchor::Bottom,
+                PopupGravity::Bottom,
+                point(px(0.), px(6.)),
+            ),
+            (
+                Edge::Right,
+                PopupAnchor::Left,
+                PopupGravity::Left,
+                point(px(-6.), px(0.)),
+            ),
+            (
+                Edge::Left,
+                PopupAnchor::Right,
+                PopupGravity::Right,
+                point(px(6.), px(0.)),
+            ),
+        ] {
+            assert_eq!(wayland_popup_geometry(edge), (anchor, gravity, offset));
         }
+        let screen = screen();
+        let bounds = Bounds::new(
+            screen.area.origin + point(px(120.), px(80.)),
+            size(px(352.), px(300.)),
+        );
+        let layer = wayland_popup_layer_options(&screen, bounds);
+        assert_eq!(layer.anchor, Anchor::TOP | Anchor::LEFT);
+        assert_eq!(layer.margin, Some((px(80.), px(0.), px(0.), px(120.))));
+    }
+
+    #[test]
+    fn plasma_panel_positions_follow_visible_widgets_and_floating_inset() {
+        let screen = screen();
+        let panel = PlasmaPanel {
+            location: "bottom".into(),
+            screen: PlasmaRect {
+                x: 1000.,
+                y: 0.,
+                width: 1920.,
+                height: 1080.,
+            },
+            thickness: 44.,
+            floating: true,
+            alignment: "center".into(),
+            offset: 0.,
+            minimum: 1920.,
+            maximum: 1920.,
+            widgets: vec![
+                PlasmaWidget {
+                    kind: "org.kde.plasma.icontasks".into(),
+                    geometry: PlasmaRect {
+                        x: 65.,
+                        y: 8.,
+                        width: 1300.,
+                        height: 44.,
+                    },
+                },
+                PlasmaWidget {
+                    kind: "org.kde.plasma.systemtray".into(),
+                    geometry: PlasmaRect {
+                        x: 1370.,
+                        y: 16.,
+                        width: 400.,
+                        height: 28.,
+                    },
+                },
+            ],
+        };
+        let (info, reserve) = plasma_panel_position(
+            std::slice::from_ref(&panel),
+            &screen,
+            Edge::Bottom,
+            TaskPlacement::Tray,
+        )
+        .unwrap();
+        assert_eq!(reserve, 556.);
+        let settings = TaskbarSettings::default();
+        let layout = compute_bar_layout(&screen, &settings, &[], Some(info), 0, Some(reserve));
+        assert_eq!(
+            screen_edge_inset(&screen, layout.bounds, Edge::Bottom),
+            8. + (44. - f32::from(layout.bounds.size.height)) / 2.
+        );
+        let (_, start_reserve) = plasma_panel_position(
+            std::slice::from_ref(&panel),
+            &screen,
+            Edge::Bottom,
+            TaskPlacement::Start,
+        )
+        .unwrap();
+        assert_eq!(start_reserve, 71.);
+        let mut changed = panel.clone();
+        changed.widgets[1].geometry.x -= 28.;
+        assert_eq!(
+            plasma_panel_position(&[changed], &screen, Edge::Bottom, TaskPlacement::Tray)
+                .unwrap()
+                .1,
+            584.
+        );
+        assert!(plasma_panel_position(&[panel], &screen, Edge::Top, TaskPlacement::Tray).is_none());
+    }
+
+    #[test]
+    fn plasma_panel_gap_tracks_retracted_floating_panels() {
+        let mut panel = PlasmaPanel {
+            location: "bottom".into(),
+            screen: PlasmaRect {
+                x: 0.,
+                y: 0.,
+                width: 1920.,
+                height: 1080.,
+            },
+            thickness: 44.,
+            floating: true,
+            alignment: "center".into(),
+            offset: 0.,
+            minimum: 1920.,
+            maximum: 1920.,
+            widgets: vec![PlasmaWidget {
+                kind: "org.kde.plasma.systemtray".into(),
+                geometry: PlasmaRect {
+                    x: 100.,
+                    y: 24.,
+                    width: 400.,
+                    height: 28.,
+                },
+            }],
+        };
+        // A 28px tray centered in a 44px panel has an 8px inner inset.
+        assert_eq!(plasma_panel_gap(&panel, Edge::Bottom), 0.);
+        panel.widgets[0].geometry.y = 20.;
+        assert_eq!(plasma_panel_gap(&panel, Edge::Bottom), 4.);
+        panel.widgets[0].geometry.y = 16.;
+        assert_eq!(plasma_panel_gap(&panel, Edge::Bottom), 8.);
+        assert_eq!(plasma_panel_gap(&panel, Edge::Top), 8.);
+        panel.widgets[0].geometry.y = 8.;
+        assert_eq!(plasma_panel_gap(&panel, Edge::Top), 0.);
+        panel.widgets[0].geometry.x = 24.;
+        panel.widgets[0].geometry.width = 28.;
+        assert_eq!(plasma_panel_gap(&panel, Edge::Right), 0.);
+        panel.widgets[0].geometry.x = 16.;
+        assert_eq!(plasma_panel_gap(&panel, Edge::Right), 8.);
+        panel.widgets[0].geometry.x = 8.;
+        assert_eq!(plasma_panel_gap(&panel, Edge::Left), 0.);
+        panel.floating = false;
+        assert_eq!(plasma_panel_gap(&panel, Edge::Bottom), 0.);
     }
 
     #[test]
