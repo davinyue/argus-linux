@@ -390,6 +390,7 @@
   "releaseNotesPublishedOn": "Released {date}",
   "releaseNotesFeatures": "New features",
   "releaseNotesFixes": "Fixes",
+  "releaseNotesCommits": "Change history",
   "releaseNotesViewOnGitHub": "View on GitHub",
   "releaseNotesEmptyRemote": "No detailed release notes were published for this version. View the full release on GitHub.",
   "releaseNotesLoading": "Fetching release notes from GitHub…",

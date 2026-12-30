@@ -390,6 +390,7 @@
   "releaseNotesPublishedOn": "Выпущено {date}",
   "releaseNotesFeatures": "Новые функции",
   "releaseNotesFixes": "Исправления",
+  "releaseNotesCommits": "История изменений",
   "releaseNotesViewOnGitHub": "Открыть на GitHub",
   "releaseNotesEmptyRemote": "Для этой версии нет подробного описания изменений. Полную информацию смотрите на GitHub.",
   "releaseNotesLoading": "Получение описания версии с GitHub…",

@@ -390,6 +390,7 @@
   "releaseNotesPublishedOn": "{date} 출시",
   "releaseNotesFeatures": "새 기능",
   "releaseNotesFixes": "수정 사항",
+  "releaseNotesCommits": "변경 기록",
   "releaseNotesViewOnGitHub": "GitHub에서 보기",
   "releaseNotesEmptyRemote": "이 버전에 대한 자세한 릴리스 노트가 없습니다. GitHub에서 전체 릴리스를 확인하세요.",
   "releaseNotesLoading": "GitHub에서 릴리스 정보를 가져오는 중…",

@@ -390,6 +390,7 @@
   "releaseNotesPublishedOn": "Опубліковано {date}",
   "releaseNotesFeatures": "Нові функції",
   "releaseNotesFixes": "Виправлення",
+  "releaseNotesCommits": "Історія змін",
   "releaseNotesViewOnGitHub": "Переглянути на GitHub",
   "releaseNotesEmptyRemote": "Для цієї версії немає докладного опису змін. Повну інформацію дивіться на GitHub.",
   "releaseNotesLoading": "Отримання опису версії з GitHub…",

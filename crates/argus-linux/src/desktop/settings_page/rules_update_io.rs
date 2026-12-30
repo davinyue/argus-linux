@@ -38,6 +38,7 @@ impl ReleaseNotesModalState {
                 summary: tr(key).to_owned(),
                 features: Vec::new(),
                 fixes: Vec::new(),
+                commits: Vec::new(),
             },
             scroll: gpui::ScrollHandle::new(),
             request_id,
@@ -53,6 +54,7 @@ impl ReleaseNotesModalState {
                 summary: tr("releaseNotesEmptyRemote").to_owned(),
                 features: Vec::new(),
                 fixes: Vec::new(),
+                commits: Vec::new(),
                 html_url: release.html_url.clone(),
             }
         } else {
@@ -1791,6 +1793,47 @@ impl Monitor {
                 );
             }
             body_col = body_col.child(fix_sec);
+        }
+
+        if !doc.commits.is_empty() {
+            let mut commits = column().gap(spx(8.)).child(
+                div()
+                    .text_size(fpx(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.ink))
+                    .child(format!(
+                        "{}  {}",
+                        tr("releaseNotesCommits"),
+                        doc.commits.len()
+                    )),
+            );
+            for (index, commit) in doc.commits.iter().enumerate() {
+                let mut row = horizontal().items_start().gap(spx(8.)).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(fpx(12.))
+                        .line_height(fpx(18.))
+                        .text_color(rgb(p.ink))
+                        .child(commit.subject.clone()),
+                );
+                if let Some(url) = commit.url.clone() {
+                    row = row.child(
+                        div()
+                            .id(("release-note-commit", index))
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .text_size(fpx(12.))
+                            .text_color(rgb(p.blue))
+                            .child(commit.hash.clone())
+                            .on_click(cx.listener(move |_, _, _, _| {
+                                let _ = open_external_url(&url);
+                            })),
+                    );
+                }
+                commits = commits.child(row);
+            }
+            body_col = body_col.child(commits);
         }
 
         let github_url = doc.html_url.clone();

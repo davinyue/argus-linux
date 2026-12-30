@@ -390,6 +390,7 @@
   "releaseNotesPublishedOn": "{date} 發布",
   "releaseNotesFeatures": "新功能",
   "releaseNotesFixes": "修復",
+  "releaseNotesCommits": "變更記錄",
   "releaseNotesViewOnGitHub": "在 GitHub 上檢視",
   "releaseNotesEmptyRemote": "此版本未提供詳細更新說明，請前往 GitHub 檢視完整發布資訊。",
   "releaseNotesLoading": "正在從 GitHub 取得更新說明…",

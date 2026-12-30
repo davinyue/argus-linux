@@ -390,6 +390,7 @@
   "releaseNotesPublishedOn": "{date} 公開",
   "releaseNotesFeatures": "新機能",
   "releaseNotesFixes": "修正",
+  "releaseNotesCommits": "変更履歴",
   "releaseNotesViewOnGitHub": "GitHub で見る",
   "releaseNotesEmptyRemote": "このバージョンの詳細な更新内容は公開されていません。GitHub でリリース詳細を確認してください。",
   "releaseNotesLoading": "GitHub からリリースノートを取得中…",

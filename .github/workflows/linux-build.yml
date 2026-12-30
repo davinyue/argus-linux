@@ -228,7 +228,7 @@ jobs:
             END { if (inside) exit 1 }
           ' "$BASE_NOTES" > "$NOTES_FILE"
           {
-            printf '\n<!-- argus-commits:start -->\n## 提交记录\n\n'
+            printf '\n<!-- argus-commits:start -->\n## 变更记录\n\n'
             if [[ -n "$(git rev-list -n 1 "$COMMIT_RANGE")" ]]; then
               git log "$COMMIT_RANGE" --format="- %s ([%h](https://github.com/$GITHUB_REPO/commit/%H))"
             else

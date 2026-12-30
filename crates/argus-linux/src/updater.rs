@@ -315,12 +315,20 @@ pub struct ReleaseNoteCard {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseNoteCommit {
+    pub subject: String,
+    pub hash: String,
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseNotesDocument {
     pub version: String,
     pub date: String,
     pub summary: String,
     pub features: Vec<ReleaseNoteCard>,
     pub fixes: Vec<ReleaseNoteCard>,
+    pub commits: Vec<ReleaseNoteCommit>,
     pub html_url: String,
 }
 
@@ -1202,20 +1210,47 @@ pub fn parse_release_notes_markdown(
         Features,
         Fixes,
         Changes,
+        Commits,
     }
     let mut section = Section::Summary;
     let mut summary_lines = Vec::new();
     let mut features = Vec::new();
     let mut fixes = Vec::new();
+    let mut commits = Vec::new();
+    let mut in_comment = false;
+    let mut in_managed_commits = false;
 
     for raw_line in markdown.lines() {
-        let line = raw_line.trim();
+        match raw_line.trim() {
+            "<!-- argus-commits:start -->" => {
+                in_managed_commits = true;
+                section = Section::Commits;
+                continue;
+            }
+            "<!-- argus-commits:end -->" => {
+                in_managed_commits = false;
+                section = Section::Summary;
+                continue;
+            }
+            _ => {}
+        }
+        let visible = strip_markdown_comments(raw_line, &mut in_comment);
+        let line = visible.trim();
         if line.is_empty() {
+            continue;
+        }
+        let plain_line = strip_basic_markdown(line);
+        if plain_line
+            .to_ascii_lowercase()
+            .starts_with("full changelog:")
+        {
             continue;
         }
         if let Some(heading) = line.strip_prefix("##") {
             let h = heading.trim_start_matches('#').trim().to_ascii_lowercase();
-            if h.contains("fix")
+            if in_managed_commits {
+                section = Section::Commits;
+            } else if h.contains("fix")
                 || h.contains("修复")
                 || h.contains("bug")
                 || h.contains("优化")
@@ -1230,7 +1265,10 @@ pub fn parse_release_notes_markdown(
                 || h.contains("new")
             {
                 section = Section::Features;
-            } else if h == "changes" || h == "变更" || h == "提交记录" || h == "commits" {
+            } else if h == "提交记录" || h == "变更记录" || h == "commits" || h == "commit history"
+            {
+                section = Section::Commits;
+            } else if h == "changes" || h == "变更" {
                 section = Section::Changes;
             } else {
                 section = Section::Summary;
@@ -1248,6 +1286,7 @@ pub fn parse_release_notes_markdown(
                 Section::Features => features.push(card),
                 Section::Fixes => fixes.push(card),
                 Section::Changes => summary_lines.push(format!("• {item}")),
+                Section::Commits => commits.push(parse_release_commit(item)),
                 Section::Summary => features.push(card),
             }
             continue;
@@ -1265,6 +1304,7 @@ pub fn parse_release_notes_markdown(
                 body: text,
             }),
             Section::Changes => summary_lines.push(text),
+            Section::Commits => commits.push(parse_release_commit(line)),
         }
     }
 
@@ -1274,12 +1314,72 @@ pub fn parse_release_notes_markdown(
         summary: summary_lines.join("\n"),
         features,
         fixes,
+        commits,
         html_url: html_url.to_owned(),
     }
 }
 
+fn strip_markdown_comments(line: &str, in_comment: &mut bool) -> String {
+    let mut rest = line;
+    let mut visible = String::new();
+    loop {
+        if *in_comment {
+            let Some(end) = rest.find("-->") else { break };
+            rest = &rest[end + 3..];
+            *in_comment = false;
+        } else if let Some(start) = rest.find("<!--") {
+            visible.push_str(&rest[..start]);
+            rest = &rest[start + 4..];
+            *in_comment = true;
+        } else {
+            visible.push_str(rest);
+            break;
+        }
+    }
+    visible
+}
+
+fn parse_release_commit(item: &str) -> ReleaseNoteCommit {
+    let mut subject = item.trim();
+    let mut hash = String::new();
+    let mut url = None;
+    if let Some(start) = subject.rfind(" ([")
+        && let Some((label, tail)) = subject[start + 3..].split_once("](")
+        && let Some(link) = tail.strip_suffix("))")
+        && let Some(full_hash) = link.strip_prefix(&format!("{GITHUB_REPO_URL}/commit/"))
+        && (7..=40).contains(&full_hash.len())
+        && full_hash.bytes().all(|c| c.is_ascii_hexdigit())
+        && full_hash.starts_with(label)
+        && label.len() >= 7
+    {
+        subject = &subject[..start];
+        hash = label.to_owned();
+        url = Some(link.to_owned());
+    }
+    ReleaseNoteCommit {
+        subject: strip_basic_markdown(subject),
+        hash,
+        url,
+    }
+}
+
 fn strip_basic_markdown(s: &str) -> String {
-    s.replace("**", "").replace('`', "")
+    let mut text = s.replace("**", "").replace('`', "");
+    let mut cursor = 0;
+    while let Some(relative) = text[cursor..].find("](") {
+        let close = cursor + relative;
+        let Some(start) = text[..close].rfind('[') else {
+            break;
+        };
+        let Some(end) = text[close + 2..].find(')') else {
+            break;
+        };
+        let end = close + 2 + end;
+        let label = text[start + 1..close].to_owned();
+        text.replace_range(start..=end, &label);
+        cursor = start + label.len();
+    }
+    text
 }
 
 fn split_markdown_item(item: &str) -> ReleaseNoteCard {
@@ -1380,6 +1480,47 @@ mod tests {
         assert_eq!(doc.features.len(), 1);
         assert_eq!(doc.fixes.len(), 1);
         assert!(doc.summary.contains("docs: update guide"));
+    }
+
+    #[test]
+    fn published_commit_list_hides_markdown_metadata_and_keeps_links() {
+        let sha = "b654559728c09b290fb36116c458a98ce704dcd2";
+        let markdown = format!(
+            "**Full Changelog**: {GITHUB_REPO_URL}/compare/linux-v0.0.4...linux-v0.0.5\n\n\
+             <!-- argus-commits:start -->\n## 提交记录\n\n\
+             - ci(release): 汇总提交 ([b654559]({GITHUB_REPO_URL}/commit/{sha}))\n\
+             <!-- argus-commits:end -->"
+        );
+        let doc = parse_release_notes_markdown("0.0.5", "", &markdown, GITHUB_RELEASES_URL);
+        assert!(doc.summary.is_empty());
+        assert!(doc.features.is_empty());
+        assert!(doc.fixes.is_empty());
+        assert_eq!(doc.commits.len(), 1);
+        assert_eq!(doc.commits[0].subject, "ci(release): 汇总提交");
+        assert_eq!(doc.commits[0].hash, "b654559");
+        assert_eq!(
+            doc.commits[0].url.as_deref(),
+            Some(format!("{GITHUB_REPO_URL}/commit/{sha}").as_str())
+        );
+        let renamed = markdown.replace("## 提交记录", "## 变更记录");
+        let renamed_doc = parse_release_notes_markdown("0.0.5", "", &renamed, GITHUB_RELEASES_URL);
+        assert_eq!(renamed_doc.commits, doc.commits);
+        assert!(renamed_doc.summary.is_empty());
+
+        let untrusted =
+            parse_release_commit("fix: example ([abcdef1](https://example.com/commit/abcdef1))");
+        assert!(untrusted.url.is_none());
+        assert!(!untrusted.subject.contains("https://"));
+    }
+
+    #[test]
+    fn release_markdown_hides_multiline_comments_and_displays_link_labels() {
+        let markdown =
+            "<!-- hidden\nmetadata -->\n说明 [文档](https://example.com)\n\n## 修复\n- 修复问题";
+        let doc = parse_release_notes_markdown("1.0.0", "", markdown, GITHUB_RELEASES_URL);
+        assert_eq!(doc.summary, "说明 文档");
+        assert_eq!(doc.fixes.len(), 1);
+        assert!(doc.commits.is_empty());
     }
 
     #[test]

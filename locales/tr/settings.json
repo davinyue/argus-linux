@@ -390,6 +390,7 @@
   "releaseNotesPublishedOn": "{date} tarihinde yayınlandı",
   "releaseNotesFeatures": "Yeni özellikler",
   "releaseNotesFixes": "Düzeltmeler",
+  "releaseNotesCommits": "Değişiklik geçmişi",
   "releaseNotesViewOnGitHub": "GitHub'da görüntüle",
   "releaseNotesEmptyRemote": "Bu sürüm için ayrıntılı sürüm notu yayınlanmadı. Tam sürümü GitHub'da görüntüleyin.",
   "releaseNotesLoading": "Sürüm notları GitHub’dan alınıyor…",

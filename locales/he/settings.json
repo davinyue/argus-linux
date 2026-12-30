@@ -390,6 +390,7 @@
   "releaseNotesPublishedOn": "פורסם ב-{date}",
   "releaseNotesFeatures": "תכונות חדשות",
   "releaseNotesFixes": "תיקונים",
+  "releaseNotesCommits": "היסטוריית שינויים",
   "releaseNotesViewOnGitHub": "צפה ב-GitHub",
   "releaseNotesEmptyRemote": "לא פורסמו הערות גרסה מפורטות לגרסה זו. ניתן לצפות בפרסום המלא ב-GitHub.",
   "releaseNotesLoading": "טוען את פרטי הגרסה מ-GitHub…",
