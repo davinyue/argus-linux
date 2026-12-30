@@ -2072,9 +2072,13 @@ impl Monitor {
                     ),
             );
 
-            for chunk in doc.features.chunks(2) {
+            for (chunk_idx, chunk) in doc.features.chunks(2).enumerate() {
                 let mut row = horizontal().items_stretch().gap(spx(10.));
-                for card in chunk {
+                for (col_idx, card) in chunk.iter().enumerate() {
+                    let feat_idx = chunk_idx * 2 + col_idx;
+                    let has_header = !card.title.is_empty() || card.commit_url.is_some();
+                    let commit_url = card.commit_url.clone();
+                    let commit_hash = card.commit_hash.clone();
                     row = row.child(
                         column()
                             .flex_1()
@@ -2085,13 +2089,35 @@ impl Monitor {
                             .bg(rgb(p.panel))
                             .border_1()
                             .border_color(rgb(p.edge))
-                            .when(!card.title.is_empty(), |d| {
+                            .when(has_header, |d| {
                                 d.child(
-                                    div()
-                                        .text_size(fpx(13.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(p.ink))
-                                        .child(card.title.clone()),
+                                    horizontal()
+                                        .items_start()
+                                        .justify_between()
+                                        .gap(spx(8.))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(fpx(13.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(p.ink))
+                                                .child(card.title.clone()),
+                                        )
+                                        .when_some(commit_url, |h, url| {
+                                            h.child(
+                                                div()
+                                                    .id(("release-note-feature-commit", feat_idx))
+                                                    .flex_shrink_0()
+                                                    .cursor_pointer()
+                                                    .text_size(fpx(11.5))
+                                                    .text_color(rgb(p.blue))
+                                                    .child(commit_hash)
+                                                    .on_click(cx.listener(move |_, _, _, _| {
+                                                        let _ = open_external_url(&url);
+                                                    })),
+                                            )
+                                        }),
                                 )
                             })
                             .child(
@@ -2130,7 +2156,9 @@ impl Monitor {
                     ),
             );
 
-            for item in &doc.fixes {
+            for (fix_idx, item) in doc.fixes.iter().enumerate() {
+                let commit_url = item.commit_url.clone();
+                let commit_hash = item.commit_hash.clone();
                 fix_sec = fix_sec.child(
                     div()
                         .flex()
@@ -2165,7 +2193,21 @@ impl Monitor {
                                         .text_color(rgb(p.muted))
                                         .child(item.body.clone()),
                                 ),
-                        ),
+                        )
+                        .when_some(commit_url, |row, url| {
+                            row.child(
+                                div()
+                                    .id(("release-note-fix-commit", fix_idx))
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .text_size(fpx(12.))
+                                    .text_color(rgb(p.blue))
+                                    .child(commit_hash)
+                                    .on_click(cx.listener(move |_, _, _, _| {
+                                        let _ = open_external_url(&url);
+                                    })),
+                            )
+                        }),
                 );
             }
             body_col = body_col.child(fix_sec);

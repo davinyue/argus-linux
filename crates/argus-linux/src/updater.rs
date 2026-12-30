@@ -325,6 +325,8 @@ pub enum UpdateCheckOutcome {
 pub struct ReleaseNoteCard {
     pub title: String,
     pub body: String,
+    pub commit_hash: String,
+    pub commit_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -443,6 +445,23 @@ struct ReleaseComparison {
     commits: Vec<ComparedCommit>,
 }
 
+fn conventional_commit_kind(subject: &str) -> Option<&str> {
+    let trimmed = subject.trim();
+    let prefix = trimmed.split(['(', ':', '：', '!']).next()?;
+    if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    let rest = &trimmed[prefix.len()..];
+    let after_scope = if let Some(inner) = rest.strip_prefix('(') {
+        let (_, after_close) = inner.split_once(')')?;
+        after_close
+    } else {
+        rest
+    };
+    let after_bang = after_scope.strip_prefix('!').unwrap_or(after_scope);
+    (after_bang.starts_with(':') || after_bang.starts_with('：')).then_some(prefix)
+}
+
 fn format_compared_commits(commits: &[ComparedCommit]) -> String {
     let mut features = Vec::new();
     let mut fixes = Vec::new();
@@ -458,10 +477,12 @@ fn format_compared_commits(commits: &[ComparedCommit]) -> String {
         else {
             continue;
         };
-        let kind = subject.split(['(', ':', '!']).next().unwrap_or("");
-        match kind {
-            "feat" => features.push(subject),
-            "fix" | "perf" => fixes.push(subject),
+        match conventional_commit_kind(subject)
+            .map(|k| k.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("feat") => features.push(subject),
+            Some("fix" | "perf") => fixes.push(subject),
             _ => changes.push(subject),
         }
     }
@@ -1873,9 +1894,7 @@ pub fn parse_release_notes_markdown(
         }
         if let Some(heading) = line.strip_prefix("##") {
             let h = heading.trim_start_matches('#').trim().to_ascii_lowercase();
-            if in_managed_commits {
-                section = Section::Commits;
-            } else if h.contains("fix")
+            if h.contains("fix")
                 || h.contains("修复")
                 || h.contains("bug")
                 || h.contains("优化")
@@ -1895,6 +1914,8 @@ pub fn parse_release_notes_markdown(
                 section = Section::Commits;
             } else if h == "changes" || h == "变更" {
                 section = Section::Changes;
+            } else if in_managed_commits {
+                section = Section::Commits;
             } else {
                 section = Section::Summary;
             }
@@ -1906,13 +1927,12 @@ pub fn parse_release_notes_markdown(
             .or_else(|| line.strip_prefix("* "))
             .map(str::trim)
         {
-            let card = split_markdown_item(item);
             match section {
-                Section::Features => features.push(card),
-                Section::Fixes => fixes.push(card),
+                Section::Features => features.push(parse_release_note_card(item)),
+                Section::Fixes => fixes.push(parse_release_note_card(item)),
                 Section::Changes => summary_lines.push(format!("• {item}")),
                 Section::Commits => commits.push(parse_release_commit(item)),
-                Section::Summary => features.push(card),
+                Section::Summary => features.push(parse_release_note_card(item)),
             }
             continue;
         }
@@ -1923,14 +1943,35 @@ pub fn parse_release_notes_markdown(
             Section::Features => features.push(ReleaseNoteCard {
                 title: String::new(),
                 body: text,
+                commit_hash: String::new(),
+                commit_url: None,
             }),
             Section::Fixes => fixes.push(ReleaseNoteCard {
                 title: String::new(),
                 body: text,
+                commit_hash: String::new(),
+                commit_url: None,
             }),
             Section::Changes => summary_lines.push(text),
             Section::Commits => commits.push(parse_release_commit(line)),
         }
+    }
+
+    // Legacy single-section commit lists (e.g. v0.0.5) put all commits under one heading;
+    // categorize feat/fix/perf commits when the release has no explicit feature/fix sections.
+    if features.is_empty() && fixes.is_empty() && !commits.is_empty() {
+        let mut remaining_commits = Vec::with_capacity(commits.len());
+        for commit in commits {
+            match conventional_commit_kind(&commit.subject)
+                .map(|k| k.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("feat") => features.push(card_from_commit(commit)),
+                Some("fix" | "perf") => fixes.push(card_from_commit(commit)),
+                _ => remaining_commits.push(commit),
+            }
+        }
+        commits = remaining_commits;
     }
 
     ReleaseNotesDocument {
@@ -1964,10 +2005,8 @@ fn strip_markdown_comments(line: &str, in_comment: &mut bool) -> String {
     visible
 }
 
-fn parse_release_commit(item: &str) -> ReleaseNoteCommit {
-    let mut subject = item.trim();
-    let mut hash = String::new();
-    let mut url = None;
+fn extract_release_commit_suffix(item: &str) -> (&str, String, Option<String>) {
+    let subject = item.trim();
     if let Some(start) = subject.rfind(" ([")
         && let Some((label, tail)) = subject[start + 3..].split_once("](")
         && let Some(link) = tail.strip_suffix("))")
@@ -1977,15 +2016,33 @@ fn parse_release_commit(item: &str) -> ReleaseNoteCommit {
         && full_hash.starts_with(label)
         && label.len() >= 7
     {
-        subject = &subject[..start];
-        hash = label.to_owned();
-        url = Some(link.to_owned());
+        return (&subject[..start], label.to_owned(), Some(link.to_owned()));
     }
+    (subject, String::new(), None)
+}
+
+fn parse_release_commit(item: &str) -> ReleaseNoteCommit {
+    let (subject, hash, url) = extract_release_commit_suffix(item);
     ReleaseNoteCommit {
         subject: strip_basic_markdown(subject),
         hash,
         url,
     }
+}
+
+fn parse_release_note_card(item: &str) -> ReleaseNoteCard {
+    let (subject, commit_hash, commit_url) = extract_release_commit_suffix(item);
+    let mut card = split_markdown_item(subject);
+    card.commit_hash = commit_hash;
+    card.commit_url = commit_url;
+    card
+}
+
+fn card_from_commit(commit: ReleaseNoteCommit) -> ReleaseNoteCard {
+    let mut card = split_markdown_item(&commit.subject);
+    card.commit_hash = commit.hash;
+    card.commit_url = commit.url;
+    card
 }
 
 fn strip_basic_markdown(s: &str) -> String {
@@ -2015,17 +2072,23 @@ fn split_markdown_item(item: &str) -> ReleaseNoteCard {
         return ReleaseNoteCard {
             title: title.trim().to_owned(),
             body: strip_basic_markdown(cleaned_body),
+            commit_hash: String::new(),
+            commit_url: None,
         };
     }
     if let Some((title, body)) = item.split_once("：").or_else(|| item.split_once(": ")) {
         return ReleaseNoteCard {
             title: strip_basic_markdown(title.trim()),
             body: strip_basic_markdown(body.trim()),
+            commit_hash: String::new(),
+            commit_url: None,
         };
     }
     ReleaseNoteCard {
         title: String::new(),
         body: strip_basic_markdown(item),
+        commit_hash: String::new(),
+        commit_url: None,
     }
 }
 
@@ -2136,6 +2199,97 @@ mod tests {
             parse_release_commit("fix: example ([abcdef1](https://example.com/commit/abcdef1))");
         assert!(untrusted.url.is_none());
         assert!(!untrusted.subject.contains("https://"));
+    }
+
+    #[test]
+    fn single_section_commit_list_categorizes_features_fixes_and_keeps_links() {
+        let sha_feat = "47262674a02ce3a94be9d262b4a83a7fadf8ed16";
+        let sha_fix = "66fc1a13a5b8f998d96592717f3a8770e2246eff";
+        let sha_perf = "1111111222222233333334444444555555566666";
+        let sha_chore = "d74ac25000000000000000000000000000000000";
+        let markdown = format!(
+            "**Full Changelog**: {GITHUB_REPO_URL}/compare/linux-v0.0.4...linux-v0.0.5\n\n\
+             <!-- argus-commits:start -->\n## 变更记录\n\n\
+             - feat(update): 从 GitHub 获取版本更新说明 ([4726267]({GITHUB_REPO_URL}/commit/{sha_feat}))\n\
+             - fix(taskbar): 修正 Wayland 面板对齐与悬浮行为 ([66fc1a1]({GITHUB_REPO_URL}/commit/{sha_fix}))\n\
+             - perf(cpu)!: 降低采样开销 ([1111111]({GITHUB_REPO_URL}/commit/{sha_perf}))\n\
+             - chore(release): 更新版本号至 0.0.5 ([d74ac25]({GITHUB_REPO_URL}/commit/{sha_chore}))\n\
+             <!-- argus-commits:end -->"
+        );
+        let doc = parse_release_notes_markdown("0.0.5", "", &markdown, GITHUB_RELEASES_URL);
+        assert!(doc.summary.is_empty());
+        assert_eq!(doc.features.len(), 1);
+        assert_eq!(doc.features[0].title, "feat(update)");
+        assert_eq!(doc.features[0].body, "从 GitHub 获取版本更新说明");
+        assert_eq!(doc.features[0].commit_hash, "4726267");
+        assert_eq!(
+            doc.features[0].commit_url.as_deref(),
+            Some(format!("{GITHUB_REPO_URL}/commit/{sha_feat}").as_str())
+        );
+
+        assert_eq!(doc.fixes.len(), 2);
+        assert_eq!(doc.fixes[0].title, "fix(taskbar)");
+        assert_eq!(doc.fixes[0].body, "修正 Wayland 面板对齐与悬浮行为");
+        assert_eq!(doc.fixes[0].commit_hash, "66fc1a1");
+        assert_eq!(doc.fixes[1].title, "perf(cpu)!");
+        assert_eq!(doc.fixes[1].body, "降低采样开销");
+        assert_eq!(doc.fixes[1].commit_hash, "1111111");
+
+        assert_eq!(doc.commits.len(), 1);
+        assert_eq!(doc.commits[0].subject, "chore(release): 更新版本号至 0.0.5");
+        assert_eq!(doc.commits[0].hash, "d74ac25");
+    }
+
+    #[test]
+    fn sectioned_managed_commits_preserve_explicit_sections_and_commit_links() {
+        let sha_feat = "47262674a02ce3a94be9d262b4a83a7fadf8ed16";
+        let sha_fix = "66fc1a13a5b8f998d96592717f3a8770e2246eff";
+        let sha_ci = "b654559728c09b290fb36116c458a98ce704dcd2";
+        let markdown = format!(
+            "<!-- argus-commits:start -->\n\
+             ## 新功能\n\n\
+             - feat(update): 一键安装更新 ([4726267]({GITHUB_REPO_URL}/commit/{sha_feat}))\n\n\
+             ## 修复\n\n\
+             - fix(taskbar): 修正对齐 ([66fc1a1]({GITHUB_REPO_URL}/commit/{sha_fix}))\n\n\
+             ## 变更记录\n\n\
+             - ci(release): 汇总提交 ([b654559]({GITHUB_REPO_URL}/commit/{sha_ci}))\n\
+             <!-- argus-commits:end -->"
+        );
+        let doc = parse_release_notes_markdown("0.0.6", "", &markdown, GITHUB_RELEASES_URL);
+        assert!(doc.summary.is_empty());
+        assert_eq!(doc.features.len(), 1);
+        assert_eq!(doc.features[0].title, "feat(update)");
+        assert_eq!(doc.features[0].body, "一键安装更新");
+        assert_eq!(doc.features[0].commit_hash, "4726267");
+        assert!(doc.features[0].commit_url.is_some());
+
+        assert_eq!(doc.fixes.len(), 1);
+        assert_eq!(doc.fixes[0].title, "fix(taskbar)");
+        assert_eq!(doc.fixes[0].body, "修正对齐");
+        assert_eq!(doc.fixes[0].commit_hash, "66fc1a1");
+        assert!(doc.fixes[0].commit_url.is_some());
+
+        assert_eq!(doc.commits.len(), 1);
+        assert_eq!(doc.commits[0].subject, "ci(release): 汇总提交");
+        assert_eq!(doc.commits[0].hash, "b654559");
+
+        // When manual feature notes exist, trailing commits are kept in `commits` without duplication.
+        let manual_plus_commits = format!(
+            "## 新功能\n- **手动亮点**：说明\n\n\
+             <!-- argus-commits:start -->\n## 变更记录\n\
+             - feat(extra): 附带提交 ([4726267]({GITHUB_REPO_URL}/commit/{sha_feat}))\n\
+             <!-- argus-commits:end -->"
+        );
+        let manual_doc =
+            parse_release_notes_markdown("0.0.6", "", &manual_plus_commits, GITHUB_RELEASES_URL);
+        assert_eq!(manual_doc.features.len(), 1);
+        assert_eq!(manual_doc.features[0].title, "手动亮点");
+        assert_eq!(manual_doc.commits.len(), 1);
+
+        assert_eq!(conventional_commit_kind("feat: x"), Some("feat"));
+        assert_eq!(conventional_commit_kind("feat(ui)!: x"), Some("feat"));
+        assert_eq!(conventional_commit_kind("fix(core)：中文冒号"), Some("fix"));
+        assert_eq!(conventional_commit_kind("feature without colon"), None);
     }
 
     #[test]
