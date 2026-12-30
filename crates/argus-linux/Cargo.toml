@@ -1,6 +1,6 @@
 [package]
 name = "argus-linux"
-version = "0.0.4"
+version = "0.0.5"
 default-run = "argus-linux"
 edition.workspace = true
 rust-version.workspace = true

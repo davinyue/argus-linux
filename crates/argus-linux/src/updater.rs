@@ -1120,108 +1120,29 @@ pub fn current_version_release_notes() -> ReleaseNotesDocument {
         crate::i18n::ResolvedLanguage::ZhCn | crate::i18n::ResolvedLanguage::ZhTw
     );
     let url = format!("{GITHUB_RELEASES_URL}/tag/linux-v{version}");
-    if is_zh {
-        ReleaseNotesDocument {
-            version,
-            date: "2026-12-27".into(),
-            summary: "v0.0.4 新增“关于”页与 9 步 Linux 原生首次启动引导，并全面完善设置体系、统一特权守护服务、全局快捷键、数据与历史策略、进程自动化规则、更新检查及配置导入导出，同时显著降低常驻内存占用。".into(),
-            features: vec![
-                ReleaseNoteCard {
-                    title: "关于页与首次启动引导".into(),
-                    body: "启用“关于”页与 Ctrl+9 快捷键，提供版本与更新入口、项目主页与仓库链接、隐私脱敏诊断信息复制、AGPL-3.0 许可证与第三方组件声明弹窗、安全本机日志及 9 步 Linux 首次启动引导向导。".into(),
-                },
-                ReleaseNoteCard {
-                    title: "语言与外观定制".into(),
-                    body: "支持 13 种界面语言切换、浅色/深色/跟随系统主题、顶部与侧边导航栏、80%–150% 界面缩放、自定义界面与等宽字体，以及进程名称标识与隐藏规则。".into(),
-                },
-                ReleaseNoteCard {
-                    title: "统一特权守护服务".into(),
-                    body: "通过按需激活的 systemd socket 服务集中管理特权能力，在保持主界面普通用户运行的前提下支持 CPU RAPL 功耗、系统服务、启动项与进程/连接控制。".into(),
-                },
-                ReleaseNoteCard {
-                    title: "全局快捷键与速查说明".into(),
-                    body: "支持自定义全局显示/隐藏快捷键与内联录制、Ctrl+Shift+Esc 替换系统任务管理器，以及完整快捷键速查面板。".into(),
-                },
-                ReleaseNoteCard {
-                    title: "数据、历史与单位配置".into(),
-                    body: "支持 0.5s–5s 刷新频率、最小化节流、隐藏后定时释放内存、传统/二进制/十进制字节单位、MB/s 与 Mbps 网络速率切换，以及双上限保留和按天合并。".into(),
-                },
-                ReleaseNoteCard {
-                    title: "进程自动化规则".into(),
-                    body: "支持为指定程序配置启动后自动调整优先级或启用 Linux 效率模式（低 CPU 与空闲磁盘 I/O 优先级），并可在进程右键菜单快捷添加。".into(),
-                },
-                ReleaseNoteCard {
-                    title: "更新检查与配置迁移".into(),
-                    body: "支持稳定版/测试版通道检查、直连或加速代理下载与 SHA-256 校验，以及剔除本机专属项的一键配置导出与导入。".into(),
-                },
-            ],
-            fixes: vec![
-                ReleaseNoteCard {
-                    title: "常驻内存与渲染缓冲优化".into(),
-                    body: "限制后台工作线程数、按需加载字体并优化历史存储、图标缓存与 glibc 内存回收策略，显著降低长时间后台运行时的常驻内存占用。".into(),
-                },
-                ReleaseNoteCard {
-                    title: "任务栏悬浮与监控定位修复".into(),
-                    body: "修复桌面开启任务栏悬浮时监控条未跟随上浮的问题，并改善多显示器与深浅主题下的对比度表现。".into(),
-                },
-                ReleaseNoteCard {
-                    title: "权限与目录切换稳定性".into(),
-                    body: "优化历史记录目录跨分区迁移、软链同目录防护与异步目录选择，避免阻塞界面渲染线程。".into(),
-                },
-            ],
-            html_url: url,
-        }
+    let (summary, title, body) = if is_zh {
+        (
+            format!("v{version} 改善了 KDE X11 横向面板上任务栏监控的默认位置。"),
+            "缩小监控与系统托盘之间的空白",
+            "监控会随首个可见托盘图标的位置调整，保留手动偏移。无法识别图标时沿用原有估算方式。",
+        )
     } else {
-        ReleaseNotesDocument {
-            version,
-            date: "2026-12-27".into(),
-            summary: "v0.0.4 adds the About page and 9-step Linux onboarding guide alongside the full Settings suite, unified privileged daemon, global shortcuts, Data & History controls, automatic process rules, update checks, portable config import/export, and major memory reductions.".into(),
-            features: vec![
-                ReleaseNoteCard {
-                    title: "About page & onboarding guide".into(),
-                    body: "Enables the About page and Ctrl+9 shortcut with release notes, update checks, repository links, privacy-safe diagnostics copy, virtualized AGPL-3.0 and third-party notices modals, local operational logs, and a 9-step Linux onboarding wizard.".into(),
-                },
-                ReleaseNoteCard {
-                    title: "Language & appearance".into(),
-                    body: "Adds 13 interface languages, Light/Dark/System themes, top and side navigation, 80%–150% UI scaling, custom UI/monospace fonts, process badges, and hide rules.".into(),
-                },
-                ReleaseNoteCard {
-                    title: "Unified privileged daemon".into(),
-                    body: "Uses an on-demand systemd socket helper so the GUI stays unprivileged while supporting CPU RAPL power readings, services, startup items, and process/connection management.".into(),
-                },
-                ReleaseNoteCard {
-                    title: "Global shortcuts & reference".into(),
-                    body: "Supports custom show/hide hotkeys with inline capture, Ctrl+Shift+Esc system task manager integration, and a searchable shortcuts reference modal.".into(),
-                },
-                ReleaseNoteCard {
-                    title: "Data, history & unit preferences".into(),
-                    body: "Adds 0.5s–5s refresh rates, minimized throttling, delayed memory release when hidden, Traditional/Binary/Decimal byte units, MB/s vs Mbps network units, dual retention limits, and daily rollup.".into(),
-                },
-                ReleaseNoteCard {
-                    title: "Automatic process rules".into(),
-                    body: "Automatically applies Linux nice priorities and efficiency mode (low CPU + idle I/O scheduling) to matching processes, with quick access from the process context menu.".into(),
-                },
-                ReleaseNoteCard {
-                    title: "Updates & config portability".into(),
-                    body: "Adds Stable/Beta update checking with direct or mirror routes and SHA-256 verification, plus portable JSON configuration export and import.".into(),
-                },
-            ],
-            fixes: vec![
-                ReleaseNoteCard {
-                    title: "Resident memory & rendering efficiency".into(),
-                    body: "Caps worker threads, loads fonts on demand, compacts history storage and icon caches, and tunes glibc trimming to reduce long-running RSS.".into(),
-                },
-                ReleaseNoteCard {
-                    title: "Floating taskbar monitor alignment".into(),
-                    body: "Fixes floating desktop panel detection so the taskbar monitor tracks panel gaps accurately across light/dark themes and multi-monitor layouts.".into(),
-                },
-                ReleaseNoteCard {
-                    title: "Storage migration & dialog responsiveness".into(),
-                    body: "Hardens cross-filesystem history directory migration, symlink guards, and off-thread native portal dialogs so the UI stays responsive.".into(),
-                },
-            ],
-            html_url: url,
-        }
+        (
+            format!("v{version} improves default monitor placement on horizontal KDE X11 panels."),
+            "Reduced the gap between the monitor and the system tray",
+            "The monitor follows the first visible tray icon and keeps your manual offset. If detection fails, it uses the previous placement estimate.",
+        )
+    };
+    ReleaseNotesDocument {
+        version,
+        date: "2026-12-30".into(),
+        summary,
+        features: vec![],
+        fixes: vec![ReleaseNoteCard {
+            title: title.into(),
+            body: body.into(),
+        }],
+        html_url: url,
     }
 }
 
