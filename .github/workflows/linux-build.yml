@@ -156,6 +156,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -196,18 +197,59 @@ jobs:
           (cd release-assets && sha256sum *.deb *.tar.gz | sort -k2 > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
+          # Include every commit since the previous Linux release in the
+          # published notes, including commits that did not come from PRs.
+          TARGET_COMMIT="$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          PREVIOUS_TAG="$(git describe --tags --match 'linux-v*' --exclude "$TAG" --abbrev=0 "$TARGET_COMMIT" 2>/dev/null || true)"
+          COMMIT_RANGE="$TARGET_COMMIT"
+          if [[ -n "$PREVIOUS_TAG" ]]; then
+            COMMIT_RANGE="$PREVIOUS_TAG..$TARGET_COMMIT"
+          fi
+          NOTES_FILE="$RUNNER_TEMP/argus-release-notes.md"
+          BASE_NOTES="$RUNNER_TEMP/argus-release-base.md"
           if gh release view "$TAG" --repo "$GITHUB_REPO" >/dev/null 2>&1; then
+            RELEASE_EXISTS=true
+            gh release view "$TAG" --repo "$GITHUB_REPO" --json body --jq '.body // ""' > "$BASE_NOTES"
+          else
+            RELEASE_EXISTS=false
+            GENERATE_ARGS=(-f "tag_name=$TAG" -f "target_commitish=$TARGET_COMMIT")
+            if [[ -n "$PREVIOUS_TAG" ]]; then
+              GENERATE_ARGS+=(-f "previous_tag_name=$PREVIOUS_TAG")
+            fi
+            gh api "repos/$GITHUB_REPO/releases/generate-notes" "${GENERATE_ARGS[@]}" \
+              --jq '.body // ""' > "$BASE_NOTES"
+          fi
+
+          # Replace only our previous generated section on a rebuild.
+          awk '
+            /^<!-- argus-commits:start -->$/ { if (inside) exit 1; inside=1; next }
+            /^<!-- argus-commits:end -->$/ { if (!inside) exit 1; inside=0; next }
+            !inside { print }
+            END { if (inside) exit 1 }
+          ' "$BASE_NOTES" > "$NOTES_FILE"
+          {
+            printf '\n<!-- argus-commits:start -->\n## 提交记录\n\n'
+            if [[ -n "$(git rev-list -n 1 "$COMMIT_RANGE")" ]]; then
+              git log "$COMMIT_RANGE" --format="- %s ([%h](https://github.com/$GITHUB_REPO/commit/%H))"
+            else
+              printf '本次范围内无新增提交。\n'
+            fi
+            printf '\n<!-- argus-commits:end -->\n'
+          } >> "$NOTES_FILE"
+
+          if [[ "$RELEASE_EXISTS" == true ]]; then
             echo "Release $TAG already exists; updating assets with --clobber"
             gh release upload "$TAG" release-assets/* \
               --repo "$GITHUB_REPO" \
               --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPO" --notes-file "$NOTES_FILE"
           else
             CREATE_ARGS=(
               "$TAG"
               release-assets/*
               --repo "$GITHUB_REPO"
               --title "Argus Linux $TAG"
-              --generate-notes
+              --notes-file "$NOTES_FILE"
             )
             if [[ "$GITHUB_REF" == refs/heads/* ]]; then
               CREATE_ARGS+=(--target "$GITHUB_REF_NAME")
