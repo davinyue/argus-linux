@@ -1038,6 +1038,9 @@ impl Monitor {
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.paused = !this.paused;
+                if !this.paused {
+                    this.sample_wake_gen = this.sample_wake_gen.wrapping_add(1);
+                }
                 cx.notify();
             }))
             .into_any_element(),
@@ -1403,6 +1406,9 @@ impl Monitor {
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.paused = !this.paused;
+                        if !this.paused {
+                            this.sample_wake_gen = this.sample_wake_gen.wrapping_add(1);
+                        }
                         cx.notify();
                     })),
             )

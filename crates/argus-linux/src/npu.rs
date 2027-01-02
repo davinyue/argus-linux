@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const MAX_UTILIZATION_JITTER_PERCENT: f64 = 105.0;
 const MIN_INTERVAL: Duration = Duration::from_secs(1);
 const HISTORY_LEN: usize = 60;
 
@@ -45,13 +46,14 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn sample(&mut self, active: bool, generation: u64) -> Option<Snapshot> {
-        self.sample_with(active, generation, Collector::poll)
+    pub fn sample(&mut self, active: bool, paused: bool, generation: u64) -> Option<Snapshot> {
+        self.sample_with(active, paused, generation, Collector::poll)
     }
 
     fn sample_with(
         &mut self,
         active: bool,
+        paused: bool,
         generation: u64,
         poll: impl FnOnce(&mut Collector) -> Snapshot,
     ) -> Option<Snapshot> {
@@ -62,11 +64,17 @@ impl Session {
         if !active {
             return None;
         }
+        if paused {
+            if let Some(collector) = &mut self.collector {
+                collector.reset_baselines();
+            }
+            return None;
+        }
         Some(poll(self.collector.get_or_insert_with(Default::default)))
     }
 }
 
-/// State exists only while an NPU performance view is being refreshed.
+/// State exists only during a visible performance session.
 #[derive(Default)]
 pub struct Collector {
     tracks: BTreeMap<String, Track>,
@@ -75,6 +83,12 @@ pub struct Collector {
 }
 
 impl Collector {
+    fn reset_baselines(&mut self) {
+        for track in self.tracks.values_mut() {
+            track.busy = None;
+        }
+    }
+
     pub fn poll(&mut self) -> Snapshot {
         self.poll_with_clock(Path::new("/sys/class/accel"), Instant::now)
     }
@@ -219,7 +233,8 @@ fn utilization(previous: u64, current: u64, elapsed: Duration) -> Option<f64> {
     let delta = current.checked_sub(previous)?;
     let wall_us = elapsed.as_secs_f64() * 1_000_000.0;
     let percent = delta as f64 * 100.0 / wall_us;
-    (percent.is_finite() && percent <= 100.0).then_some(percent)
+    (percent.is_finite() && percent <= MAX_UTILIZATION_JITTER_PERCENT)
+        .then_some(percent.clamp(0.0, 100.0))
 }
 
 fn pci_model(pci_id: &str) -> Option<String> {
@@ -434,18 +449,18 @@ mod tests {
         let mut session = Session::default();
         assert!(
             session
-                .sample_with(false, 0, |_| panic!("hidden page polled sysfs"))
+                .sample_with(false, false, 0, |_| panic!("hidden page polled sysfs"))
                 .is_none()
         );
         assert!(session.collector.is_none());
 
         let baseline = session
-            .sample_with(true, 0, |collector| collector.poll_at(&fixture.0, t))
+            .sample_with(true, false, 0, |collector| collector.poll_at(&fixture.0, t))
             .unwrap();
         assert_eq!(baseline[0].history, vec![None]);
         fixture.write("accel0", "npu_busy_time_us", "250100");
         let active = session
-            .sample_with(true, 0, |collector| {
+            .sample_with(true, false, 0, |collector| {
                 collector.poll_at(&fixture.0, t + MIN_INTERVAL)
             })
             .unwrap();
@@ -454,25 +469,68 @@ mod tests {
         // A very fast hide/reopen may not coincide with a sampling iteration.
         // The generation change still discards the old session.
         let reopened = session
-            .sample_with(true, 1, |collector| {
+            .sample_with(true, false, 1, |collector| {
                 collector.poll_at(&fixture.0, t + MIN_INTERVAL * 2)
             })
             .unwrap();
         assert_eq!(reopened[0].history, vec![None]);
         assert!(
             session
-                .sample_with(false, 1, |_| panic!("hidden page polled sysfs"))
+                .sample_with(false, false, 1, |_| panic!("hidden page polled sysfs"))
                 .is_none()
         );
         assert!(session.collector.is_none());
     }
 
     #[test]
+    fn pause_preserves_history_and_resets_busy_baselines_without_polling() {
+        let fixture = Fixture::new();
+        fixture.device("accel0", "intel_vpu", "0000:05:00.0");
+        let t = Instant::now();
+        let mut session = Session::default();
+        let pause = |session: &mut Session, active| {
+            assert!(
+                session
+                    .sample_with(active, true, 0, |_| panic!("paused session polled sysfs"))
+                    .is_none()
+            );
+        };
+        let sample = |session: &mut Session, tick: u32, busy: &str| {
+            fixture.write("accel0", "npu_busy_time_us", busy);
+            session
+                .sample_with(true, false, 0, |collector| {
+                    collector.poll_at(&fixture.0, t + MIN_INTERVAL * tick)
+                })
+                .unwrap()
+        };
+
+        pause(&mut session, true);
+        assert!(session.collector.is_none());
+        sample(&mut session, 0, "0");
+        let before = sample(&mut session, 1, "250000");
+        assert_eq!(before[0].history, vec![None, Some(25.0)]);
+        pause(&mut session, true);
+        let collector = session.collector.as_ref().unwrap();
+        assert_eq!(collector.last_poll, Some(t + MIN_INTERVAL));
+        assert_eq!(collector.snapshot[0].history, before[0].history);
+
+        let resumed = sample(&mut session, 5, "2250000");
+        assert_eq!(resumed[0].history, vec![None, Some(25.0), None]);
+        let next = sample(&mut session, 6, "2750000");
+        assert_eq!(next[0].history, vec![None, Some(25.0), None, Some(50.0)]);
+        pause(&mut session, false);
+        assert!(session.collector.is_none());
+    }
+
+    #[test]
     fn invalid_intervals_and_counter_anomalies_are_unavailable() {
         assert_eq!(utilization(10, 9, MIN_INTERVAL), None);
-        assert_eq!(utilization(0, 1_000_001, MIN_INTERVAL), None);
         assert_eq!(utilization(0, 10, Duration::ZERO), None);
         assert_eq!(utilization(0, 1_000_000, MIN_INTERVAL), Some(100.0));
+        assert_eq!(utilization(0, 1_000_500, MIN_INTERVAL), Some(100.0));
+        assert_eq!(utilization(0, 1_050_000, MIN_INTERVAL), Some(100.0));
+        assert_eq!(utilization(0, 1_050_001, MIN_INTERVAL), None);
+        assert_eq!(utilization(0, 2_000_000, MIN_INTERVAL), None);
         assert_eq!(utilization(0, 250_000, MIN_INTERVAL * 2), Some(12.5));
     }
 

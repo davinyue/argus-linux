@@ -282,6 +282,7 @@ impl Monitor {
                         this.network_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         this.gpu_ui.clear_transient();
                         this.gpu_ui.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                        this.npu_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         cx.notify();
                     })),
             );
@@ -620,6 +621,7 @@ impl Monitor {
                         this.network_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         this.gpu_ui.clear_transient();
                         this.gpu_ui.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                        this.npu_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         cx.notify();
                     })),
             );
@@ -748,6 +750,7 @@ impl Monitor {
             .when(current.kind == 1, |d| d.track_scroll(&self.memory_scroll))
             .when(disk_key.is_some(), |d| d.track_scroll(&self.disk_scroll))
             .when(nic.is_some(), |d| d.track_scroll(&self.network_scroll))
+            .when(npu_selected.is_some(), |d| d.track_scroll(&self.npu_scroll))
             .when(gpu_selected.is_some(), |d| {
                 d.track_scroll(&self.gpu_ui.scroll)
             })
@@ -861,6 +864,12 @@ impl Monitor {
                             self.gpu_ui.scroll.clone(),
                         ))
                     })
+                    .when(npu_selected.is_some(), |d| {
+                        d.child(super::columns::scroll_indicator_with_id(
+                            "npu-scrollbar",
+                            self.npu_scroll.clone(),
+                        ))
+                    })
                     .when(current.kind == 1, |d| {
                         d.child(super::columns::scroll_indicator_with_id(
                             "memory-scrollbar",
@@ -917,6 +926,7 @@ fn npu_page(npu: &crate::npu::Npu, perf: &serde_json::Value) -> gpui::Div {
         );
 
     column()
+        .flex_shrink_0()
         .gap(super::theme::spx(16.))
         .child(utilization_chart)
         .child(

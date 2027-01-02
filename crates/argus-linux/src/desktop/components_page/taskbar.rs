@@ -4958,6 +4958,7 @@ impl Monitor {
         self.disk_scroll.set_offset(point(px(0.), px(0.)));
         self.network_scroll.set_offset(point(px(0.), px(0.)));
         self.gpu_ui.scroll.set_offset(point(px(0.), px(0.)));
+        self.npu_scroll.set_offset(point(px(0.), px(0.)));
         self.tray.show_main();
         cx.notify();
     }

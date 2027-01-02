@@ -135,6 +135,7 @@ struct Monitor {
     gpu_ui: gpu_page::GpuPage,
     npus: Option<crate::npu::Snapshot>,
     npu_generation: u64,
+    npu_scroll: gpui::ScrollHandle,
     interval_ms: u64,
     config: &'static serde_json::Value,
     selected: Option<(u32, u64)>,
@@ -394,8 +395,8 @@ impl Monitor {
                 let now = crate::history::now();
                 let include_processes = last_process_sample
                     .is_none_or(|t| now < t || now - t >= crate::history::PROCESS_PERIOD);
-                let Ok((history_cfg, trim_interval, npu_active, generation)) =
-                    view.update(cx, |this, _| {
+                let Ok((history_cfg, trim_interval, npu_active, npu_paused, generation)) = view
+                    .update(cx, |this, _| {
                         let taskbar_only = !this.window_open
                             && !this.component_settings.desktop
                             && this.component_settings.taskbar.enabled
@@ -404,7 +405,8 @@ impl Monitor {
                         (
                             this.history_store.config().clone(),
                             interval,
-                            this.npu_sampling_enabled(),
+                            this.npu_session_active(),
+                            this.is_refresh_paused(),
                             this.npu_generation,
                         )
                     })
@@ -414,7 +416,7 @@ impl Monitor {
                 let (result, next_npu_session, npu_snapshot) = cx
                     .background_executor()
                     .spawn(async move {
-                        let npu_snapshot = npu_session.sample(npu_active, generation);
+                        let npu_snapshot = npu_session.sample(npu_active, npu_paused, generation);
                         let out = Sample::read(&old).map(|sample| {
                             let record = crate::history::Record::from_sample_with_config(
                                 &sample,
@@ -467,11 +469,11 @@ impl Monitor {
                         }
 
                         this.pending_sample = None;
-                        if npu_active
+                        if let Some(npu_snapshot) = npu_snapshot
                             && this.npu_sampling_enabled()
                             && this.npu_generation == generation
                         {
-                            this.npus = npu_snapshot;
+                            this.npus = Some(npu_snapshot);
                         }
                         this.apply_main_display_sample(s);
                         this.record_components();
@@ -784,6 +786,7 @@ impl Monitor {
             gpu_ui: Default::default(),
             npus: None,
             npu_generation: 0,
+            npu_scroll: Default::default(),
             interval_ms: initial_interval_ms,
             config,
             columns,
@@ -1079,15 +1082,17 @@ impl Monitor {
             || (self.ctrl_pause_held && matches!(self.page, Page::Processes | Page::Performance))
     }
 
+    fn npu_session_active(&self) -> bool {
+        self.window_open && !self.window_minimized && self.page == Page::Performance
+    }
+
     fn npu_sampling_enabled(&self) -> bool {
-        self.window_open
-            && !self.window_minimized
-            && self.page == Page::Performance
-            && !self.is_refresh_paused()
+        self.npu_session_active() && !self.is_refresh_paused()
     }
 
     fn clear_npu_monitor(&mut self) {
         self.npus = None;
+        self.npu_scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.npu_generation = self.npu_generation.wrapping_add(1);
     }
 
