@@ -79,10 +79,12 @@ Argus Linux 版采用 Rust 与 GPUI 原生桌面后端构建，直接读取 `/pr
 
 ### 安装发行包
 
-可从 [GitHub Releases](https://github.com/davinyue/argus-linux/releases) 下载对应架构（`amd64` / `arm64`）的 `.deb` 软件包或便携 `.tar.gz` 压缩包：
+可从 [GitHub Releases](https://github.com/davinyue/argus-linux/releases) 下载对应架构（`amd64` / `arm64`）的 `.deb` 软件包或便携 `.tar.gz` 压缩包；x86_64 构建也提供 RPM 软件包：
 
 ```bash
 sudo apt install ./argus-linux_<version>_amd64.deb
+# Fedora 等 RPM 发行版（x86_64）
+sudo dnf install ./argus-linux-<version>-1.x86_64.rpm
 ```
 
 ### 从源码构建与打包

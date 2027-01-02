@@ -1,4 +1,4 @@
-# Builds Linux release artifacts (.deb and portable .tar.gz) for x86_64 and arm64
+# Builds Linux release artifacts (.deb and portable .tar.gz) for x86_64 and arm64; RPM for x86_64
 # on native Ubuntu 24.04 runners. Trigger manually via workflow_dispatch (with
 # optional automatic GitHub Release publishing), from another workflow via
 # workflow_call, or automatically on `linux-v*` tags.
@@ -127,6 +127,18 @@ jobs:
             --tarball \
             --checksums
 
+      - name: Package x86_64 RPM
+        if: matrix.arch == 'x86_64'
+        run: |
+          sudo apt-get install -y --no-install-recommends rpm
+          node packaging/linux/build-rpm.mjs \
+            --deb staged/argus-linux_*_amd64.deb \
+            --out-dir staged \
+            --checksums
+          rpm -qip staged/*.rpm
+          rpm -qlp staged/*.rpm
+          rpm -qpR staged/*.rpm
+
       - name: Verify binary and package
         run: |
           file target/release/argus-linux target/release/argus-rapl-helper target/release/argus-privileged-helper
@@ -194,7 +206,12 @@ jobs:
           echo "Publishing release tag: $TAG"
 
           rm -f release-assets/SHA256SUMS.txt
-          (cd release-assets && sha256sum *.deb *.tar.gz | sort -k2 > SHA256SUMS.txt)
+          (
+            cd release-assets
+            shopt -s nullglob
+            assets=( *.deb *.tar.gz *.rpm )
+            sha256sum -- "${assets[@]}" | sort -k2 > SHA256SUMS.txt
+          )
           cat release-assets/SHA256SUMS.txt
 
           # Include every commit since the previous Linux release in the

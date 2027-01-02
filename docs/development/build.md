@@ -116,6 +116,32 @@ node packaging/linux/build-deb.mjs --tarball --checksums
 | `--tarball` | 额外生成便携包 `argus-linux-<version>-linux-<arch>.tar.gz` |
 | `--checksums` | 为生成产物写出 `SHA256SUMS.txt` |
 
+### Linux x86_64 RPM
+
+RPM 暂仅在 x86_64 构建任务中生成，便于 Fedora 等 RPM 系发行版用户安装，arm64 的 DEB 与便携包流程不变。构建机需另外安装 `rpm`（包括 `rpmbuild`）。从已构建的 amd64 DEB 提取二进制、资源、帮助程序和服务单元作为 RPM 的共享文件布局，不执行 Debian 安装脚本；RPM 自行生成 ELF 运行时依赖和生命周期脚本，不自动启用特权服务。
+
+```bash
+node packaging/linux/build-rpm.mjs --deb target/debian/argus-linux_*_amd64.deb --checksums
+rpm -qip target/debian/argus-linux-*.x86_64.rpm
+rpm -qpR target/debian/argus-linux-*.x86_64.rpm
+```
+
+正式 RPM 可使用 `sudo dnf install ./argus-linux-<version>-1.x86_64.rpm` 安装，普通用户运行 `argus-linux`。RPM 首次验证目标为 Fedora x86_64；其他发行版与 arm64 的 RPM 兼容性未验证。
+
+Intel NPU 真机测试可构建独立的预览 RPM（不会覆盖正式包，也不携带特权服务）：
+
+```bash
+node packaging/linux/build-rpm.mjs --deb target/debian/argus-linux_*_amd64.deb \
+  --preview "$(git rev-parse HEAD)" --checksums
+sudo dnf install ./argus-linux-npu-preview-*.x86_64.rpm
+# 先完全退出已运行的 Argus（包括托盘），再以普通用户启动测试版。
+argus-linux-npu-preview
+sudo dnf remove argus-linux-npu-preview
+```
+
+预览版使用独立配置、缓存及状态目录；仍共用现有单实例保护，故不得同时运行正式版。请勿在预览版中进行特权管理、安装服务或程序更新。预览 RPM 仅用于给测试者验证功能，不是正式发布。
+
+
 打包脚本会安装 `/usr/bin/argus-linux`（并创建 `/usr/bin/argus` 软链接）、`/usr/libexec/argus-rapl-helper`、`/usr/lib/systemd/system/argus-rapl.{socket,service}`、`resources/icons/` 中的多分辨率图标、`dev.argus.taskmanager.desktop` 桌面入口文件及 `AGPL-3.0-or-later` 版权声明。
 
 `.github/workflows/linux-build.yml` 负责自动化构建与发布：
