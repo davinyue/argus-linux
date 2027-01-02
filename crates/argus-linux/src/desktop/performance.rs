@@ -267,6 +267,7 @@ impl Monitor {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.page = Page::Performance;
+                        this.sample_wake_gen = this.sample_wake_gen.wrapping_add(1);
                         this.device = match i {
                             0 => Device::Cpu,
                             1 => Device::Memory,
@@ -471,13 +472,53 @@ impl Monitor {
             }
         }
 
+        if let Some(npus) = &self.npus {
+            for npu in npus.iter() {
+                let title = format!("{} ({})", label(&self.perf["npu"]["title"]), npu.node);
+                let value = npu
+                    .utilization
+                    .map_or_else(|| "—".into(), |v| format!("{v:.0}"));
+                let frequency = npu
+                    .frequency_mhz
+                    .map_or_else(|| "—".into(), |v| format!("{v} MHz"));
+                let sub = format!("{}  {frequency}", percent(npu.utilization));
+                let m = Metric {
+                    kind: 4,
+                    title,
+                    model: npu.name.clone(),
+                    value,
+                    unit: "%".into(),
+                    sub,
+                    values: npu.history.clone(),
+                    limit: 100.,
+                    ceiling_label: None,
+                };
+                rows.push(SidebarRow {
+                    device: Device::Npu(npu.id.clone()),
+                    kind: m.kind,
+                    title: m.title.clone(),
+                    model: m.model.clone(),
+                    sub: m.sub.clone(),
+                    values: m.values.clone(),
+                    secondary: None,
+                    limit: m.limit,
+                    fallback: m,
+                });
+            }
+        }
+
         let selected = rows
             .iter()
             .position(|row| row.device == self.device)
             .or_else(|| match &self.device {
                 Device::Disk(_) => rows.iter().position(|row| row.kind == 2),
                 Device::Network(_) => rows.iter().position(|row| row.kind == 3),
-                Device::Gpu(_) => rows.iter().position(|row| row.kind == 4),
+                Device::Gpu(_) => rows
+                    .iter()
+                    .position(|row| matches!(&row.device, Device::Gpu(_))),
+                Device::Npu(_) => rows
+                    .iter()
+                    .position(|row| matches!(&row.device, Device::Npu(_))),
                 _ => None,
             })
             .unwrap_or(0);
@@ -492,6 +533,10 @@ impl Monitor {
         };
         let gpu_selected = match &current.device {
             Device::Gpu(Some(id)) => h.gpus.iter().find(|g| g.id == *id),
+            _ => None,
+        };
+        let npu_selected = match (&current.device, &self.npus) {
+            (Device::Npu(id), Some(npus)) => npus.iter().find(|npu| npu.id == *id),
             _ => None,
         };
         let p = super::theme::palette();
@@ -688,6 +733,8 @@ impl Monitor {
                 } else {
                     "gpu-overview"
                 }
+            } else if npu_selected.is_some() {
+                "npu-overview"
             } else if current.kind == 1 {
                 "memory-page"
             } else if current.kind != 0 {
@@ -724,6 +771,8 @@ impl Monitor {
             body = body.child(self.network_page(adapter, window, cx));
         } else if let Some(gpu) = gpu_selected {
             body = body.child(self.gpu_page(gpu, window, cx));
+        } else if let Some(npu) = npu_selected {
+            body = body.child(npu_page(npu, self.perf));
         } else if current.kind == 1 {
             body = body.child(if self.memory_details {
                 self.memory_details(cx)
@@ -828,6 +877,117 @@ impl Monitor {
     }
 }
 
+fn npu_page(npu: &crate::npu::Npu, perf: &serde_json::Value) -> gpui::Div {
+    use super::gpu_page::{kpi, spec_pair};
+    let p = super::theme::palette();
+    let n = &perf["npu"];
+    let readings = |value: Option<u64>| value.map_or_else(|| "—".into(), |v| v.to_string());
+    let text_value = |value: Option<&str>| {
+        div()
+            .child(value.unwrap_or("—").to_owned())
+            .into_any_element()
+    };
+
+    let utilization_chart = column()
+        .gap_1()
+        .flex_shrink_0()
+        .text_size(super::theme::fpx(12.))
+        .text_color(rgb(p.muted))
+        .child(
+            horizontal()
+                .justify_between()
+                .child(label(&n["utilization"]))
+                .child("100%"),
+        )
+        .child(
+            div()
+                .h(super::theme::spx(220.))
+                .flex_shrink_0()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(p.edge))
+                .bg(rgb(p.panel))
+                .child(chart(npu.history.clone(), p.colors[4], 100., true)),
+        )
+        .child(
+            horizontal()
+                .justify_between()
+                .child(label(&n["recentSamples"]))
+                .child(label(&perf["chart"]["latest"])),
+        );
+
+    column()
+        .gap(super::theme::spx(16.))
+        .child(utilization_chart)
+        .child(
+            horizontal()
+                .gap_3()
+                .child(kpi(
+                    label(&n["utilization"]),
+                    percent(npu.utilization),
+                    "",
+                    None,
+                ))
+                .child(kpi(
+                    label(&n["currentFrequency"]),
+                    readings(npu.frequency_mhz),
+                    if npu.frequency_mhz.is_some() {
+                        "MHz"
+                    } else {
+                        ""
+                    },
+                    None,
+                )),
+        )
+        .child(
+            horizontal()
+                .gap_3()
+                .child(kpi(
+                    label(&n["maxFrequency"]),
+                    readings(npu.max_frequency_mhz),
+                    if npu.max_frequency_mhz.is_some() {
+                        "MHz"
+                    } else {
+                        ""
+                    },
+                    None,
+                ))
+                .child(kpi(
+                    label(&n["allocatedMemory"]),
+                    npu.memory_bytes.map_or_else(
+                        || "—".into(),
+                        |bytes| crate::units::format_bytes(bytes as f64),
+                    ),
+                    "",
+                    None,
+                )),
+        )
+        .child(
+            column()
+                .gap_1()
+                .child(spec_pair(
+                    label(&n["driver"]),
+                    text_value(Some(&npu.driver)),
+                ))
+                .child(spec_pair(
+                    label(&n["pciSlot"]),
+                    text_value(npu.pci_slot.as_deref()),
+                ))
+                .child(spec_pair(
+                    label(&n["pciId"]),
+                    text_value(npu.pci_id.as_deref()),
+                ))
+                .child(spec_pair(
+                    label(&n["powerState"]),
+                    text_value(npu.power_state.as_deref()),
+                ))
+                .child(spec_pair(
+                    label(&n["schedMode"]),
+                    text_value(npu.sched_mode.as_deref()),
+                )),
+        )
+}
+
 impl Metric {
     fn bandwidth(&mut self) {
         if self.kind == 3 {
@@ -862,5 +1022,63 @@ impl Metric {
             .map(|v| v * base)
             .find(|v| *v >= peak)
             .unwrap_or(peak);
+    }
+}
+
+#[cfg(test)]
+mod npu_tests {
+    use super::*;
+
+    struct NpuProbe {
+        npu: crate::npu::Npu,
+        renders: usize,
+    }
+
+    impl Render for NpuProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders += 1;
+            npu_page(&self.npu, crate::i18n::value(LocaleFile::Performance))
+        }
+    }
+
+    #[test]
+    fn npu_overview_renders_loaded_and_unavailable_readings() {
+        let mut app = gpui::TestApp::new();
+        let mut window = app.open_window(|_, _| NpuProbe {
+            npu: crate::npu::Npu {
+                id: "test".into(),
+                node: "accel0".into(),
+                name: "Example Intel NPU".into(),
+                driver: "intel_vpu".into(),
+                pci_id: Some("8086:7D1D".into()),
+                pci_slot: Some("0000:00:0b.0".into()),
+                utilization: Some(25.),
+                frequency_mhz: Some(700),
+                max_frequency_mhz: Some(1600),
+                memory_bytes: Some(616_271_872),
+                power_state: Some("D0".into()),
+                sched_mode: Some("HW".into()),
+                history: vec![None, Some(0.), Some(25.)],
+            },
+            renders: 0,
+        });
+
+        window.draw();
+        let before = window.read(|view, _| view.renders);
+        assert!(before > 0);
+        window.update(|view, _, cx| {
+            view.npu.utilization = None;
+            view.npu.frequency_mhz = None;
+            view.npu.max_frequency_mhz = None;
+            view.npu.memory_bytes = None;
+            view.npu.power_state = None;
+            view.npu.sched_mode = None;
+            view.npu.history.push(None);
+            cx.notify();
+        });
+        window.draw();
+        window.read(|view, _| assert!(view.renders > before));
+        drop(window);
+        app.update(|cx| cx.shutdown());
     }
 }

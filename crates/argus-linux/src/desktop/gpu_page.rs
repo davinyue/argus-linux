@@ -359,7 +359,7 @@ fn policy_text(policy: &Policy, perf: &serde_json::Value, common: &serde_json::V
         .join(&label(&common["listSeparator"]))
 }
 
-fn kpi(title: String, value: String, unit: &str, sub: Option<String>) -> gpui::Div {
+pub(super) fn kpi(title: String, value: String, unit: &str, sub: Option<String>) -> gpui::Div {
     let p = super::theme::palette();
     column()
         .flex_1()
@@ -404,7 +404,7 @@ fn kpi(title: String, value: String, unit: &str, sub: Option<String>) -> gpui::D
         })
 }
 
-fn spec_pair(title: String, value: gpui::AnyElement) -> gpui::Div {
+pub(super) fn spec_pair(title: String, value: gpui::AnyElement) -> gpui::Div {
     let p = super::theme::palette();
     horizontal()
         .min_h(super::theme::spx(24.))

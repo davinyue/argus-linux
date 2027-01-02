@@ -243,6 +243,19 @@
     "copyIpv6": "IPv6 주소 복사",
     "copyMac": "물리적 주소 복사"
   },
+  "npu": {
+    "title": "NPU",
+    "utilization": "사용률",
+    "currentFrequency": "현재 주파수",
+    "maxFrequency": "최대 주파수",
+    "allocatedMemory": "할당된 메모리",
+    "driver": "드라이버",
+    "pciSlot": "PCI 슬롯",
+    "pciId": "PCI ID",
+    "powerState": "전원 상태",
+    "schedMode": "스케줄링 모드",
+    "recentSamples": "최근 샘플 60개"
+  },
   "gpu": {
     "utilizationHint": "가장 바쁜 엔진을 기준으로 프로세스 및 드라이버 수치를 반영합니다.",
     "utilSource": {

@@ -243,6 +243,19 @@
     "copyIpv6": "Копировать IPv6-адрес",
     "copyMac": "Копировать физический адрес"
   },
+  "npu": {
+    "title": "NPU",
+    "utilization": "Загрузка",
+    "currentFrequency": "Текущая частота",
+    "maxFrequency": "Максимальная частота",
+    "allocatedMemory": "Выделенная память",
+    "driver": "Драйвер",
+    "pciSlot": "Слот PCI",
+    "pciId": "PCI ID",
+    "powerState": "Состояние питания",
+    "schedMode": "Режим планирования",
+    "recentSamples": "Последние 60 измерений"
+  },
   "gpu": {
     "utilizationHint": "Берёт наиболее загруженный модуль по данным процессов и драйвера.",
     "utilSource": {

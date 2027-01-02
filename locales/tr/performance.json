@@ -243,6 +243,19 @@
     "copyIpv6": "IPv6 adresini kopyala",
     "copyMac": "Fiziksel adresi kopyala"
   },
+  "npu": {
+    "title": "NPU",
+    "utilization": "Kullanım",
+    "currentFrequency": "Geçerli frekans",
+    "maxFrequency": "Azami frekans",
+    "allocatedMemory": "Ayrılan bellek",
+    "driver": "Sürücü",
+    "pciSlot": "PCI yuvası",
+    "pciId": "PCI kimliği",
+    "powerState": "Güç durumu",
+    "schedMode": "Zamanlama modu",
+    "recentSamples": "Son 60 örnek"
+  },
   "gpu": {
     "utilizationHint": "En yoğun motoru alır ve işlem ile sürücü okumalarını birleştirir.",
     "utilSource": {

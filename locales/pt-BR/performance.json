@@ -243,6 +243,19 @@
     "copyIpv6": "Copiar endereço IPv6",
     "copyMac": "Copiar endereço físico"
   },
+  "npu": {
+    "title": "NPU",
+    "utilization": "Utilização",
+    "currentFrequency": "Frequência atual",
+    "maxFrequency": "Frequência máxima",
+    "allocatedMemory": "Memória alocada",
+    "driver": "Driver",
+    "pciSlot": "Slot PCI",
+    "pciId": "ID PCI",
+    "powerState": "Estado de energia",
+    "schedMode": "Modo de escalonamento",
+    "recentSamples": "Últimas 60 amostras"
+  },
   "gpu": {
     "utilizationHint": "Usa o mecanismo mais ocupado combinando leituras de processos e driver.",
     "utilSource": {

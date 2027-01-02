@@ -41,6 +41,8 @@ mod memory_tuning;
 #[cfg(target_os = "linux")]
 mod network;
 #[cfg(target_os = "linux")]
+mod npu;
+#[cfg(target_os = "linux")]
 mod privileged;
 #[cfg(target_os = "linux")]
 mod privileged_proto;

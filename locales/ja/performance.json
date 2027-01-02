@@ -243,6 +243,19 @@
     "copyIpv6": "IPv6 アドレスをコピー",
     "copyMac": "MAC アドレスをコピー"
   },
+  "npu": {
+    "title": "NPU",
+    "utilization": "使用率",
+    "currentFrequency": "現在の周波数",
+    "maxFrequency": "最大周波数",
+    "allocatedMemory": "割り当て済みメモリ",
+    "driver": "ドライバー",
+    "pciSlot": "PCI スロット",
+    "pciId": "PCI ID",
+    "powerState": "電源状態",
+    "schedMode": "スケジューリングモード",
+    "recentSamples": "直近 60 サンプル"
+  },
   "gpu": {
     "utilizationHint": "最も忙しいエンジンにプロセスおよびドライバーの計測値を組み合わせて算出します。",
     "utilSource": {

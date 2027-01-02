@@ -243,6 +243,19 @@
     "copyIpv6": "复制 IPv6 地址",
     "copyMac": "复制物理地址"
   },
+  "npu": {
+    "title": "NPU",
+    "utilization": "利用率",
+    "currentFrequency": "当前频率",
+    "maxFrequency": "最高频率",
+    "allocatedMemory": "已分配内存",
+    "driver": "驱动",
+    "pciSlot": "PCI 插槽",
+    "pciId": "PCI ID",
+    "powerState": "电源状态",
+    "schedMode": "调度模式",
+    "recentSamples": "最近 60 次采样"
+  },
   "gpu": {
     "utilizationHint": "取最忙引擎并结合进程与驱动读数。",
     "utilSource": {

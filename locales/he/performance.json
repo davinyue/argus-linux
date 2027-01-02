@@ -243,6 +243,19 @@
     "copyIpv6": "העתק כתובת IPv6",
     "copyMac": "העתק כתובת פיזית"
   },
+  "npu": {
+    "title": "NPU",
+    "utilization": "ניצולת",
+    "currentFrequency": "תדר נוכחי",
+    "maxFrequency": "תדר מרבי",
+    "allocatedMemory": "זיכרון שהוקצה",
+    "driver": "מנהל התקן",
+    "pciSlot": "חריץ PCI",
+    "pciId": "מזהה PCI",
+    "powerState": "מצב צריכת חשמל",
+    "schedMode": "מצב תזמון",
+    "recentSamples": "60 הדגימות האחרונות"
+  },
   "gpu": {
     "utilizationHint": "לוקח את המנוע העמוס ביותר ומשלב קריאות תהליכים ומנהל התקן.",
     "utilSource": {

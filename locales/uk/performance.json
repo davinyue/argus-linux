@@ -243,6 +243,19 @@
     "copyIpv6": "Копіювати адресу IPv6",
     "copyMac": "Копіювати фізичну адресу"
   },
+  "npu": {
+    "title": "NPU",
+    "utilization": "Завантаження",
+    "currentFrequency": "Поточна частота",
+    "maxFrequency": "Максимальна частота",
+    "allocatedMemory": "Виділена пам’ять",
+    "driver": "Драйвер",
+    "pciSlot": "Слот PCI",
+    "pciId": "PCI ID",
+    "powerState": "Стан живлення",
+    "schedMode": "Режим планування",
+    "recentSamples": "Останні 60 вимірювань"
+  },
   "gpu": {
     "utilizationHint": "Бере найзавантаженіший рушій та поєднує показання процесів і драйвера.",
     "utilSource": {

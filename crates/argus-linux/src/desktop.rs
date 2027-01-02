@@ -76,6 +76,7 @@ enum Device {
     Disk(Option<String>),
     Network(Option<String>),
     Gpu(Option<String>),
+    Npu(String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -132,6 +133,8 @@ struct Monitor {
     gpus: std::collections::BTreeMap<String, Vec<crate::gpu::Point>>,
     gpu_details: bool,
     gpu_ui: gpu_page::GpuPage,
+    npus: Option<crate::npu::Snapshot>,
+    npu_generation: u64,
     interval_ms: u64,
     config: &'static serde_json::Value,
     selected: Option<(u32, u64)>,
@@ -385,24 +388,33 @@ impl Monitor {
         .detach();
         cx.spawn(async move |view, cx| {
             let mut last_process_sample: Option<u64> = None;
+            let mut npu_session = crate::npu::Session::default();
             loop {
                 let old = previous.clone();
                 let now = crate::history::now();
                 let include_processes = last_process_sample
                     .is_none_or(|t| now < t || now - t >= crate::history::PROCESS_PERIOD);
-                let Ok((history_cfg, trim_interval)) = view.update(cx, |this, _| {
-                    let taskbar_only = !this.window_open
-                        && !this.component_settings.desktop
-                        && this.component_settings.taskbar.enabled
-                        && this.taskbar_popup.is_none();
-                    let interval = Duration::from_secs(if taskbar_only { 15 } else { 300 });
-                    (this.history_store.config().clone(), interval)
-                }) else {
+                let Ok((history_cfg, trim_interval, npu_active, generation)) =
+                    view.update(cx, |this, _| {
+                        let taskbar_only = !this.window_open
+                            && !this.component_settings.desktop
+                            && this.component_settings.taskbar.enabled
+                            && this.taskbar_popup.is_none();
+                        let interval = Duration::from_secs(if taskbar_only { 15 } else { 300 });
+                        (
+                            this.history_store.config().clone(),
+                            interval,
+                            this.npu_sampling_enabled(),
+                            this.npu_generation,
+                        )
+                    })
+                else {
                     break;
                 };
-                let result = cx
+                let (result, next_npu_session, npu_snapshot) = cx
                     .background_executor()
                     .spawn(async move {
+                        let npu_snapshot = npu_session.sample(npu_active, generation);
                         let out = Sample::read(&old).map(|sample| {
                             let record = crate::history::Record::from_sample_with_config(
                                 &sample,
@@ -413,9 +425,10 @@ impl Monitor {
                             (sample, record)
                         });
                         crate::memory_tuning::trim_throttled(trim_interval);
-                        out
+                        (out, npu_session, npu_snapshot)
                     })
                     .await;
+                npu_session = next_npu_session;
                 if let Ok((current, record)) = result {
                     previous = Arc::new(current);
                     let Ok(recorded) = view.update(cx, |this, cx| {
@@ -454,6 +467,12 @@ impl Monitor {
                         }
 
                         this.pending_sample = None;
+                        if npu_active
+                            && this.npu_sampling_enabled()
+                            && this.npu_generation == generation
+                        {
+                            this.npus = npu_snapshot;
+                        }
                         this.apply_main_display_sample(s);
                         this.record_components();
                         this.update_overlay(cx);
@@ -763,6 +782,8 @@ impl Monitor {
             gpus: Default::default(),
             gpu_details: false,
             gpu_ui: Default::default(),
+            npus: None,
+            npu_generation: 0,
             interval_ms: initial_interval_ms,
             config,
             columns,
@@ -876,6 +897,7 @@ impl Monitor {
             self.disks.clear();
             self.nics.clear();
             self.gpus.clear();
+            self.clear_npu_monitor();
             self.network_hover = None;
             self.gpu_ui.clear_transient();
             self.trace.clear();
@@ -1057,6 +1079,18 @@ impl Monitor {
             || (self.ctrl_pause_held && matches!(self.page, Page::Processes | Page::Performance))
     }
 
+    fn npu_sampling_enabled(&self) -> bool {
+        self.window_open
+            && !self.window_minimized
+            && self.page == Page::Performance
+            && !self.is_refresh_paused()
+    }
+
+    fn clear_npu_monitor(&mut self) {
+        self.npus = None;
+        self.npu_generation = self.npu_generation.wrapping_add(1);
+    }
+
     fn apply_main_display_sample(&mut self, s: Arc<Sample>) {
         self.sample = s.clone();
         let mem_pct = (s.capacity > 0).then(|| s.memory_kib as f64 * 100. / s.capacity as f64);
@@ -1213,6 +1247,7 @@ impl Monitor {
             return;
         }
         self.window_minimized = true;
+        self.clear_npu_monitor();
         if self.hidden_since.is_none() {
             self.hidden_since = Some(Instant::now());
             self.memory_released_while_hidden = false;
@@ -1239,6 +1274,7 @@ impl Monitor {
             self.commit_settings_number_input(cx);
         }
         self.window_open = false;
+        self.clear_npu_monitor();
         self.background_trim_pending = Some(Instant::now());
         self.window_active = false;
         self.window_minimized = false;
@@ -2812,6 +2848,9 @@ impl Monitor {
                     self.connections_ui.release_caches();
                     crate::memory_tuning::trim_throttled(Duration::from_secs(15));
                 }
+                Page::Performance => {
+                    self.clear_npu_monitor();
+                }
                 Page::History => {
                     self.history_ui.release_caches();
                     crate::memory_tuning::trim_throttled(Duration::from_secs(15));
@@ -2830,6 +2869,9 @@ impl Monitor {
             }
         }
         self.page = page;
+        if prev != page && page == Page::Performance {
+            self.sample_wake_gen = self.sample_wake_gen.wrapping_add(1);
+        }
         self.release_ctrl_pause();
         self.run_task_modal = None;
         self.process_context_menu = None;
@@ -3560,6 +3602,7 @@ impl Monitor {
             return;
         };
 
+        self.clear_npu_monitor();
         self.page = Page::Processes;
         self.process_context_menu = None;
         self.services_ui.clear_transient();
@@ -4557,6 +4600,7 @@ impl Monitor {
             self.settings_ui.clear_transient();
             self.about_ui.clear_transient();
             self.global_hotkey.set_suspended(false);
+            self.clear_npu_monitor();
             self.page = Page::Processes;
             self.focus_search(cx);
             cx.notify();
