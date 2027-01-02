@@ -138,6 +138,14 @@ jobs:
           rpm -qip staged/*.rpm
           rpm -qlp staged/*.rpm
           rpm -qpR staged/*.rpm
+          preview_dir="$(mktemp -d)"
+          trap 'rm -rf "$preview_dir"' EXIT
+          node packaging/linux/build-rpm.mjs \
+            --deb staged/argus-linux_*_amd64.deb \
+            --out-dir "$preview_dir" \
+            --preview "${GITHUB_SHA}"
+          rpm -qip "$preview_dir"/*.rpm
+          rpm -qlp "$preview_dir"/*.rpm
 
       - name: Verify binary and package
         run: |

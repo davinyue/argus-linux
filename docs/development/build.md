@@ -126,7 +126,7 @@ rpm -qip target/debian/argus-linux-*.x86_64.rpm
 rpm -qpR target/debian/argus-linux-*.x86_64.rpm
 ```
 
-正式 RPM 可使用 `sudo dnf install ./argus-linux-<version>-1.x86_64.rpm` 安装，普通用户运行 `argus-linux`。RPM 首次验证目标为 Fedora x86_64；其他发行版与 arm64 的 RPM 兼容性未验证。
+正式 RPM 可使用 `sudo dnf install ./argus-linux-<version>-1.x86_64.rpm` 安装，普通用户运行 `argus-linux`。RPM 首次验证目标为 Fedora x86_64；其他发行版与 arm64 的 RPM 兼容性未验证。应用内一键更新当前仅支持 `.deb`，RPM 安装用户请下载新版本后通过 `sudo dnf upgrade ./argus-linux-<version>-1.x86_64.rpm` 升级。
 
 Intel NPU 真机测试可构建独立的预览 RPM（不会覆盖正式包，也不携带特权服务）：
 
